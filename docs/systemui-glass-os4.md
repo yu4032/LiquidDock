@@ -144,3 +144,19 @@ aapt2 dump resources MiuiSystemUI.apk | grep glass_params
   array/focus_notification_glass_params_{normal,full_aod,on_keyguard}
   array/notification_glass_params 0x7f03…     size=42
 ```
+
+## 6. 接入成功后的时序（实测）
+
+```
+notif glass hooks installed, ready=false
+passblur endpoint valid=true surf=3008x1880 buf=1880x3008 rot=1 seq=1 layer=…
+notif glass layer host=NotificationShadeWindowView 3008x1880 @overlay=0,0
+notif glass producer bound layer=… seq=1
+notif glass passWindowBlur=true ok=true state=true
+notif glass first frame 3008x1880 nodes=1
+notif glass took over 4 card(s)
+notif glass frames=241 → 481 → 721 → …
+```
+
+关键顺序：绑定 producer → 打开 pass-window 门控（出帧的前提）→ 几何节点独立于背景接管先登记 →
+首帧 present → 卡片交出背景。任一环节倒置都会停在「绑定成功但零帧」或「透明无玻璃」。
