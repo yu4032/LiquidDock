@@ -367,7 +367,8 @@ internal fun basicScopeSpecs(scope: String): List<BasicScopeSpec> {
         )
         ScopedGlassOptics.POPUP, ScopedGlassOptics.HANDLE_MENU,
         ScopedGlassOptics.DOCK, ScopedGlassOptics.ICON,
-        ScopedGlassOptics.WIDGET, ScopedGlassOptics.LARGE_FOLDER -> listOf(
+        ScopedGlassOptics.WIDGET, ScopedGlassOptics.LARGE_FOLDER,
+        ScopedGlassOptics.SIDEBAR -> listOf(
             ConfigSchema.Glass.BLUR, ConfigSchema.Glass.TINT_RED,
             ConfigSchema.Glass.TINT_GREEN, ConfigSchema.Glass.TINT_BLUE,
             ConfigSchema.Glass.TINT_ALPHA,
@@ -404,9 +405,11 @@ internal fun ScopedGlassSlider(
     enabled: Boolean,
     generation: Int,
     decimal: Boolean,
+    defaultOverride: Float? = null,
     onPersisted: () -> Unit = {},
 ) {
     fun inherited(): Float {
+        if (defaultOverride != null) return defaultOverride
         val global = fallback.name()
         return if (fallback.storageMode() == ConfigKey.StorageMode.DP_TENTHS
             && prefs.contains("${global}_tenths")) {
@@ -445,7 +448,11 @@ internal fun ScopedGlassSlider(
             onPersisted()
         },
         title = title,
-        summary = if (overridden) "独立设置 · $title" else "继承全局液态玻璃",
+        summary = when {
+            overridden -> "独立设置 · $title"
+            defaultOverride != null -> "侧边栏默认 · $title"
+            else -> "继承全局液态玻璃"
+        },
         valueText = if (decimal) String.format(java.util.Locale.ROOT, "%.1f", v) +
             (if (unit.isBlank()) "" else " $unit")
             else "${v.roundToInt()}" + (if (unit.isBlank()) "" else " $unit"),

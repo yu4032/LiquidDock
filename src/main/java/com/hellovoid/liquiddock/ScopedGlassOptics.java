@@ -25,6 +25,7 @@ public final class ScopedGlassOptics {
     public static final String ICON = "icon";
     public static final String WIDGET = "widget";
     public static final String LARGE_FOLDER = "large_folder";
+    public static final String SIDEBAR = "sidebar";
 
     // Menu-owned controls do not add duplicate global material keys.
     private static final List<ConfigKey<Integer>> MENU_BASICS = Collections.unmodifiableList(
@@ -89,7 +90,9 @@ public final class ScopedGlassOptics {
 
     public static List<ConfigKey<Integer>> keysForScope(String scope) {
         validateScope(scope);
-        if (!isMenuScope(scope) && !isLauncherComponentScope(scope)) return OPTICAL_KEYS;
+        if (!isMenuScope(scope) && !isLauncherComponentScope(scope) && !isSidebarScope(scope)) {
+            return OPTICAL_KEYS;
+        }
         List<ConfigKey<Integer>> keys = new ArrayList<>(MENU_BASICS);
         keys.addAll(OPTICAL_KEYS);
         return Collections.unmodifiableList(keys);
@@ -102,6 +105,10 @@ public final class ScopedGlassOptics {
     public static boolean isLauncherComponentScope(String scope) {
         return DOCK.equals(scope) || ICON.equals(scope)
                 || WIDGET.equals(scope) || LARGE_FOLDER.equals(scope);
+    }
+
+    public static boolean isSidebarScope(String scope) {
+        return SIDEBAR.equals(scope);
     }
 
     public static List<ConfigKey<Boolean>> menuHighlightKeys() {
@@ -127,7 +134,7 @@ public final class ScopedGlassOptics {
     public static String key(String scope, ConfigKey<Integer> original) {
         validateScope(scope);
         if (!OPTICAL_KEYS.contains(original)
-                && !((isMenuScope(scope) || isLauncherComponentScope(scope))
+                && !((isMenuScope(scope) || isLauncherComponentScope(scope) || isSidebarScope(scope))
                 && MENU_BASICS.contains(original))) {
             throw new IllegalArgumentException("not a scoped glass key: " + original.name());
         }
@@ -148,7 +155,8 @@ public final class ScopedGlassOptics {
 
     private static void validateScope(String scope) {
         if (!GBOARD.equals(scope) && !SEARCHBOX.equals(scope) && !DIALOG.equals(scope)
-                && !isMenuScope(scope) && !isLauncherComponentScope(scope)) {
+                && !isMenuScope(scope) && !isLauncherComponentScope(scope)
+                && !isSidebarScope(scope)) {
             throw new IllegalArgumentException("unsupported scope: " + scope);
         }
     }
@@ -183,6 +191,19 @@ public final class ScopedGlassOptics {
                 if (reader.has(scopedKey)) {
                     updates.put(config.name(), reader.b(scopedKey, config.runtimeFallback()));
                 }
+            }
+        }
+        if (isSidebarScope(scope)) {
+            if (!reader.has(key(SIDEBAR, ConfigSchema.Glass.CHROMATIC))) {
+                updates.put(ConfigSchema.Glass.CHROMATIC.name(), 0);
+            }
+            if (!reader.has(key(SIDEBAR, ConfigSchema.Glass.HIGHLIGHT_WIDTH))) {
+                updates.put(ConfigSchema.Glass.HIGHLIGHT_WIDTH.name(), 194);
+            }
+            String edgeWidthKey = key(SIDEBAR, ConfigSchema.Glass.OS4_EDGE_WIDTH_PX);
+            if (!reader.has(edgeWidthKey) && !reader.has(edgeWidthKey + "_tenths")) {
+                updates.put(ConfigSchema.Glass.OS4_EDGE_WIDTH_PX.name(), 3);
+                updates.put(ConfigSchema.Glass.OS4_EDGE_WIDTH_PX.name() + "_tenths", 30);
             }
         }
         String normals = normalsKey(scope);

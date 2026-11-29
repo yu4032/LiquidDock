@@ -75,6 +75,7 @@ public class SecurityCenterGlassPreferencesTest {
         assertFalse(a.highlightProfile.skyHaze);
         LiquidDockConfig.Glass global = LiquidDockConfig.from(new ConfigReader(v)).glass;
         assertEquals(global.largeSurfaceHighlightProfile.specular, a.highlightProfile.specular);
-        assertEquals(global.largeSurfaceHighlightProfile.caustics, a.highlightProfile.caustics);
+        assertFalse(a.highlightProfile.caustics);
+        assertTrue(a.highlightProfile.pressGlow);
     }
 }

@@ -13,7 +13,12 @@ final class ScopedGlassConfigCodec {
             ScopedGlassOptics.SEARCHBOX,
             ScopedGlassOptics.DIALOG,
             ScopedGlassOptics.POPUP,
-            ScopedGlassOptics.HANDLE_MENU
+            ScopedGlassOptics.HANDLE_MENU,
+            ScopedGlassOptics.DOCK,
+            ScopedGlassOptics.ICON,
+            ScopedGlassOptics.WIDGET,
+            ScopedGlassOptics.LARGE_FOLDER,
+            ScopedGlassOptics.SIDEBAR
     };
 
     private ScopedGlassConfigCodec() {}

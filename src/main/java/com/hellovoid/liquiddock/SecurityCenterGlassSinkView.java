@@ -18,8 +18,24 @@ import java.lang.ref.WeakReference;
 final class SecurityCenterGlassSinkView extends TextureView
         implements TextureView.SurfaceTextureListener {
     // Prismal's outer edge shell reaches roughly 2.2 logical pixels beyond the SDF boundary.
-    // Three pixels preserves that AA/highlight work area without changing the actual glass shape.
+    // Three pixels preserves that AA/highlight work area when outer shadow/backlit are disabled.
     private static final float OPTICAL_OUTSET_PX = 3f;
+
+    private static float opticalOutsetPx(View material) {
+        if (material == null) return OPTICAL_OUTSET_PX;
+        float density = Math.max(1f, material.getResources().getDisplayMetrics().density);
+        com.hellovoid.prismal.PrismalEdgeDecoration edge =
+                GlassEdgeEffects.current(GlassEdgeEffects.SECURITY_CENTER);
+        float padDp = 0f;
+        if (edge.shadowRadiusDp > 0f && edge.shadowA > 0f) {
+            padDp = Math.max(padDp, edge.shadowRadiusDp * 2f + Math.abs(edge.shadowOffsetYDp) + 2f);
+        }
+        if (edge.backlitWidthDp > 0f && edge.backlitStrength > 0f) {
+            padDp = Math.max(padDp, edge.backlitWidthDp + 2f);
+        }
+        float edgeOutsetPx = Math.min(36f, padDp) * density;
+        return Math.max(OPTICAL_OUTSET_PX, edgeOutsetPx);
+    }
 
     private static final class OverlayHost {
         final ViewGroup parent;
@@ -206,7 +222,7 @@ final class SecurityCenterGlassSinkView extends TextureView
         } else {
             bounds = mapBounds(material, expectedParent);
             if (bounds == null) return setContentAlphaIfChanged(0f) || changed;
-            outset = OPTICAL_OUTSET_PX;
+            outset = opticalOutsetPx(material);
         }
 
         int visualWidth = Math.max(1,
@@ -289,7 +305,7 @@ final class SecurityCenterGlassSinkView extends TextureView
                     cornerRadiusPx * visualScale);
             if (shape == null) return null;
             if (!rootSpaceOutput) {
-                return shape.expandedBy(OPTICAL_OUTSET_PX * visualScale);
+                return shape.expandedBy(opticalOutsetPx(material) * visualScale);
             }
             Bounds outputBounds = mapBounds(this, root);
             if (outputBounds == null) return null;

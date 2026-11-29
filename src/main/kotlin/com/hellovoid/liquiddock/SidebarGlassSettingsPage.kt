@@ -42,13 +42,28 @@ internal fun SidebarGlassSettingsPage(
             ThirdPartyGlassProfiles.key(SecurityCenterGlassPreferences.PROFILE_ID, it)
         }
     }
-    val hasBackground = revision.let { backgroundKeys.any(prefs::contains) }
+    val basics = remember { basicScopeSpecs(ScopedGlassOptics.SIDEBAR) }
+    val optics = scopedOpticalDescriptors
+    val scopedKeys = remember {
+        basics.map { it.key } + optics.map { ScopedGlassOptics.key(ScopedGlassOptics.SIDEBAR, it.config) }
+    }
+    val hasBackground = revision.let {
+        backgroundKeys.any(prefs::contains) || scopedKeys.any {
+            prefs.contains(it) || prefs.contains("${it}_tenths")
+        }
+    }
     var inheritBackground by remember { mutableStateOf(!hasBackground) }
     val enabled = coreEnabled && featureEnabled
 
+    fun clearScopedBackground(e: SharedPreferences.Editor) {
+        backgroundKeys.forEach { e.remove(it).remove("${it}_tenths") }
+        scopedKeys.forEach { e.remove(it).remove("${it}_tenths") }
+        e.remove(ScopedGlassOptics.normalsKey(ScopedGlassOptics.SIDEBAR))
+    }
+
     fun resetBackground() {
         val e = prefs.edit()
-        backgroundKeys.forEach { e.remove(it).remove("${it}_tenths") }
+        clearScopedBackground(e)
         e.apply()
         inheritBackground = true
         revision++
@@ -63,7 +78,7 @@ internal fun SidebarGlassSettingsPage(
 
     fun resetAll() {
         val e = prefs.edit()
-        backgroundKeys.forEach { e.remove(it).remove("${it}_tenths") }
+        clearScopedBackground(e)
         highlightKeys.forEach { e.remove(it) }
         e.apply()
         inheritBackground = true
@@ -112,11 +127,10 @@ internal fun SidebarGlassSettingsPage(
     }
 
     @Composable
-    fun profileHighlight(field: String, title: String, global: ConfigKey<Boolean>) {
+    fun profileHighlight(field: String, title: String, defaultValue: Boolean) {
         val key = ThirdPartyGlassProfiles.key(SecurityCenterGlassPreferences.PROFILE_ID, field)
         var checked by remember(key, revision) {
-            mutableStateOf(prefs.getBoolean(
-                key, prefs.getBoolean(global.name(), global.uiDefault())))
+            mutableStateOf(prefs.getBoolean(key, defaultValue))
         }
         SwitchPreference(
             title = title,
@@ -125,7 +139,7 @@ internal fun SidebarGlassSettingsPage(
                 checked = it
                 prefs.edit().putBoolean(key, it).apply()
             },
-            summary = if (prefs.contains(key)) "独立高光" else "继承全局高光",
+            summary = if (prefs.contains(key)) "独立高光" else "侧边栏默认高光",
             enabled = enabled,
         )
     }
@@ -172,19 +186,70 @@ internal fun SidebarGlassSettingsPage(
                 )
             }
         }
-        val color = listOf(
-            Triple("tint_r", "色调 R", ConfigSchema.Glass.TINT_RED),
-            Triple("tint_g", "色调 G", ConfigSchema.Glass.TINT_GREEN),
-            Triple("tint_b", "色调 B", ConfigSchema.Glass.TINT_BLUE),
-            Triple("tint_alpha", "染色强度", ConfigSchema.Glass.TINT_ALPHA),
-        )
-        item {
-            SettingsCard { backgroundValue("blur", "模糊强度", ConfigSchema.Glass.BLUR,
-                0f, 60f) }
+        val scopedEnabled = enabled && !inheritBackground
+        basics.take(1).forEach { b ->
+            item(key = b.key) {
+                SettingsCard {
+                    ScopedGlassSlider(
+                        prefs = prefs,
+                        key = b.key,
+                        fallback = b.fallback,
+                        title = b.title,
+                        unit = b.unit,
+                        enabled = scopedEnabled,
+                        generation = revision,
+                        decimal = b.fallback.storageMode() == ConfigKey.StorageMode.DP_TENTHS,
+                    )
+                }
+            }
         }
-        color.forEach { (field, title, fallback) ->
-            item(key = field) {
-                SettingsCard { backgroundValue(field, title, fallback, 0f, 255f) }
+        item { SmallTitle("玻璃染色（保留纹理）") }
+        basics.drop(1).forEach { b ->
+            item(key = b.key) {
+                SettingsCard {
+                    ScopedGlassSlider(
+                        prefs = prefs,
+                        key = b.key,
+                        fallback = b.fallback,
+                        title = b.title,
+                        unit = b.unit,
+                        enabled = scopedEnabled,
+                        generation = revision,
+                        decimal = false,
+                    )
+                }
+            }
+        }
+        liquidAllGroups.forEach { group ->
+            val section = group.specs.mapNotNull { spec ->
+                optics.firstOrNull { it.config == spec.config }
+            }
+            if (section.isNotEmpty()) {
+                item(key = "optical-heading:${group.title}") { SmallTitle(group.title) }
+                section.forEach { d ->
+                    item(key = ScopedGlassOptics.key(ScopedGlassOptics.SIDEBAR, d.config)) {
+                        SettingsCard {
+                            val key = ScopedGlassOptics.key(ScopedGlassOptics.SIDEBAR, d.config)
+                            val sidebarDefault = when (d.config) {
+                                ConfigSchema.Glass.CHROMATIC -> 0f
+                                ConfigSchema.Glass.HIGHLIGHT_WIDTH -> 194f
+                                ConfigSchema.Glass.OS4_EDGE_WIDTH_PX -> 3f
+                                else -> null
+                            }
+                            ScopedGlassSlider(
+                                prefs = prefs,
+                                key = key,
+                                fallback = d.config,
+                                title = d.title,
+                                unit = d.unit,
+                                enabled = scopedEnabled,
+                                generation = revision,
+                                decimal = d.config.storageMode() == ConfigKey.StorageMode.DP_TENTHS,
+                                defaultOverride = sidebarDefault,
+                            )
+                        }
+                    }
+                }
             }
         }
         item {
@@ -228,11 +293,11 @@ internal fun SidebarGlassSettingsPage(
 
         item { SmallTitle("Prismal 高光") }
         item { SettingsCard { profileHighlight("highlight_sky_haze",
-            "Sky haze · 天空雾光", ConfigSchema.LauncherHighlight.LARGE_SKY_HAZE) } }
+            "Sky haze · 天空雾光", false) } }
         item { SettingsCard { profileHighlight("highlight_caustics",
-            "Caustics · 焦散", ConfigSchema.LauncherHighlight.LARGE_CAUSTICS) } }
+            "Caustics · 焦散", false) } }
         item { SettingsCard { profileHighlight("highlight_press_glow",
-            "Press glow · 按压辉光", ConfigSchema.LauncherHighlight.LARGE_PRESS_GLOW) } }
+            "Press glow · 按压辉光", true) } }
 
         item {
             SettingsCard {

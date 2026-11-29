@@ -16,6 +16,7 @@ final class ThirdPartyGlassAppearance {
     final float cornerRadiusOverrideDp;
     final PrismalHighlightProfile highlightProfile;
     final boolean freshOnResume;
+    final LiquidDockConfig.Glass scopedGlass;
 
     ThirdPartyGlassAppearance(
             boolean enabled,
@@ -30,6 +31,25 @@ final class ThirdPartyGlassAppearance {
             float cornerRadiusOverrideDp,
             PrismalHighlightProfile highlightProfile,
             boolean freshOnResume) {
+        this(enabled, hasAppearanceOverride, blur, tintR, tintG, tintB, tintAlpha,
+                captureScalePercent, renderFps, cornerRadiusOverrideDp,
+                highlightProfile, freshOnResume, null);
+    }
+
+    ThirdPartyGlassAppearance(
+            boolean enabled,
+            boolean hasAppearanceOverride,
+            float blur,
+            int tintR,
+            int tintG,
+            int tintB,
+            int tintAlpha,
+            int captureScalePercent,
+            int renderFps,
+            float cornerRadiusOverrideDp,
+            PrismalHighlightProfile highlightProfile,
+            boolean freshOnResume,
+            LiquidDockConfig.Glass scopedGlass) {
         this.enabled = enabled;
         this.hasAppearanceOverride = hasAppearanceOverride;
         this.blur = Math.max(0f, blur);
@@ -46,6 +66,7 @@ final class ThirdPartyGlassAppearance {
         this.highlightProfile = highlightProfile != null
                 ? highlightProfile : PrismalHighlightProfile.ALL_ENABLED;
         this.freshOnResume = freshOnResume;
+        this.scopedGlass = scopedGlass;
     }
 
     private static int channel(int value) {
