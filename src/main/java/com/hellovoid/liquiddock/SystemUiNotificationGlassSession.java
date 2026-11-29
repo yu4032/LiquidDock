@@ -309,7 +309,7 @@ final class SystemUiNotificationGlassSession {
 
     private void scheduleFrameWatchdog(final int attempt) {
         renderHandler.postDelayed(() -> {
-            if (shuttingDown || firstFramePresented) return;
+            if (shuttingDown || firstFramePresented || frameCallbacks > 0) return;
             if (attempt < 2) {
                 NotifGlassDiag.log( "notif glass no frame, rebind attempt="
                         + (attempt + 1));

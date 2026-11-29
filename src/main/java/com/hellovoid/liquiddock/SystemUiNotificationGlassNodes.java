@@ -68,7 +68,7 @@ final class SystemUiNotificationGlassNodes {
 
     /** 卡片背景替换成功时登记：之后每帧按 View 当前位置重算矩形。 */
     static synchronized void register(android.view.View host, SystemUiGlassCardDrawable drawable) {
-        if (host != null && drawable != null) HOSTS.put(host, drawable);
+        if (host != null) HOSTS.put(host, drawable);
     }
 
     /**
@@ -83,8 +83,11 @@ final class SystemUiNotificationGlassNodes {
                 : new ArrayList<>(HOSTS.entrySet())) {
             android.view.View host = entry.getKey();
             SystemUiGlassCardDrawable drawable = entry.getValue();
-            if (host == null || drawable == null || !host.isShown()) continue;
-            android.graphics.Rect bounds = drawable.getBounds();
+            if (host == null || !host.isShown()) continue;
+            // 候选期（还没接管背景）用 View 自身 bounds，接管后用系统算好的 bounds
+            android.graphics.Rect bounds = drawable != null
+                    ? new android.graphics.Rect(drawable.getBounds())
+                    : new android.graphics.Rect(0, 0, host.getWidth(), host.getHeight());
             if (bounds.width() <= 0 || bounds.height() <= 0) continue;
             try {
                 host.getLocationOnScreen(loc);
@@ -104,7 +107,9 @@ final class SystemUiNotificationGlassNodes {
                 h = bottom - y;
                 if (w <= 0 || h <= 0) continue;
             }
-            float[] r = drawable.radiiOrEmpty();
+            float[] r = drawable != null
+                    ? drawable.radiiOrEmpty()
+                    : SystemUiGlassCardDrawable.readRadii(host);
             next.add(new Node(x, y, w, h, r[0], r[2], r[4], r[6], now));
         }
         snapshot = next;

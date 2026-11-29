@@ -404,6 +404,7 @@ final class SystemUiNotificationGlassHook {
             LiquidDockConfig.Glass config = glassConfig;
             if (config == null || !config.systemUiNotificationGlass) return;
             CANDIDATES.put(view, Boolean.TRUE);
+            SystemUiNotificationGlassNodes.register(view, null);
             if (!SystemUiNotificationGlassSession.isActive()) return;
             performSwap(view);
         } catch (Throwable error) {
