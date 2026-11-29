@@ -241,6 +241,7 @@ final class LiquidDockConfig {
 
     static final class Glass {
         final boolean enabled, softGlassMode, securityCenterEnabled, systemUiHandleMenuEnabled,
+                systemUiNotificationGlass,
                 folderEnabled, openFolderEnabled, widgetEnabled, widgetDarkContent, iconEnabled,
                 functionalDockIconEnabled, recentsCapsuleEnabled;
         final GlassComponentStyle iconStyle;
@@ -290,6 +291,9 @@ final class LiquidDockConfig {
             systemUiHandleMenuEnabled = c.b(
                     ConfigSchema.Glass.SYSTEMUI_HANDLE_MENU_GLASS.name(),
                     ConfigSchema.Glass.SYSTEMUI_HANDLE_MENU_GLASS.runtimeFallback());
+            systemUiNotificationGlass = c.b(
+                    ConfigSchema.Glass.SYSTEMUI_NOTIFICATION_GLASS.name(),
+                    ConfigSchema.Glass.SYSTEMUI_NOTIFICATION_GLASS.runtimeFallback());
             boolean resolvedIconEnabled = c.b(ConfigSchema.Glass.ICON_GLASS.name(),
                     ConfigSchema.Glass.ICON_GLASS.runtimeFallback());
             functionalDockIconEnabled = c.b(

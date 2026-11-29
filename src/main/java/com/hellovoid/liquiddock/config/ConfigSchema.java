@@ -327,6 +327,10 @@ public final class ConfigSchema {
         public static final ConfigKey<Boolean> SYSTEMUI_HANDLE_MENU_GLASS = bool(
                 "liquid_systemui_handle_menu_glass", false, false, false,
                 ConfigKey.ExportMode.ALWAYS);
+        /** 通知卡片 / 控制中心背景：Prismal 液态玻璃顶替系统柔光玻璃。 */
+        public static final ConfigKey<Boolean> SYSTEMUI_NOTIFICATION_GLASS = bool(
+                "liquid_systemui_notification_glass", true, true, true,
+                ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> SHORTCUT_POPUP_GLASS = bool(
                 "liquid_shortcut_popup_glass", true, true, true,
                 ConfigKey.ExportMode.ALWAYS);
@@ -1001,6 +1005,7 @@ public final class ConfigSchema {
         add(keys, Glass.ENABLED, Glass.CONTINUOUS_CORNERS, Glass.SOFT_GLASS_ENABLED,
                 Glass.WALLPAPER_FLICKER_FIX,
                 Glass.SECURITY_CENTER_GLASS, Glass.SYSTEMUI_HANDLE_MENU_GLASS,
+                Glass.SYSTEMUI_NOTIFICATION_GLASS,
                 Glass.SHORTCUT_POPUP_GLASS, Glass.SHORTCUT_POPUP_DARK_TEXT,
                 Glass.UNINSTALL_DIALOG_GLASS, Glass.DIALOG_CORNER_RADIUS,
                 Glass.SHORTCUT_POPUP_CORNER_RADIUS, Glass.HANDLE_MENU_CORNER_RADIUS,

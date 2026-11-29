@@ -10,6 +10,8 @@ final class PassBlurBindRequest {
     private static final String[] RECENTS_CAPSULE_EXTRA_EXCLUSIONS = {"RecentsCapsuleGlassSinkView"};
     private static final String[] SYSTEMUI_HANDLE_MENU_EXTRA_EXCLUSIONS =
             {"SystemUiHandleMenuGlassOutputView", "TextureView"};
+    private static final String[] SYSTEMUI_NOTIFICATION_EXTRA_EXCLUSIONS =
+            {"SystemUiNotificationGlassView", "TextureView"};
 
     private final View host;
     private final PassBlurDomain domain;
@@ -114,6 +116,15 @@ final class PassBlurBindRequest {
                 PassBlurDomain.SYSTEMUI_HANDLE_MENU,
                 1.0f,
                 SYSTEMUI_HANDLE_MENU_EXTRA_EXCLUSIONS);
+    }
+
+    /** 通知栈 / 控制中心的玻璃：同一块叠加层里画 N 个卡片节点。 */
+    static PassBlurBindRequest systemUiNotification(View authoritativeRoot) {
+        return new PassBlurBindRequest(
+                authoritativeRoot,
+                PassBlurDomain.SYSTEMUI_NOTIFICATION,
+                1.0f,
+                SYSTEMUI_NOTIFICATION_EXTRA_EXCLUSIONS);
     }
 
     View host() {

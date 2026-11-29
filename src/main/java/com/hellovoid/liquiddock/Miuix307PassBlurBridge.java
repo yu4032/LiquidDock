@@ -138,7 +138,8 @@ final class Miuix307PassBlurBridge {
             Method setForceRefresh = null;
             if (domain == PassBlurDomain.DOCK
                     || domain == PassBlurDomain.GBOARD_FLOATING
-                    || domain == PassBlurDomain.LAUNCHER_WORKSPACE) {
+                    || domain == PassBlurDomain.LAUNCHER_WORKSPACE
+                    || domain == PassBlurDomain.SYSTEMUI_NOTIFICATION) {
                 try {
                     setForceRefresh = transactionClass.getMethod(
                             "setForceRefresh", SurfaceControl.class, Integer.TYPE);
@@ -352,7 +353,8 @@ final class Miuix307PassBlurBridge {
             boolean gboard = binding.domain == PassBlurDomain.GBOARD_FLOATING;
             boolean workspace = binding.domain == PassBlurDomain.LAUNCHER_WORKSPACE
                     && binding.workspaceTransitionFrameSync;
-            if (!dock && !gboard && !workspace) return;
+            boolean notification = binding.domain == PassBlurDomain.SYSTEMUI_NOTIFICATION;
+            if (!dock && !gboard && !workspace && !notification) return;
             if (dock && !VisualRuntimeState.isDockFrameSyncEnabled()) return;
             if (binding.setForceRefresh == null || !binding.rootSurface.isValid()) return;
             long now = SystemClock.uptimeMillis();
