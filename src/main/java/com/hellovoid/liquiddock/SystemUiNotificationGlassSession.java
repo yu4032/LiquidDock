@@ -520,8 +520,10 @@ final class SystemUiNotificationGlassSession {
         android.graphics.Rect local = SystemUiGlassGeometry.resolve(card);
         if (local.width() <= 0 || local.height() <= 0) return null;
         float[] mapped = SystemUiGlassGeometry.toScreen(card, local);
-        return new float[]{mapped[0] / width, mapped[1] / height,
-                (mapped[0] + mapped[2]) / width, (mapped[1] + mapped[3]) / height};
+        // uCropRect = (offsetX, offsetY, scaleX, scaleY)：uv = xy + vUv * zw。
+        // GL 纹理 v 轴向上，屏幕 y 向下，所以纵向要翻转。
+        float x = mapped[0], y = mapped[1], w = mapped[2], h = mapped[3];
+        return new float[]{x / width, (height - y - h) / height, w / width, h / height};
     }
 
     /** 清空所有卡片输出，卡片消失后不留残影。 */

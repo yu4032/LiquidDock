@@ -191,3 +191,27 @@ hook MiGlassCompat.setMiGlassCompat(View, float[])
 native glass param hook installed
 native glass params applied #1 / #2 / #3
 ```
+
+## 8. 逐卡片 Prismal（当前实现）
+
+原生玻璃画在 `NotificationBackgroundView` 自己的背景层。所以 Prismal 也放在同一处：
+
+```
+NotificationBackgroundView (FrameLayout)
+  └─ [0] SystemUiNotificationGlassView (TextureView, MATCH_PARENT)   ← Prismal 输出
+```
+
+与桌面 `Miuix307ZeroCopyRenderer.install(host.addView(gpuBackdrop))` 同构。原生材质被剥掉
+（`setMiGlass(null)` + `setMiViewMaterialType(0)` + `setMiViewBlurMode(0)`），全系统只剩这一层玻璃。
+
+合成：一张窗口尺寸的玻璃 framebuffer，逐卡片用 `uCropRect` 裁出自己的区域贴到卡片 surface。
+着色器语义是关键：
+
+```glsl
+vec2 uv = uCropRect.xy + vUv * uCropRect.zw;   // xy = 偏移, zw = 尺寸
+```
+
+即 `uCropRect = (x/W, (H-y-h)/H, w/W, h/H)`。GL 的 v 轴向上、屏幕 y 向下，纵向必须翻转；
+写成 `(left, top, right, bottom)` 会整块错位。
+
+实测：`card output 1407x193 total=10 / frames=1681 nodes=7 outputs=10`。
