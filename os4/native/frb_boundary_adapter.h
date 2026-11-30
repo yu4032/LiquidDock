@@ -478,13 +478,10 @@ static void ld_frb_plan_vec_items(void *vec_ptr) {
             frb_c, frb_r);
     if (!data_addr || len == 0 || len > 4096u) return;
 
-    int cols = (frb_c > 0 && frb_r > 0) ? frb_c : (g_runtime_columns ? g_runtime_columns : g_load_columns);
-    int rows = (frb_c > 0 && frb_r > 0) ? frb_r : (g_runtime_rows ? g_runtime_rows : g_load_rows);
-    int direction = g_grid_cols == g_grid_rows
-        ? (g_runtime_columns ? g_runtime_direction : (g_load_columns ? g_load_direction : frb_d))
-        : (cols == g_grid_cols && rows == g_grid_rows ? 0 : 1);
-    if (direction < 0 || direction > 1) return;
-    if (direction && (cols != g_grid_rows || rows != g_grid_cols)) return;
+    int cols=frb_c,rows=frb_r;
+    int direction=ld_configured_grid_direction(cols,rows,frb_d);
+    if(direction<0) direction=ld_resolve_dart_load_grid(&cols,&rows);
+    if(direction<0) return;
 
     uint8_t *base = (uint8_t *)(uintptr_t)data_addr;
     int has_100 = 0, has_104 = 0, known = 0;
@@ -521,14 +518,14 @@ static void ld_frb_sync_decoded_vec(void *out_vec) {
     int frb_c = __atomic_load_n(&g_frb_start_cols, __ATOMIC_ACQUIRE);
     int frb_r = __atomic_load_n(&g_frb_start_rows, __ATOMIC_ACQUIRE);
     int frb_d = __atomic_load_n(&g_frb_start_dir, __ATOMIC_ACQUIRE);
-    int cols = g_runtime_columns ? g_runtime_columns : (frb_c > 0 ? frb_c : g_load_columns);
-    int rows = g_runtime_rows ? g_runtime_rows : (frb_r > 0 ? frb_r : g_load_rows);
-    int direction = g_grid_cols == g_grid_rows
-        ? (g_runtime_columns ? g_runtime_direction : (frb_c > 0 ? frb_d : g_load_direction))
-        : (cols == g_grid_cols && rows == g_grid_rows ? 0 : 1);
-    if (direction < 0 || direction > 1) return;
-    if (direction && (cols != g_grid_rows || rows != g_grid_cols)) return;
-    if (!cols || !rows) { cols = direction ? g_grid_rows : g_grid_cols; rows = direction ? g_grid_cols : g_grid_rows; }
+    int cols=g_runtime_columns,rows=g_runtime_rows;
+    int direction=ld_configured_grid_direction(cols,rows,g_runtime_direction);
+    if(direction<0) {
+        cols=frb_c; rows=frb_r;
+        direction=ld_configured_grid_direction(cols,rows,frb_d);
+    }
+    if(direction<0) direction=ld_resolve_dart_load_grid(&cols,&rows);
+    if(direction<0) return;
 
     uint8_t *base = (uint8_t *)(uintptr_t)data_addr;
     int has_100 = 0, has_104 = 0, known = 0;
@@ -606,17 +603,29 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
     if (func_id == g_frb_ids.start_load && ptr && data_len >= 16) {
         int32_t args[4] = {0};
         memcpy(args, ptr, 16);
-        int sc = 0, sr = 0, sd = -1;
-        if ((args[0] == g_grid_cols && args[1] == g_grid_rows) ||
-            (args[0] == g_grid_rows && args[1] == g_grid_cols)) {
-            sc = args[0];
-            sr = args[1];
-            sd = (sc == g_grid_cols && sr == g_grid_rows) ? 0 : 1;
-        } else if (args[2] > 0 && args[3] > 0) {
-            sc = args[2];
-            sr = args[3];
-            sd = (sc == g_grid_cols && sr == g_grid_rows) ? 0
-               : (sc == g_grid_rows && sr == g_grid_cols) ? 1 : -1;
+        int sc=0,sr=0,sd=-1;
+        int hint=ld_configured_grid_direction(g_runtime_columns,g_runtime_rows,g_runtime_direction);
+        if(hint<0) hint=g_load_direction;
+        if(g_layout_hooks_ready && g_grid_cols>0 && g_grid_rows>0) {
+            sd=ld_configured_grid_direction(args[0],args[1],hint);
+            /* Match PadRowColHandler's stock landscape/portrait mapping.
+             * Only normalize the active pair; leave the remaining SSE bytes intact. */
+            int stock_dir=args[0]==6 && args[1]==4 ? 0 :
+                          args[0]==4 && args[1]==6 ? 1 : -1;
+            if(sd<0 && stock_dir>=0) {
+                sd=stock_dir;
+                sc=sd?g_grid_rows:g_grid_cols;
+                sr=sd?g_grid_cols:g_grid_rows;
+                int32_t normalized[2]={sc,sr};
+                memcpy(ptr,normalized,sizeof normalized);
+                ld_blog("FRB start_load lattice normalized %dx%d -> %dx%d",
+                        args[0],args[1],sc,sr);
+            } else if(sd>=0) {
+                sc=args[0]; sr=args[1];
+            } else {
+                sd=ld_configured_grid_direction(args[2],args[3],hint);
+                if(sd>=0) { sc=args[2]; sr=args[3]; }
+            }
         }
         __atomic_store_n(&g_frb_start_cols, sc, __ATOMIC_RELEASE);
         __atomic_store_n(&g_frb_start_rows, sr, __ATOMIC_RELEASE);
@@ -695,9 +704,13 @@ static void ld_frb_adapter_init(int (*hook_fn)(void *, void *, void **),
         return;
     }
 
-    g_frb_adapter_installed = true;
     int r = hook_fn((void *)p_disp, (void *)repl_frb_primary_adapter,
                     (void **)&g_orig_frb_primary_adapter);
+    if(r!=0 || !g_orig_frb_primary_adapter) {
+        ld_blog("FRB primary adapter hook failed rc=%d",r);
+        return;
+    }
+    g_frb_adapter_installed = true;
 
     int r_vec = -1;
     int r_vec_dec = -1;

@@ -273,9 +273,15 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     if(!ld_layout_load(layout_file,memory) || memory->columns!=g_grid_cols || memory->rows!=g_grid_rows)
         memset(memory,0,sizeof *memory);
     memory->columns=g_grid_cols; memory->rows=g_grid_rows;
-    if(!initial && ld_layout_valid(source,count,square?g_grid_cols:oldcols,square?g_grid_rows:oldrows)) {
-        memcpy(memory->items[1-direction],source,count*sizeof *source);
-        memory->count[1-direction]=(uint32_t)count;
+    int other=1-direction;
+    int other_cols=other?g_grid_rows:g_grid_cols;
+    int other_rows=other?g_grid_cols:g_grid_rows;
+    /* A stock-to-custom resize is not an orientation switch. Square-grid
+     * transactions intentionally synthesize old dimensions. */
+    if(!initial && (square || (oldcols==other_cols && oldrows==other_rows))
+            && ld_layout_valid(source,count,other_cols,other_rows)) {
+        memcpy(memory->items[other],source,count*sizeof *source);
+        memory->count[other]=(uint32_t)count;
     }
     if(!ld_layout_plan(source,count,cols,rows,memory->items[direction],memory->count[direction],target)) {
         pthread_mutex_unlock(&g_layout_io_lock);

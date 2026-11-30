@@ -16,6 +16,23 @@ __attribute__((used)) static void ld_filter_grid(struct ld_dart_context *c) {
 #include <fcntl.h>
 #include <unistd.h>
 
+/* A positive pair is not necessarily a configured lattice. */
+static inline int ld_configured_grid_direction(int cols,int rows,int hint) {
+    if(g_grid_cols<=0 || g_grid_rows<=0) return -1;
+    if(g_grid_cols==g_grid_rows)
+        return cols==g_grid_cols && rows==g_grid_rows && (hint==0 || hint==1) ? hint : -1;
+    if(cols==g_grid_cols && rows==g_grid_rows) return 0;
+    if(cols==g_grid_rows && rows==g_grid_cols) return 1;
+    return -1;
+}
+static inline int ld_resolve_dart_load_grid(int *cols,int *rows) {
+    int d=ld_configured_grid_direction(g_runtime_columns,g_runtime_rows,g_runtime_direction);
+    if(d>=0) { *cols=g_runtime_columns; *rows=g_runtime_rows; return d; }
+    d=ld_configured_grid_direction(g_load_columns,g_load_rows,g_load_direction);
+    if(d>=0) { *cols=g_load_columns; *rows=g_load_rows; }
+    return d;
+}
+
 static void ld_write_4x2_widget_state(const struct ld_layout_item *items, size_t count) {
     bool has_4x2 = false;
     for (size_t i = 0; i < count; i++) {
@@ -86,11 +103,9 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     if(n<0 || n>LD_LAYOUT_MAX_ITEMS || !data || (ld_heap_u32(list,(size_t)-1)>>12&0xfffff)!=LD_CID_GROWABLE_LIST) return;
     /* Active GOC geometry wins over filter calls for inactive configurations.
      * During cold boot both orientations may be enumerated after GOC is ready. */
-    int cols=g_runtime_columns?g_runtime_columns:g_load_columns;
-    int rows=g_runtime_rows?g_runtime_rows:g_load_rows;
-    int direction=g_grid_cols==g_grid_rows?(g_runtime_columns?g_runtime_direction:g_load_direction):(cols==g_grid_cols && rows==g_grid_rows?0:1);
-    if(direction<0 || direction>1) return;
-    if(direction && (cols!=g_grid_rows || rows!=g_grid_cols)) return;
+    int cols=0,rows=0;
+    int direction=ld_resolve_dart_load_grid(&cols,&rows);
+    if(direction<0) return;
     struct ld_layout_item *source=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *source),*target=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *target);
     uintptr_t *objects=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *objects);
     struct ld_layout_memory *memory=calloc(1,sizeof *memory);
