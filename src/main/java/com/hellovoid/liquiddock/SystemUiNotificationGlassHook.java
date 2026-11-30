@@ -91,7 +91,6 @@ final class SystemUiNotificationGlassHook {
                             if (BACKGROUND.equals(view.getClass().getName())) {
                                 scheduleGlassSession(view);
                             }
-                            swapControlCenterBackground(view);
                         });
                     }
                     return result;
@@ -266,12 +265,21 @@ final class SystemUiNotificationGlassHook {
             // 层级对齐系统柔光玻璃：玻璃原本画在卡片自己的背景层，受通知栈裁剪。
             // 所以叠加层放进通知栈内部 0 号位（栈背景之上、卡片之下），而不是挂在栈下面。
             // 通知栈会把任何非 ExpandableView 的子 View 当通知行处理（ClassCastException），
-            // 所以叠加层只能挂在栈外层：root 里紧贴栈之前 —— 栈背景之上、栈内所有卡片之下。
+            // 所以叠加层不能塞进栈里；但挂在 root 的第一层会被压在模糊/遮罩下面。
+            // 正确位置：栈的直接父容器的栈索引处 —— 面板背景（模糊）之上、栈内卡片之下。
             android.view.ViewGroup stack = findStackAncestor(card);
-            android.view.ViewGroup host = root;
-            session = new SystemUiNotificationGlassSession(host, root, config);
+            android.view.ViewGroup overlayParent = root;
+            android.view.View anchor = null;
+            if (stack != null) {
+                android.view.ViewParent parent = stack.getParent();
+                if (parent instanceof android.view.ViewGroup) {
+                    overlayParent = (android.view.ViewGroup) parent;
+                    anchor = stack;
+                }
+            }
+            session = new SystemUiNotificationGlassSession(root, root, config);
             SystemUiNotificationGlassView overlay =
-                    SystemUiNotificationGlassView.attachInto(host, stack, session);
+                    SystemUiNotificationGlassView.attachInto(overlayParent, anchor, session);
             if (overlay == null) {
                 session.shutdown();
                 return;
@@ -279,12 +287,13 @@ final class SystemUiNotificationGlassHook {
             int[] loc = new int[2];
             overlay.getLocationOnScreen(loc);
             session.setOrigin(loc[0], loc[1]);
-            session.start(host.getWidth(), host.getHeight());
+            session.start(root.getWidth(), root.getHeight());
             glassSession = session;
             glassOverlay = overlay;
             startGeometryTicker(root, stack);
             NotifGlassDiag.log( "notif glass layer host="
-                    + host.getClass().getSimpleName() + " " + host.getWidth() + "x" + host.getHeight()
+                    + overlayParent.getClass().getSimpleName() + " "
+                    + overlayParent.getWidth() + "x" + overlayParent.getHeight()
                     + " @overlay=" + loc[0] + "," + loc[1]
                     + " stack=" + (stack != null) + " root=" + root.getWidth() + "x" + root.getHeight());
         } catch (Throwable error) {
@@ -294,6 +303,26 @@ final class SystemUiNotificationGlassHook {
                 try { session.shutdown(); } catch (Throwable ignored) { }
             }
             glassSession = null;
+        }
+    }
+
+    /** session 退场：摘掉叠加层、停掉 ticker、允许下次重建。 */
+    static void onSessionClosed() {
+        try {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                SystemUiNotificationGlassView overlay = glassOverlay;
+                glassOverlay = null;
+                if (overlay != null && overlay.getParent() instanceof android.view.ViewGroup) {
+                    ((android.view.ViewGroup) overlay.getParent()).removeView(overlay);
+                }
+                glassSession = null;
+                if (geometryTicker != null) {
+                    android.view.Choreographer.getInstance().removeFrameCallback(geometryTicker);
+                    geometryTicker = null;
+                }
+            });
+        } catch (Throwable error) {
+            Api101Bridge.log(TAG + " session close failed", error);
         }
     }
 
@@ -455,7 +484,7 @@ final class SystemUiNotificationGlassHook {
         try {
             Field fBackground = backgroundField;
             Field fRadii = radiiField;
-            if (fBackground == null || !ensureRenderer(view)) return;
+            if (fBackground == null) return;
             Object current = fBackground.get(view);
             if (current instanceof SystemUiGlassCardDrawable) {
                 view.invalidate();
@@ -488,7 +517,6 @@ final class SystemUiNotificationGlassHook {
             if (!THEME_BACKGROUND.equals(idName(view))) return;
             // 没出帧前一律不动系统背景，否则就是"透明 0 玻璃"
             if (!SystemUiNotificationGlassSession.isActive()) return;
-            if (!ensureRenderer(view)) return;
             if (view.getBackground() instanceof SystemUiGlassCardDrawable) return;
             SystemUiGlassCardDrawable drawable = new SystemUiGlassCardDrawable();
             drawable.setCallback(view);

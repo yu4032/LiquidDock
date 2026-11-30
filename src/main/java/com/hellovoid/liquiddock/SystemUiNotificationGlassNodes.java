@@ -84,10 +84,11 @@ final class SystemUiNotificationGlassNodes {
             android.view.View host = entry.getKey();
             SystemUiGlassCardDrawable drawable = entry.getValue();
             if (host == null || !host.isShown()) continue;
-            // 候选期（还没接管背景）用 View 自身 bounds，接管后用系统算好的 bounds
+            // 接管前用反编译得到的系统几何（mActualWidth/对齐/裁剪），接管后用系统 setBounds 的结果
             android.graphics.Rect bounds = drawable != null
+                    && drawable.getBounds().width() > 0
                     ? new android.graphics.Rect(drawable.getBounds())
-                    : new android.graphics.Rect(0, 0, host.getWidth(), host.getHeight());
+                    : SystemUiGlassGeometry.resolve(host);
             if (bounds.width() <= 0 || bounds.height() <= 0) continue;
             try {
                 host.getLocationOnScreen(loc);

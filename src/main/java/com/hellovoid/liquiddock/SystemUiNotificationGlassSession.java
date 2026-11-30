@@ -92,7 +92,7 @@ final class SystemUiNotificationGlassSession {
     private static final long FIRST_FRAME_TIMEOUT_MS = 6000L;
     private volatile boolean shuttingDown;
     private boolean bound;
-    private boolean firstFramePresented;
+    private volatile boolean firstFramePresented;
     private int presentedFrames;
 
     SystemUiNotificationGlassSession(View host, View sourceRoot, LiquidDockConfig.Glass glass) {
@@ -257,11 +257,12 @@ final class SystemUiNotificationGlassSession {
         shuttingDown = true;
         if (active == this) active = null;
         SystemUiNotificationGlassHook.onSessionInactive();
+        SystemUiNotificationGlassHook.onSessionClosed();
         try {
             mainHandler.post(this::unbindSource);
         } catch (Throwable ignored) { }
         try {
-            renderHandler.post(() -> {
+            renderHandler.postDelayed(() -> {
                 releaseOutput();
                 releaseSource();
                 releaseNormalized();
@@ -276,7 +277,7 @@ final class SystemUiNotificationGlassSession {
                 eglDisplay = EGL14.EGL_NO_DISPLAY;
                 eglContext = EGL14.EGL_NO_CONTEXT;
                 pbuffer = EGL14.EGL_NO_SURFACE;
-            });
+            }, 800L);
             renderThread.quitSafely();
         } catch (Throwable ignored) { }
     }
@@ -396,6 +397,7 @@ final class SystemUiNotificationGlassSession {
     // ------------------------------------------------------------------ 每帧
 
     private int frameCallbacks;
+    private int clearPresented;
     private int renderSkips;
 
     private void onFrameAvailable(SurfaceTexture texture) {
@@ -490,13 +492,32 @@ final class SystemUiNotificationGlassSession {
             if (active == null) active = this;
             // 出帧之后再让卡片交出背景：先有玻璃，再透明，避免"透明 0 玻璃"
             SystemUiNotificationGlassHook.onSessionActive();
-            MiBlurBridge.setPassWindowBlurRadius(host, 0);
-            NotifGlassDiag.log( "notif glass first frame "
-                    + width + "x" + height + " nodes=" + nodes.size());
+            mainHandler.post(() -> {
+                try {
+                    MiBlurBridge.setPassWindowBlurRadius(host, 0);
+                } catch (Throwable ignored) { }
+            });
+            SystemUiNotificationGlassNodes.Node first = nodes.get(0);
+            NotifGlassDiag.log("notif glass first frame " + width + "x" + height
+                    + " nodes=" + nodes.size()
+                    + " n0=" + first.x + "," + first.y + " " + first.w + "x" + first.h
+                    + " r=" + first.tl);
         } else if (presentedFrames++ % 240 == 0) {
             NotifGlassDiag.log( "notif glass frames=" + presentedFrames
                     + " nodes=" + nodes.size());
         }
+    }
+
+    /** 叠加层清成全透明并 present，卡片消失后不留残影。 */
+    private void clearOutput() {
+        if (outputEglSurface == EGL14.EGL_NO_SURFACE) return;
+        makeOutputCurrent();
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glViewport(0, 0, width, height);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glClearColor(0f, 0f, 0f, 0f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        EGL14.eglSwapBuffers(eglDisplay, outputEglSurface);
     }
 
     // ------------------------------------------------------------------ EGL/GL
