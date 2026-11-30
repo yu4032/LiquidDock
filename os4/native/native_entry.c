@@ -1769,6 +1769,33 @@ static void ld_install_os4_glass_filter_and_scope(const struct native_api *api, 
     }
 }
 
+/* Mirror registration is scoped to the Dock manager, not the device/relay
+ * service. Install only at restart when the feature is requested. Resolve
+ * the named Dart method for the installed APK, without a pinned fallback. */
+static void *g_orig_mirror_dock_visible __attribute__((used));
+__attribute__((naked, used)) static void repl_mirror_dock_visible(void)
+{
+    __asm__ volatile("mov x0, x22\nret\n");
+}
+
+static void ld_install_mirror_shortcut(const struct native_api *api, const ld_lib_info *lib)
+{
+    if (!g_home_options.hide_mirror_shortcut || g_orig_mirror_dock_visible) return;
+    uintptr_t target=0;
+    size_t len=g_home_options.mirror_dock_visible_size;
+    if (!g_home_options.mirror_dock_visible_vaddr || len<16 ||
+        !ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.mirror_dock_visible_vaddr, &target) ||
+        !executable_range(target, len) ||
+        *(const uint32_t *)target != 0xa9bf79fdu) {
+        ld_blog("OS4 mirror Dock callback unresolved; keeping stock behavior");
+        return;
+    }
+    if (!ld_pin_code_pages_soft(target,16)) return;
+    int rc=api->hook((void *)target,(void *)repl_mirror_dock_visible,&g_orig_mirror_dock_visible);
+    if (rc==0 && g_orig_mirror_dock_visible) ld_blog("OS4 mirror Dock callback suppressed at %p",(void *)target);
+    else ld_blog("OS4 mirror Dock callback hook failed rc=%d",rc);
+}
+
 static void install_grid_hook_unlocked(const struct native_api *api)
 {
     if (!api || !api->hook) return;
@@ -1833,6 +1860,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         g_grid_ctrl_offset = g_ld_off.grid_ctrl_global_off;
     }
     ld_rotation_provider_install(api, &lib);
+    ld_install_mirror_shortcut(api, &lib);
     /* Retry independent rendering/feature modules on every entry regardless of g_installed. */
     ld_folder_grid_install(api,&lib,g_home_options.folder_grid_cols,g_home_options.folder_grid_rows);
     ld_folder_size_install(api,&lib,&g_home_options);
@@ -2448,6 +2476,7 @@ static void install_grid_hook(const struct native_api *api) {
             || g_home_options.ws_dock_icon_size_percent != 100
             || g_home_options.glass_enabled || g_home_options.soft_glass_enabled
             || g_home_options.prismal.continuous_corners
+            || g_home_options.hide_mirror_shortcut
             || g_home_options.widget_overrides || g_home_options.recents_blur_percent != 100
             || g_home_options.allapps_blur_percent != 100
             || g_home_options.ws_allapps_blur_percent != 100

@@ -10,11 +10,17 @@ import java.util.Set;
  * A color change on MAML's enclosing View does not affect script-drawn elements.
  * Never whiten whole containers or opaque widget backgrounds.
  */
-final class WidgetComponentWhiteningPolicy {
+public final class WidgetComponentWhiteningPolicy {
     private WidgetComponentWhiteningPolicy() {}
 
-    static boolean supports(WidgetComponentStore.Descriptor descriptor) {
-        if (descriptor == null || !descriptor.isRemoteViews()) return false;
+    public static boolean supports(WidgetComponentStore.Descriptor descriptor) {
+        if (descriptor == null) return false;
+        if (descriptor.isExactMamlRender() && descriptor.owner.startsWith("os4:")) {
+            return "TextScreenElement".equals(descriptor.className)
+                    || "DateTimeScreenElement".equals(descriptor.className)
+                    || "ImageScreenElement".equals(descriptor.className);
+        }
+        if (!descriptor.isRemoteViews()) return false;
         return (WidgetComponentStore.TYPE_TEXT.equals(descriptor.componentType)
                 && WidgetComponentStore.ACTION_HIDE_VIEW.equals(descriptor.action))
                 || (WidgetComponentStore.TYPE_IMAGE.equals(descriptor.componentType)
@@ -25,7 +31,8 @@ final class WidgetComponentWhiteningPolicy {
     static boolean sameNode(WidgetComponentStore.Descriptor first,
                             WidgetComponentStore.Descriptor second) {
         return first != null && second != null
-                && first.isRemoteViews() && second.isRemoteViews()
+                && ((first.isRemoteViews() && second.isRemoteViews())
+                    || (first.isExactMamlRender() && second.isExactMamlRender()))
                 && first.owner.equals(second.owner)
                 && first.className.equals(second.className)
                 && first.name.equals(second.name)
@@ -33,7 +40,7 @@ final class WidgetComponentWhiteningPolicy {
     }
 
     /** Give imported hide rules precedence over white rules targeting the same node. */
-    static Set<String> withoutHiddenNodes(Set<String> white, Set<String> hidden) {
+    public static Set<String> withoutHiddenNodes(Set<String> white, Set<String> hidden) {
         if (white == null || white.isEmpty()) return Set.of();
         if (hidden == null || hidden.isEmpty()) return new HashSet<>(white);
         ArrayList<WidgetComponentStore.Descriptor> hiddenNodes = new ArrayList<>();
