@@ -172,6 +172,34 @@ final class SystemUiNotificationGlassHook {
     private static boolean probed;
     private static SystemUiNotificationGlassSession glassSession;
     private static SystemUiNotificationGlassView glassOverlay;
+    private static final java.util.Map<View, SystemUiNotificationGlassView> CARD_VIEWS =
+            new java.util.WeakHashMap<>();
+
+    /**
+     * 让卡片里的 Prismal 层严格贴合系统算出的背景矩形：分组卡片每一行的宽度/圆角/落点都不同，
+     * 铺满 View 外框会把接缝和圆角画错。
+     */
+    private static void syncCardViewLayouts() {
+        for (java.util.Map.Entry<View, SystemUiNotificationGlassView> entry
+                : new java.util.ArrayList<>(CARD_VIEWS.entrySet())) {
+            View card = entry.getKey();
+            SystemUiNotificationGlassView texture = entry.getValue();
+            if (card == null || texture == null) continue;
+            android.graphics.Rect rect = SystemUiGlassGeometry.resolve(card);
+            if (rect.width() <= 0 || rect.height() <= 0) continue;
+            android.view.ViewGroup.LayoutParams params = texture.getLayoutParams();
+            if (!(params instanceof android.widget.FrameLayout.LayoutParams)) continue;
+            android.widget.FrameLayout.LayoutParams frame =
+                    (android.widget.FrameLayout.LayoutParams) params;
+            if (frame.width == rect.width() && frame.height == rect.height()
+                    && frame.leftMargin == rect.left && frame.topMargin == rect.top) continue;
+            frame.width = rect.width();
+            frame.height = rect.height();
+            frame.leftMargin = rect.left;
+            frame.topMargin = rect.top;
+            texture.setLayoutParams(frame);
+        }
+    }
     private static final java.util.Map<View, Drawable> previousBackgrounds =
             new java.util.WeakHashMap<>();
 
@@ -324,7 +352,8 @@ final class SystemUiNotificationGlassHook {
                     if (shown && !wasShown && glassSession != null) glassSession.onShadeShown();
                     wasShown = shown;
                     if (shown) {
-                        // 每张卡片有自己的输出面，裁剪由卡片视图自己负责
+                        // 分组/合并卡片：先按系统几何校正每张卡片的 Prismal 层位置与尺寸
+                        syncCardViewLayouts();
                         SystemUiNotificationGlassNodes.refreshAll();
                         glassSession.requestFrame();
                     }
@@ -469,8 +498,10 @@ final class SystemUiNotificationGlassHook {
             fBackground.set(view, drawable);
             SystemUiNotificationGlassNodes.register(view, drawable);
             if (view instanceof android.view.ViewGroup) {
-                SystemUiNotificationGlassView.attachIntoCard(
-                        (android.view.ViewGroup) view, glassSession);
+                SystemUiNotificationGlassView attached =
+                        SystemUiNotificationGlassView.attachIntoCard(
+                                (android.view.ViewGroup) view, glassSession);
+                if (attached != null) CARD_VIEWS.put(view, attached);
             }
             if (swaps++ < 5) {
                 Api101Bridge.log(TAG + " prismal background " + view.getWidth() + "x"
@@ -494,8 +525,10 @@ final class SystemUiNotificationGlassHook {
             view.setBackground(drawable);
             SystemUiNotificationGlassNodes.register(view, drawable);
             if (view instanceof android.view.ViewGroup) {
-                SystemUiNotificationGlassView.attachIntoCard(
-                        (android.view.ViewGroup) view, glassSession);
+                SystemUiNotificationGlassView attached =
+                        SystemUiNotificationGlassView.attachIntoCard(
+                                (android.view.ViewGroup) view, glassSession);
+                if (attached != null) CARD_VIEWS.put(view, attached);
             }
             view.invalidate();
             Api101Bridge.log(TAG + " control center background " + view.getWidth() + "x"
