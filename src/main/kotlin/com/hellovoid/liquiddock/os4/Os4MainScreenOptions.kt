@@ -145,6 +145,7 @@ data class Os4MainScreenOptions(
     val glassLargeFolder2x1Corner: Double = 0.0,
     val glassLargeFolderNativeOutline: Boolean = true,
     val widgetOverrides: Boolean = false,
+    val hideMirrorShortcut: Boolean = false,
     val hookSafetyEnabled: Boolean = false,
     val debugLogging: Boolean = false,
     val glassIconSize: Double = 0.0,
@@ -316,6 +317,8 @@ data class Os4MainScreenOptions(
                 ConfigSchema.Glass.LARGE_FOLDER_2X1_CORNER_RADIUS,
             ).forEach { add(it.name()); add("${it.name()}_tenths") }
             add(WidgetComponentStore.SELECTION_KEY)
+            add(WidgetComponentStore.WHITE_SELECTION_KEY)
+            add(ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT.name())
             add(ConfigSchema.Dock.ENABLED.name())
             dockKeys.forEach { add(it.name()); add("${it.name()}_tenths") }
             add(ConfigSchema.Divider.ENABLED.name())
@@ -462,7 +465,9 @@ data class Os4MainScreenOptions(
                 val glassWidgets = anyGlass && boolean(ConfigSchema.Glass.WIDGET_GLASS)
                 val glassLargeFolder = !anyGlass || boolean(ConfigSchema.Glass.LARGE_FOLDER_GLASS)
                 val glassLargeFolderNativeOutline = boolean(ConfigSchema.Glass.LARGE_FOLDER_NATIVE_OUTLINE)
-                val widgetOverrides = selectedOs4MamlWidget(values[WidgetComponentStore.SELECTION_KEY])
+                val widgetOverrides = selectedOs4MamlWidget(values[WidgetComponentStore.SELECTION_KEY]) ||
+                    selectedOs4MamlWidget(values[WidgetComponentStore.WHITE_SELECTION_KEY])
+                val hideMirrorShortcut = boolean(ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT)
                 val applySoftOverrides = softGlassEnabled && !glassEnabled
                 val nativeGlassOverrides = if (applySoftOverrides) {
                     Os4NativeGlassOptions.parse(string(ConfigSchema.Glass.OS4_NATIVE_OVERRIDES))
@@ -497,7 +502,7 @@ data class Os4MainScreenOptions(
                 val wsAllAppsBlurPercent = integer(ConfigSchema.Workstation.WS_ALL_APPS_BLUR_PERCENT)
                 val workstationEnabled = boolean(ConfigSchema.Workstation.DOCK_CUSTOMIZATION)
                 if (!grid && !icons && !bigFolder && !folderGrid && !dockEnabled && !dividerEnabled && !anyGlass &&
-                    !widgetOverrides && !preventWidgetStretch && recentsBlurPercent == 100 &&
+                    !widgetOverrides && !hideMirrorShortcut && !preventWidgetStretch && recentsBlurPercent == 100 &&
                     folderBlurPercent == 100 && shortcutBlurPercent == 100 &&
                     allAppsBlurPercent == 100 && wsAllAppsBlurPercent == 100 && !workstationEnabled) ""
                 else {
@@ -570,6 +575,7 @@ data class Os4MainScreenOptions(
                             } else 0.0,
                             glassLargeFolderNativeOutline = glassLargeFolderNativeOutline,
                             widgetOverrides = widgetOverrides,
+                            hideMirrorShortcut = hideMirrorShortcut,
                             hookSafetyEnabled = boolean(ConfigSchema.Grid.NATIVE_HOOK_SAFETY),
                             debugLogging = boolean(ConfigSchema.Debug.LOGGING),
                             glassIconSize = if (glassIcons) dp(ConfigSchema.Glass.ICON_SIZE_OFFSET) else 0.0,

@@ -150,6 +150,7 @@ object Os4NativeConfPublisher {
                     .append(if (options.glassLargeFolderNativeOutline) 1 else 0).append('\n')
             }
             if (options.widgetOverrides) append("widget_overrides=1\n")
+            if (options.hideMirrorShortcut) append("hide_mirror_shortcut=1\n")
             append("icon_size_percent=").append(options.iconSizePercent).append('\n')
             if (options.dockIconSizePercent != 100) {
                 append("dock_icon_size_percent=").append(options.dockIconSizePercent).append('\n')

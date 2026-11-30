@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.preference.PreferenceManager
 import com.hellovoid.liquiddock.WidgetComponentStore
+import com.hellovoid.liquiddock.WidgetComponentWhiteningPolicy
 import com.hellovoid.liquiddock.config.ConfigSchema
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -21,7 +22,7 @@ object Os4WidgetMaterials {
     private const val PUBLISH_KEY = "publish_key"
     private const val LAST_GLASS_RELOAD_REQUESTED = "last_widget_glass_reload_requested"
     private const val CACHE_PREFIX = "shadow_"
-    private const val TRANSFORM_VERSION = "maml-glass-clock-config-v15-unify-clock-material"
+    private const val TRANSFORM_VERSION = "maml-glass-clock-config-v16-exact-whitening"
     private const val CE_PREFIX = "/data/user/0/com.miui.home/files/maml/res/"
     private const val DE_PREFIX = "/data/user_de/0/com.miui.home/files/maml/res/"
     private const val SHADOW_DIR = "/data/user_de/0/com.miui.home/files/liquiddock-widget-shadows"
@@ -105,11 +106,14 @@ object Os4WidgetMaterials {
             (preferences.all[WidgetComponentStore.SELECTION_KEY] as? Set<*>)
                 ?.filterIsInstance<String>()?.toSet().orEmpty()
         } catch (_: Throwable) { emptySet() }
+        val white = WidgetComponentWhiteningPolicy.withoutHiddenNodes(
+            preferences.getStringSet(WidgetComponentStore.WHITE_SELECTION_KEY, emptySet()).orEmpty(), selected,
+        )
         val active = preferences.getBoolean(ConfigSchema.Core.ENABLED.name(), ConfigSchema.Core.ENABLED.uiDefault())
         val glass = isGlassRequested(preferences)
         val sourceState = state.getString(SOURCES, "").orEmpty()
         val fingerprint = sha256(("permissions-v2\ntransform=" + TRANSFORM_VERSION + "\n" + sourceState + "\nselected=" + selected.sorted().joinToString("\n") +
-            "\nglass=$glass\nactive=$active").toByteArray())
+            "\nwhite=" + white.sorted().joinToString("\n") + "\nglass=$glass\nactive=$active").toByteArray())
         if (!force && state.getString(PUBLISH_KEY, null) == fingerprint) return true
         val catalog = app.getSharedPreferences(WidgetComponentStore.CATALOG_PREFS, Context.MODE_PRIVATE)
             .getStringSet(WidgetComponentStore.CATALOG_KEY, emptySet()).orEmpty()
@@ -128,7 +132,14 @@ object Os4WidgetMaterials {
         }
         /* Only background suppression belongs to widget glass. Other
          * explicitly hidden MAML nodes remain active across glass toggles. */
-        val rulesExist = selectedPaths.isNotEmpty() || glass
+        val whitePaths = LinkedHashMap<String, MutableSet<String>>()
+        for (encoded in white) {
+            val known = knownSelectors[encoded] ?: continue
+            if (!known.owner.startsWith("os4:") || !WidgetComponentWhiteningPolicy.supports(known)) continue
+            val match = sourceList.firstOrNull { owner(it) == known.owner } ?: continue
+            whitePaths.getOrPut(match.sha) { linkedSetOf() } += known.hierarchyPath
+        }
+        val rulesExist = selectedPaths.isNotEmpty() || whitePaths.isNotEmpty() || glass
         val cache = File(app.filesDir, "os4-widget-shadows")
         if (!active || !rulesExist) {
             val cleared = clearMapping()
@@ -144,14 +155,16 @@ object Os4WidgetMaterials {
             val activeKeys = HashSet<String>()
             for (source in sourceList) {
                 val paths = selectedPaths[source.sha].orEmpty()
-                if (paths.isEmpty() && !glass) continue
-                val key = sha256((TRANSFORM_VERSION + "\n" + source.sha + "\n" + paths.sorted().joinToString("\n") + "\nglass=$glass").toByteArray())
+                val whites = whitePaths[source.sha].orEmpty()
+                if (paths.isEmpty() && whites.isEmpty() && !glass) continue
+                val key = sha256((TRANSFORM_VERSION + "\n" + source.sha + "\n" + paths.sorted().joinToString("\n") +
+                    "\nwhite=" + whites.sorted().joinToString("\n") + "\nglass=$glass").toByteArray())
                 activeKeys += key
                 val shadow = File(cache, "$key.zip")
                 val outputSha = state.getString(CACHE_PREFIX + key, null)
                 val outSha = if (!shadow.exists() || outputSha == null || sha256(shadow) != outputSha) {
                     val changed = Os4MamlArchive.rewrite(
-                        Os4MamlArchive.FileLike(source.file), Os4MamlArchive.FileLike(shadow), paths, glass,
+                        Os4MamlArchive.FileLike(source.file), Os4MamlArchive.FileLike(shadow), paths, glass, whites,
                     )
                     if (!changed) {
                         shadow.delete()

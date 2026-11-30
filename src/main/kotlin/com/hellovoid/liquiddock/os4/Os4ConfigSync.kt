@@ -171,6 +171,9 @@ object Os4ConfigSync {
                     if (resolvedTargets.homeMarginTarget.isNotEmpty()) {
                         append("home_margin_target=").append(resolvedTargets.homeMarginTarget).append('\n')
                     }
+                    if (resolvedTargets.mirrorDockVisibleTarget.isNotEmpty()) {
+                        append("mirror_dock_visible_target=").append(resolvedTargets.mirrorDockVisibleTarget).append('\n')
+                    }
                     if (resolvedTargets.rvTargets.isNotEmpty()) {
                         append("rv_targets=").append(resolvedTargets.rvTargets).append('\n')
                     }

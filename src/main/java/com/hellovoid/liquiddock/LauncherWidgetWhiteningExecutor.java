@@ -8,6 +8,7 @@ import android.graphics.PorterDuffColorFilter;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.TextView;
+import com.hellovoid.liquiddock.config.ConfigSchema;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -33,8 +34,11 @@ final class LauncherWidgetWhiteningExecutor {
         release(host);
         if (LauncherWidgetComponentDiscovery.isMamlHost(host)) return;
 
-        Set<String> selected = ConfigReader.load().stringSet(
-                WidgetComponentStore.WHITE_SELECTION_KEY);
+        ConfigReader config = ConfigReader.load();
+        if (!config.b(ConfigSchema.Core.ENABLED.name(), ConfigSchema.Core.ENABLED.runtimeFallback())) return;
+        Set<String> selected = WidgetComponentWhiteningPolicy.withoutHiddenNodes(
+                config.stringSet(WidgetComponentStore.WHITE_SELECTION_KEY),
+                config.stringSet(WidgetComponentStore.SELECTION_KEY));
         if (selected.isEmpty()) return;
         String provider = LauncherWidgetComponentDiscovery.providerIdentity(host);
         List<WidgetComponentStore.Descriptor> selectors =
@@ -60,7 +64,7 @@ final class LauncherWidgetWhiteningExecutor {
                 if (original == null || original.getDefaultColor() == Color.WHITE) continue;
                 text.setTextColor(Color.WHITE);
                 claims.add(new TextClaim(text, original));
-            } else if (WidgetComponentStore.TYPE_IMAGE.equals(selector.componentType)
+            } else if (WidgetComponentStore.ACTION_CLEAR_IMAGE.equals(selector.action)
                     && target instanceof ImageView) {
                 ImageView image = (ImageView) target;
                 if (image.getDrawable() == null) continue;

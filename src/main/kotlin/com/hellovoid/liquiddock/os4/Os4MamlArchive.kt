@@ -108,6 +108,7 @@ internal object Os4MamlArchive {
         output: FileLike,
         selectedPaths: Set<String>,
         addGlass: Boolean,
+        whitePaths: Set<String> = emptySet(),
     ): Boolean {
         require(source.length <= MAX_ARCHIVE_BYTES) { "MAML ZIP exceeds 128 MiB" }
         ZipFile(source.file).use { archive ->
@@ -138,7 +139,7 @@ internal object Os4MamlArchive {
             val document = parseManifest(
                 archive.getInputStream(manifestEntry).use { it.readBounded(MAX_MANIFEST_BYTES) },
             )
-            var changed = applySelections(document.documentElement, selectedPaths)
+            var changed = applySelections(document.documentElement, selectedPaths, whitePaths)
             if (addGlass) changed = ensureGlass(document) || changed
             if (!changed) return false
             val manifestBytes = serializeManifest(document)
@@ -266,7 +267,7 @@ internal object Os4MamlArchive {
         }
     }
 
-    private fun applySelections(root: Element, selectedPaths: Set<String>): Boolean {
+    private fun applySelections(root: Element, selectedPaths: Set<String>, whitePaths: Set<String>): Boolean {
         var changed = false
         fun visit(parent: Element, path: String) {
             val children = parent.childNodes
@@ -279,9 +280,25 @@ internal object Os4MamlArchive {
                 index++
                 val tag = elementTag(element)
                 if (tag in logicTags || !isRenderedTag(tag)) continue
-                if (childPath in selectedPaths && element.getAttribute("visibility") != "0") {
-                    element.setAttribute("visibility", "0")
-                    changed = true
+                if (childPath in selectedPaths) {
+                    if (element.getAttribute("visibility") != "0") {
+                        element.setAttribute("visibility", "0")
+                        changed = true
+                    }
+                } else if (childPath in whitePaths) {
+                    // MAML text color and image tint are independent of the
+                    // glass material and preserve the source alpha/geometry.
+                    val attrs = when (tag) {
+                        "Text", "DateTime" -> mapOf("color" to "#FFFFFFFF")
+                        "Image" -> mapOf("tint" to "#FFFFFFFF", "tintmode" to "src_in")
+                        else -> emptyMap()
+                    }
+                    for ((key, value) in attrs) {
+                        if (element.getAttribute(key) != value) {
+                            element.setAttribute(key, value)
+                            changed = true
+                        }
+                    }
                 }
                 visit(element, childPath)
             }
