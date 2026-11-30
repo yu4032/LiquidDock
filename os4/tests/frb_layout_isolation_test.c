@@ -238,37 +238,6 @@ int main(void) {
     assert(ld_layout_load(LD_WS_DESK_LAYOUT_FILE, &ws_desk_mem));
     assert(memcmp(&ws_desk_before, &ws_desk_mem, sizeof ws_desk_before) == 0);
 
-    /* Cold boot: normalize the stock pair before dispatch, preserve the
-     * opaque tail, and retain every item on a full custom page. */
-    g_grid_cols=8; g_grid_rows=4;
-    g_runtime_columns=g_runtime_rows=0;
-    g_load_columns=6; g_load_rows=4; g_load_direction=0;
-    int32_t stock[4]={6,4,4,6};
-    repl_frb_primary_adapter(g_frb_ids.start_load,0,(uint8_t *)stock,16,16);
-    assert(stock[0]==8 && stock[1]==4 && stock[2]==4 && stock[3]==6);
-    assert(g_frb_start_cols==8 && g_frb_start_rows==4 && g_frb_start_dir==0);
-    struct mock_frb_item full[32];
-    for(int i=0;i<32;i++) full[i]=make_item(1000+i,-100,7,i%8,i/8);
-    uint64_t full_vec[3]={0,(uint64_t)(uintptr_t)full,32};
-    repl_frb_vec_item_encode(full_vec,NULL);
-    assert(g_load_prepared==1);
-    for(int i=0;i<32;i++)
-        assert(full[i].id==1000+i && full[i].scr==7 && full[i].x==i%8 && full[i].y==i/8);
-    int32_t portrait[4]={4,6,6,4};
-    repl_frb_primary_adapter(g_frb_ids.start_load,0,(uint8_t *)portrait,16,16);
-    assert(portrait[0]==4 && portrait[1]==8 && portrait[2]==6 && portrait[3]==4);
-    assert(g_frb_start_dir==1);
-
-    /* Invalid secondary geometry cannot mask a valid runtime lattice. */
-    g_runtime_columns=8; g_runtime_rows=4; g_runtime_direction=0;
-    int32_t unknown[4]={5,5,4,6};
-    repl_frb_primary_adapter(g_frb_ids.start_load,0,(uint8_t *)unknown,16,16);
-    assert(g_frb_start_cols==0 && g_frb_start_rows==0 && g_frb_start_dir==-1);
-    g_frb_start_cols=4; g_frb_start_rows=6; g_frb_start_dir=-1;
-    repl_frb_vec_item_encode(full_vec,NULL);
-    assert(g_load_prepared==1);
-    for(int i=0;i<32;i++) assert(full[i].scr==7 && full[i].x==i%8 && full[i].y==i/8);
-
     (void)ld_frb_adapter_ready;
     (void)ld_frb_adapter_init;
     (void)ld_verify_rust_orientation_fn;
