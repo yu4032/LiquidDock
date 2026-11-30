@@ -105,8 +105,7 @@ public final class ModuleMain extends XposedModule {
                             "[DC][SystemUiHandleMenuGlass] surface animation authority unavailable; fail closed");
                 }
                 ExternalGlassLiveConfigState.initialize(packageName);
-                // 直接接管原生柔光玻璃参数管线：不建容器、不额外绘制
-                SystemUiGlassParamHook.install(
+                SystemUiNotificationGlassHook.install(
                         classLoader, runtimeConfig.glass, runtimeConfig.enabled);
             } catch (Throwable error) {
                 Api101Bridge.log("[DC] SystemUI integration init failed", error);
