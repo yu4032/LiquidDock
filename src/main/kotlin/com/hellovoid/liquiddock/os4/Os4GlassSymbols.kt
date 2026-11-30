@@ -212,6 +212,7 @@ internal object Os4GlassSymbols {
         val shortcutBlurTargets: String = "",
         val wsAllAppsBlurTarget: String = "",
         val folderTitleAnimTargets: String = "",
+        val mirrorDockVisibleTarget: String = "",
     )
     private data class CacheKey(
         val source: String,
@@ -428,6 +429,7 @@ internal object Os4GlassSymbols {
             shortcutBlurTargets,
             wsAllAppsBlurTarget,
             folderTitleAnimTargets,
+            fromMiniElfSingle(mini, "MirrorIconManager.onDockVisible"),
         )
     }
 

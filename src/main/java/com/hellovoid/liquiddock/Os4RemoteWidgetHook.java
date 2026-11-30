@@ -34,8 +34,12 @@ final class Os4RemoteWidgetHook {
             HookUtil.hookMethod(targetLoader,
                     "android.appwidget.AppWidgetHostView", "updateAppWidget",
                     chain -> {
-                        Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
                         Object self = chain.getThisObject();
+                        if (self instanceof AppWidgetHostView) {
+                            LauncherWidgetWhiteningExecutor.release((AppWidgetHostView) self);
+                            LauncherWidgetComponentSelectionExecutor.release((AppWidgetHostView) self);
+                        }
+                        Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
                         if (self instanceof AppWidgetHostView) {
                             handleHostView((AppWidgetHostView) self);
                         }
@@ -64,5 +68,6 @@ final class Os4RemoteWidgetHook {
         LauncherManualDiscoveryBridge.ensureRegistered(host.getContext());
         LauncherWidgetComponentDiscovery.scan(host);
         LauncherWidgetComponentSelectionExecutor.claim(host);
+        LauncherWidgetWhiteningExecutor.claim(host);
     }
 }

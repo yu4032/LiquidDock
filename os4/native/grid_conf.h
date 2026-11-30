@@ -205,6 +205,9 @@ struct ld_grid_conf {
     struct ld_prismal_options prismal_scopes[LD_GLASS_SCOPE_COUNT];
     int debug_logging;  /* settings log switch; gates optional diagnostics */
     int glass_icons, glass_widgets, widget_overrides;
+    int hide_mirror_shortcut;
+    uint64_t mirror_dock_visible_vaddr;
+    size_t mirror_dock_visible_size;
     int large_folder_glass, large_folder_native_outline;
     double glass_icon_size, glass_icon_corner, large_folder_corner, large_folder_2x1_corner;
     struct ld_native_glass_options native_glass;
@@ -689,6 +692,7 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                            bit4=grid_cols bit5=grid_rows bit6=end */
     uint32_t divider_seen = 0;   /* 分隔线字段查重（定义见 divider_conf.h） */
     uint32_t ws_seen = 0;        /* 工作台字段查重 */
+    unsigned mirror_seen = 0;
     uint32_t extra_seen = 0;     /* 扩展字段查重 */
     int ok = 0;
     c.large_folder_glass = 1;
@@ -850,6 +854,18 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     c.home_margin_target_present=1;
                     seen |= 1ull << 40;
+                } else if (strcmp(key, "hide_mirror_shortcut") == 0) {
+                    if ((mirror_seen & 1u) || !ld_grid_parse_bool01(val, &c.hide_mirror_shortcut)) {
+                        bad=1; break;
+                    }
+                    mirror_seen |= 1u;
+                } else if (strcmp(key, "mirror_dock_visible_target") == 0) {
+                    if ((mirror_seen & 2u) ||
+                        !ld_grid_parse_aot_targets(val, &c.mirror_dock_visible_vaddr,
+                                                   &c.mirror_dock_visible_size, 1)) {
+                        bad=1; break;
+                    }
+                    mirror_seen |= 2u;
                 } else if (strcmp(key, "rv_targets") == 0) {
                     if ((seen & (1ull << 41)) ||
                         !ld_grid_parse_aot_targets_max(val, c.rv_vaddr, c.rv_size, 2, 65536)) {

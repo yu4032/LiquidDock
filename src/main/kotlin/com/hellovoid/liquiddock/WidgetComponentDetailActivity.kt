@@ -98,7 +98,8 @@ private fun WidgetComponentDetailScreen(
     val isMaml = first?.isMaml() == true
     val isOs4Maml = LocalSettingsAvailability.current.isOs4Launcher() &&
         isMaml && first?.owner?.startsWith("os4:") == true
-    val activeWhiteMode = whiteMode && !isOs4Maml
+    val supportsWhiteMode = !isMaml || isOs4Maml
+    val activeWhiteMode = whiteMode && supportsWhiteMode
     val categoryVisible = when {
         activeWhiteMode -> components.filter { WidgetComponentWhiteningPolicy.supports(it) }
         isMaml && !showAllMaml -> components.filter { it.componentType != WidgetComponentStore.TYPE_INTERNAL }
@@ -138,13 +139,13 @@ private fun WidgetComponentDetailScreen(
                 padding = padding,
                 owner = owner,
                 isMaml = isMaml,
-                hideWhitening = isOs4Maml,
+                hideWhitening = !supportsWhiteMode,
                 components = components,
                 typeGroups = typeGroups,
                 likelyBackgrounds = likelyBackgrounds,
                 selected = if (activeWhiteMode) whitened else selected,
                 whiteMode = activeWhiteMode,
-                onWhiteModeChanged = { if (!isOs4Maml) whiteMode = it; selectedType = null },
+                onWhiteModeChanged = { if (supportsWhiteMode) whiteMode = it; selectedType = null },
                 showAllMaml = showAllMaml,
                 onShowAllMaml = { showAllMaml = it },
                 showAdvancedRemote = showAdvancedRemote,
@@ -220,11 +221,11 @@ private fun WidgetComponentTypePage(
                     onCheckedChange = onWhiteModeChanged,
                     title = "切换部件白化页面",
                     summary = if (isMaml) {
-                        "MAML 使用脚本绘制，暂不支持按精确节点白化"
+                        "选中精确文字或图片部件后重启桌面生效；不会修改小组件背景。"
                     } else {
                         "勾选后进入白化部件选择页面；取消勾选返回隐藏部件选择页面，不会清除已保存的规则"
                     },
-                    enabled = !isMaml,
+                    enabled = !hideWhitening,
                 )
             }
         }
