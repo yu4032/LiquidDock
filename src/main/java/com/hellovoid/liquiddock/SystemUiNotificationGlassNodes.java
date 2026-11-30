@@ -30,6 +30,7 @@ final class SystemUiNotificationGlassNodes {
 
     private static volatile List<Node> snapshot = new ArrayList<>();
     private static volatile int clipLeft, clipTop, clipRight, clipBottom;
+    private static long lastScaleLog;
 
     private static final java.util.WeakHashMap<android.view.View, SystemUiGlassCardDrawable> HOSTS =
             new java.util.WeakHashMap<>();
@@ -90,15 +91,21 @@ final class SystemUiNotificationGlassNodes {
                     ? new android.graphics.Rect(drawable.getBounds())
                     : SystemUiGlassGeometry.resolve(host);
             if (bounds.width() <= 0 || bounds.height() <= 0) continue;
+            float[] mapped;
             try {
-                host.getLocationOnScreen(loc);
+                mapped = SystemUiGlassGeometry.toScreen(host, bounds);
             } catch (Throwable ignored) {
                 continue;
             }
-            int x = loc[0] + bounds.left;
-            int y = loc[1] + bounds.top;
-            int w = bounds.width();
-            int h = bounds.height();
+            int x = Math.round(mapped[0]);
+            int y = Math.round(mapped[1]);
+            int w = Math.round(mapped[2]);
+            int h = Math.round(mapped[3]);
+            float scale = mapped[4] > 0.01f ? mapped[4] : 1f;
+            if (Math.abs(scale - 1f) > 0.01f && now - lastScaleLog > 400L) {
+                lastScaleLog = now;
+                NotifGlassDiag.log("node scaled=" + scale + " rect=" + w + "x" + h);
+            }
             if (clipRight > clipLeft && clipBottom > clipTop) {
                 int right = Math.min(x + w, clipRight);
                 int bottom = Math.min(y + h, clipBottom);
@@ -111,7 +118,8 @@ final class SystemUiNotificationGlassNodes {
             float[] r = drawable != null
                     ? drawable.radiiOrEmpty()
                     : SystemUiGlassCardDrawable.readRadii(host);
-            next.add(new Node(x, y, w, h, r[0], r[2], r[4], r[6], now));
+            next.add(new Node(x, y, w, h,
+                    r[0] * scale, r[2] * scale, r[4] * scale, r[6] * scale, now));
         }
         snapshot = next;
     }

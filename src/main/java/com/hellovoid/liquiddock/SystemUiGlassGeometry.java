@@ -1,7 +1,10 @@
 package com.hellovoid.liquiddock;
 
+import android.graphics.Matrix;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.view.View;
+import android.view.ViewParent;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -69,6 +72,36 @@ final class SystemUiGlassGeometry {
         } catch (Throwable error) {
             return null;
         }
+    }
+
+    /**
+     * 本地坐标 → 屏幕坐标的完整变换：沿父链累积每个 View 的 matrix（含 scaleX/scaleY/rotation）、
+     * left/top 与父级 scroll。getLocationOnScreen 只给位移，面板拖动缩放时会错位。
+     *
+     * @return {x, y, w, h, scale}，scale 用于同步缩放圆角
+     */
+    static float[] toScreen(View view, Rect local) {
+        Matrix matrix = new Matrix();
+        View current = view;
+        while (current != null) {
+            matrix.postConcat(current.getMatrix());
+            matrix.postTranslate(current.getLeft(), current.getTop());
+            ViewParent parent = current.getParent();
+            if (!(parent instanceof View)) break;
+            current = (View) parent;
+            matrix.postTranslate(-current.getScrollX(), -current.getScrollY());
+        }
+        float[] points = new float[]{local.left, local.top, local.right, local.bottom, 0f, 0f};
+        matrix.mapPoints(points);
+        float left = Math.min(points[0], points[2]);
+        float top = Math.min(points[1], points[3]);
+        float right = Math.max(points[0], points[2]);
+        float bottom = Math.max(points[1], points[3]);
+        float[] scale = new float[9];
+        matrix.getValues(scale);
+        float sx = (float) Math.hypot(scale[Matrix.MSCALE_X], scale[Matrix.MSKEW_Y]);
+        float sy = (float) Math.hypot(scale[Matrix.MSKEW_X], scale[Matrix.MSCALE_Y]);
+        return new float[]{left, top, right - left, bottom - top, (sx + sy) * 0.5f};
     }
 
     /** 视图本地坐标系下的矩形；失败时退回 View 外框。 */
