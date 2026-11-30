@@ -118,8 +118,13 @@ final class SystemUiNotificationGlassNodes {
             float[] r = drawable != null
                     ? drawable.radiiOrEmpty()
                     : SystemUiGlassCardDrawable.readRadii(host);
+            // 原生 mCornerRadii 在不同版本里可能是像素，也可能是相对 min(w,h) 的比例；
+            // ≤1 的按比例处理，>1 的按像素，两种约定都能贴合原生形状。
+            float maxRadius = Math.max(Math.max(r[0], r[2]), Math.max(r[4], r[6]));
+            float unit = maxRadius > 0f && maxRadius <= 1f
+                    ? Math.min(w, h) * scale : scale;
             next.add(new Node(x, y, w, h,
-                    r[0] * scale, r[2] * scale, r[4] * scale, r[6] * scale, now));
+                    r[0] * unit, r[2] * unit, r[4] * unit, r[6] * unit, now));
         }
         snapshot = next;
     }

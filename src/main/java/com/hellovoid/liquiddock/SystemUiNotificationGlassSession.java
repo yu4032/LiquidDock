@@ -405,6 +405,7 @@ final class SystemUiNotificationGlassSession {
 
     private int frameCallbacks;
     private int clearPresented;
+    private int cropSamples;
     private int renderSkips;
 
     private void onFrameAvailable(SurfaceTexture texture) {
@@ -491,6 +492,15 @@ final class SystemUiNotificationGlassSession {
             if (output.egl == EGL14.EGL_NO_SURFACE) continue;
             float[] crop = cropOf(entry.getKey());
             if (crop == null) continue;
+            if (cropSamples++ < 6) {
+                android.graphics.Rect local = SystemUiGlassGeometry.resolve(entry.getKey());
+                float[] mapped = SystemUiGlassGeometry.toScreen(entry.getKey(), local);
+                NotifGlassDiag.log("sample card=" + mapped[2] + "x" + mapped[3]
+                        + " at " + Math.round(mapped[0]) + "," + Math.round(mapped[1])
+                        + " crop=" + String.format(java.util.Locale.US, "%.3f,%.3f,%.3f,%.3f",
+                        crop[0], crop[1], crop[2], crop[3])
+                        + " tex=" + width + "x" + height);
+            }
             checkEgl("eglMakeCurrent(card)", EGL14.eglMakeCurrent(
                     eglDisplay, output.egl, output.egl, eglContext));
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
