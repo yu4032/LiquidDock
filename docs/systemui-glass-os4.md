@@ -160,3 +160,34 @@ notif glass frames=241 → 481 → 721 → …
 
 关键顺序：绑定 producer → 打开 pass-window 门控（出帧的前提）→ 几何节点独立于背景接管先登记 →
 首帧 present → 卡片交出背景。任一环节倒置都会停在「绑定成功但零帧」或「透明无玻璃」。
+
+## 7. 最终方案：只换参数，不换渲染
+
+不做叠加层、不建容器、不做额外合成。SystemUI 把玻璃参数交给
+`MiGlassCompat.setMiGlassCompat(View, float[])` → `View.setMiGlass(float[])`，
+由系统渲染器出图（见第 1、2 节）。接管点只有一个：
+
+```
+hook MiGlassCompat.setMiGlassCompat(View, float[])
+    → 参数数组替换为 Prismal 预设（42 个 float）
+```
+
+因此玻璃的层级、裁剪、滚动、缩放、AOD/锁屏变体、控制中心，全部保持原生行为；
+进程内没有额外的 View、EGL 上下文或 framebuffer。
+
+预设由 `notification_glass_params_normal` 派生，只改这几段：
+
+| 槽位 | 基线 | Prismal 预设 | 目标 |
+|---|---|---|---|
+| `[0]` | 0.67 | 0.30（strength 0.6） | 底色更通透 |
+| `[10..13]` | 0.03,1,1,1 | 0.16,1.5,1.5,1.5 | 边缘折射更强 |
+| `[14],[15],[23]` | 0.10,0.2,1.2 | 0.20,0.26,1.35 | 高光更强 |
+| `[20..22]` | 3.8,80,800 | 4.6,110,900 | 边缘光更长更细 |
+| `[28..34]` | 1.4,0.7,0.8,1.15,4.0,2.0 | 1.9,0.95,1.15,1.2,5.0,2.6 | 色散/菲涅尔更强 |
+
+实测：
+
+```
+native glass param hook installed
+native glass params applied #1 / #2 / #3
+```

@@ -329,7 +329,7 @@ public final class ConfigSchema {
                 ConfigKey.ExportMode.ALWAYS);
         /** 通知卡片 / 控制中心背景：Prismal 液态玻璃顶替系统柔光玻璃。 */
         public static final ConfigKey<Boolean> SYSTEMUI_NOTIFICATION_GLASS = bool(
-                "liquid_systemui_notification_glass", true, true, true,
+                "liquid_systemui_notification_glass", false, false, false,
                 ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> SHORTCUT_POPUP_GLASS = bool(
                 "liquid_shortcut_popup_glass", true, true, true,
