@@ -230,6 +230,36 @@ int main(void) {
  assert(ld_heap_i64(object(19+2*7),0xb)==7);
  integer(object(18+2*7),0x37,0);
  ld_observe_process(&c); assert(!g_restore_ready);
+ /* Stock-to-custom resize must preserve the opposite snapshot. */
+ {
+  g_grid_cols=8; g_grid_rows=4;
+  g_ws_is_laptop_mode=0; g_loaded_ws_known=0;
+  g_initial_restore=0; g_initial_restore_mask=0;
+  const int n=24;
+  struct ld_layout_memory old={.columns=8,.rows=4,.active_direction=0,.count={24,24}};
+  word(obj[2],11,2); word(obj[8],11,n*2);
+  integer(obj[0],7,6); integer(obj[0],15,4);
+  c.x[3]=8; c.x[5]=4;
+  for(int i=0;i<n;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   word(obj[10],15+i*4,(uint32_t)cell); word(cell,7,(uint32_t)model);
+   integer(cell,0xb,i%6); integer(cell,0x13,i/6);
+   integer(model,7,1200+i); integer(model,0x1f,1); integer(model,0x27,1);
+   integer(model,0x2f,4); integer(model,0x37,i%6); integer(model,0x3f,i/6);
+   integer(model,0x47,-100);
+   old.items[0][i]=(struct ld_layout_item){1200+i,4,i%8,i/8,1,1};
+   old.items[1][i]=(struct ld_layout_item){1200+i,4,i%4,i/4,1,1};
+  }
+  assert(ld_layout_save(LD_LAYOUT_FILE,&old));
+  ld_observe_process(&c); assert(g_restore_ready);
+  assert(ld_layout_load(LD_LAYOUT_FILE,&m));
+  assert(m.count[1]==24 && !memcmp(m.items[1],old.items[1],sizeof old.items[1]));
+  for(int i=0;i<n;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   assert(ld_heap_i64(cell,0xb)==i%8 && ld_heap_i64(cell,0x13)==i/8);
+   assert(ld_heap_i64(model,0x2f)==4);
+  }
+ }
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  (void)g_orig_orientation; (void)g_layout_mid_ready;
  puts("PASS all pages and model coordinates mapped in one batch before vendor continuation");

@@ -971,22 +971,28 @@ static void repl_rust_orientation(void *grid) {
     g_orig_rust_orientation(grid);
 }
 static void update_layout_ready(void) {
-    g_layout_hooks_ready=g_page_fields.layout && g_hook_pin_ok && g_layout_mid_ready && g_orig_orientation && g_orig_filter_return
-        && g_orig_load_items && g_orig_save_batch && g_orig_save_single && g_orig_delete_item
-        && g_orig_rust_orientation && g_orig_process_screen && g_orig_widget_lattice && g_orig_no_vacant;
-    if(g_layout_hooks_ready && !g_profile_selected) {
+    /* GridConfig can be constructed before RustLib.init. Publish the Dart
+     * lattice independently; keep Rust transpose/persistence gated separately. */
+    int dart_ready=g_grid_cols>0 && g_grid_rows>0 && g_orig_pad_counts
+        && g_page_fields.layout && g_hook_pin_ok && g_layout_mid_ready
+        && g_orig_orientation && g_orig_filter_return && g_orig_load_items
+        && g_orig_save_batch && g_orig_save_single && g_orig_delete_item
+        && g_orig_process_screen && g_orig_widget_lattice && g_orig_no_vacant;
+    if(dart_ready && !g_profile_selected) {
         if(ld_layout_select_profile(LD_LAYOUT_FILE,g_grid_cols,g_grid_rows)) {
             (void)ld_layout_select_profile(LD_WS_LAYOUT_FILE,g_grid_cols,g_grid_rows);
             (void)ld_layout_select_profile(LD_WS_DESK_LAYOUT_FILE,g_grid_cols,g_grid_rows);
             g_profile_selected=true;
         } else {
-            g_layout_hooks_ready=0; g_grid_cols=0; g_grid_rows=0;
+            dart_ready=0; g_grid_cols=0; g_grid_rows=0;
             ld_blog("layout profile archive failed; custom grid disabled");
         }
     }
-    __atomic_store_n(&g_count_rows,g_layout_hooks_ready?g_grid_rows:0,__ATOMIC_RELEASE);
-    __atomic_store_n(&g_count_cols,g_layout_hooks_ready?g_grid_cols:0,__ATOMIC_RELEASE);
-    ld_blog("complete layout pipeline ready=%d",g_layout_hooks_ready);
+    g_layout_hooks_ready=dart_ready && g_orig_rust_orientation;
+    __atomic_store_n(&g_count_rows,dart_ready?g_grid_rows:0,__ATOMIC_RELEASE);
+    __atomic_store_n(&g_count_cols,dart_ready?g_grid_cols:0,__ATOMIC_RELEASE);
+    ld_blog("complete layout pipeline ready=%d dart_grid_ready=%d frb_ready=%d",
+            g_layout_hooks_ready,dart_ready,ld_frb_adapter_ready());
 }
 
 /* The icon-glass hook windows are not symbol-addressable; they are pinned per
@@ -1775,29 +1781,31 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_madvise_guard_install(api);
     bool strict=g_home_options.hook_safety_enabled;
     ld_aot_set_strict(strict);
-    if(g_grid_cols>0 && g_grid_rows>0 && !g_orig_rust_orientation) {
+    if(g_grid_cols>0 && g_grid_rows>0 && (!g_orig_rust_orientation || !ld_frb_adapter_ready())) {
         ld_lib_info rust; uintptr_t target=0; const char *source="none";
         if(ld_resolve_lib(ld_launcher_apk_substr(),"lib/arm64-v8a/libapp_launcher.so",&rust)) {
             ld_frb_adapter_init(api->hook, &rust, ld_launcher_apk_substr());
-            static const char kRustOrientPath[] =
-                "12app_launcher8launcher4data23launcher_model_internal44check_database_data_orientation_when_loading";
-            ld_rust_sym_result_t sym_res;
-            if (ld_resolve_rust_symbol(&rust, ld_launcher_apk_substr(), kRustOrientPath, &sym_res)) {
-                if (ld_verify_rust_orientation_fn(&rust, &sym_res)) {
-                    target = sym_res.runtime;
-                    source = "sym+semantic";
+            if (!g_orig_rust_orientation) {
+                static const char kRustOrientPath[] =
+                    "12app_launcher8launcher4data23launcher_model_internal44check_database_data_orientation_when_loading";
+                ld_rust_sym_result_t sym_res;
+                if (ld_resolve_rust_symbol(&rust, ld_launcher_apk_substr(), kRustOrientPath, &sym_res)) {
+                    if (ld_verify_rust_orientation_fn(&rust, &sym_res)) {
+                        target = sym_res.runtime;
+                        source = "sym+semantic";
+                    } else {
+                        ld_blog("Rust orientation symbol %p (size=%zu) failed semantic/strict check; disabling",
+                                (void *)sym_res.vaddr, sym_res.size);
+                    }
                 } else {
-                    ld_blog("Rust orientation symbol %p (size=%zu) failed semantic/strict check; disabling",
-                            (void *)sym_res.vaddr, sym_res.size);
+                    ld_blog("Rust orientation symbol unavailable; disabling");
                 }
-            } else {
-                ld_blog("Rust orientation symbol unavailable; disabling");
-            }
-            if(target && executable_range(target,16)) {
-                int result=api->hook((void *)target,(void *)repl_rust_orientation,(void **)&g_orig_rust_orientation);
-                if(result==0 && g_orig_rust_orientation) pin_installed_hook(target);
-                ld_blog("Rust pre-load orientation guard installed at %p via %s result=%d",
-                        (void *)target, source, result);
+                if(target && executable_range(target,16)) {
+                    int result=api->hook((void *)target,(void *)repl_rust_orientation,(void **)&g_orig_rust_orientation);
+                    if(result==0 && g_orig_rust_orientation) pin_installed_hook(target);
+                    ld_blog("Rust pre-load orientation guard installed at %p via %s result=%d",
+                            (void *)target, source, result);
+                }
             }
         }
     }
