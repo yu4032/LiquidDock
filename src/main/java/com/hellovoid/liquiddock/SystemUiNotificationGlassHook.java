@@ -351,9 +351,9 @@ final class SystemUiNotificationGlassHook {
                     boolean shown = root.isShown();
                     if (shown && !wasShown && glassSession != null) glassSession.onShadeShown();
                     wasShown = shown;
-                    if (shown) {
-                        // 分组/合并卡片：先按系统几何校正每张卡片的 Prismal 层位置与尺寸
-                        syncCardViewLayouts();
+                    if (shown || !CARD_VIEWS.isEmpty()) {
+                        // 层的尺寸固定为卡片自身大小：逐帧改尺寸会让 Surface 反复重建，
+                        // 滚动/展开时背景会抖。位置由卡片本身带着走。
                         SystemUiNotificationGlassNodes.refreshAll();
                         glassSession.requestFrame();
                     }

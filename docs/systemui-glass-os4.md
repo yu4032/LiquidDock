@@ -215,3 +215,36 @@ vec2 uv = uCropRect.xy + vUv * uCropRect.zw;   // xy = 偏移, zw = 尺寸
 写成 `(left, top, right, bottom)` 会整块错位。
 
 实测：`card output 1407x193 total=10 / frames=1681 nodes=7 outputs=10`。
+
+## 9. 原生玻璃实际怎么画（反编译）
+
+`View.setMiGlass(float[])` 只是把参数送进 RenderNode：
+
+```
+View.setMiGlass(float[] params)
+  ├─ ViewRootImpl.getSupportedBionicMaterial()   // 不支持直接 return
+  └─ mRenderNode.setMiGlass(float[] params)      // HWUI RenderNode（native）
+View.setMiGlassBlurRadius(int, int)
+  └─ mRenderNode.setMiGlassBlurRadius(int, int)
+```
+
+也就是说：原生柔光玻璃是 **HWUI 在渲染这一层时做的材质**，它的背景输入是**窗口自己的
+background blur**（SF 侧模糊层，`View.setPassWindowBlurEnabled(true)` 决定是否把这张模糊
+内容交给应用侧消费）。这条输入的几个性质决定了实现方式：
+
+1. **实时**：每次合成都是当前背景模糊，不依赖应用侧快照；
+2. **跟随窗口变换**：窗口在最近任务里被缩放，模糊内容同步缩放，不需要应用换算；
+3. **投递门控**：`setPassWindowBlurEnabled(true)` 之后 `SetPassBlurSurface` 的 producer 才有帧。
+
+所以正确做法不是另建背景源，而是复用同一条输入，只在“画玻璃”这一步换成 Prismal：
+
+| 原生 | 本实现 |
+|---|---|
+| SF 背景模糊层 | 同一个 PassBlur producer（`Miuix307PassBlurBridge.bind`） |
+| RenderNode 内绘制玻璃材质 | PrismalRenderer 画到自有 framebuffer |
+| 由窗口变换自动缩放 | 卡片矩形取**根视图坐标**（`getLocationInWindow`），缩放交给视图树 |
+| `setMiGlassBlurRadius` | 不动；窗口模糊保持开启，producer 才持续有帧 |
+
+之前两个错误正好违背这三点：用 `getLocationOnScreen` 屏幕坐标去采整窗背景（进最近任务
+窗口缩放后，玻璃里就是一张被放大的旧图），以及首帧后把窗口模糊半径设成 0（等于掐断了
+原生玻璃自己用的那条输入，背景不再更新，移动时抖动）。

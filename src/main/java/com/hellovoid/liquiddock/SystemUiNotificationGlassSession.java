@@ -67,6 +67,16 @@ final class SystemUiNotificationGlassSession {
             new java.util.LinkedHashMap<>();
 
     /** 一张卡片自己的输出面：嵌在 NotificationBackgroundView 内部，和原生玻璃同层。 */
+    /** 原生 42 参数里没有 Prismal 的 backdrop 缩放语义，映射出来的偏差会把玻璃后的
+     *  背景放大/缩小；这里锁成 1:1，玻璃透出的画面才是原尺寸。 */
+    private static PrismalParams tune(PrismalParams in) {
+        PrismalParams.Builder b = PrismalParams.builder(in);
+        b.backdropScaleX = 1f;
+        b.backdropScaleY = 1f;
+        b.parallaxScale = 0f;
+        return b.build();
+    }
+
     private static final class CardOutput {
         Surface surface;
         EGLSurface egl = EGL14.EGL_NO_SURFACE;
@@ -120,7 +130,7 @@ final class SystemUiNotificationGlassSession {
         Miuix307PrismalMaterial.Params optical = glass != null
                 ? Miuix307PrismalMaterial.fromConfig(glass, density)
                 : Miuix307PrismalMaterial.defaults(density);
-        params = Miuix307PrismalAdapter.toPortable(optical);
+        params = tune(Miuix307PrismalAdapter.toPortable(optical));
         highlights = glass != null ? glass.largeSurfaceHighlightProfile
                 : PrismalHighlightProfile.ALL_ENABLED;
         frameLimiter = new PassBlurFrameRateLimiter(DisplayRefreshRatePolicy.clampRequestedFps(
@@ -461,11 +471,21 @@ final class SystemUiNotificationGlassSession {
             if (active == null) active = this;
             NotifGlassDiag.log("first frame " + width + "x" + height + " nodes=" + nodes.size());
             SystemUiNotificationGlassHook.onSessionActive();
-            mainHandler.post(() -> {
-                try { MiBlurBridge.setPassWindowBlurRadius(host, 0); } catch (Throwable ignored) { }
-            });
         }
-        if (outputs.isEmpty() || nodes.isEmpty()) {
+        if (outputs.isEmpty()) {
+            clearOutput();
+            return;
+        }
+        // 单一来源几何：每帧从系统几何取一次，绘制与裁剪共用，滚动时不会两套数据错帧
+        java.util.ArrayList<android.view.View> cards = new java.util.ArrayList<>();
+        java.util.ArrayList<float[]> rects = new java.util.ArrayList<>();
+        for (android.view.View card : outputs.keySet()) {
+            float[] rect = cardRect(card);
+            if (rect == null) continue;
+            cards.add(card);
+            rects.add(rect);
+        }
+        if (rects.isEmpty()) {
             clearOutput();
             return;
         }
@@ -474,33 +494,19 @@ final class SystemUiNotificationGlassSession {
                 Math.max(1, endpoint.surfaceWidth), Math.max(1, endpoint.surfaceHeight),
                 width, height, params);
         prismalRenderer.beginGlassFrame();
-        for (SystemUiNotificationGlassNodes.Node node : nodes) {
-            if (node.w <= 0 || node.h <= 0) continue;
-            if (node.x + node.w < 0 || node.y + node.h < 0
-                    || node.x > width || node.y > height) continue;
-            float nx = node.x - originX, ny = node.y - originY;
-            prismalRenderer.drawGlass(new PrismalGeometry(
-                            width, height,
-                            nx + node.w * 0.5f, ny + node.h * 0.5f,
-                            node.w, node.h,
-                            node.tl, node.tr, node.br, node.bl),
+        for (int i = 0; i < cards.size(); i++) {
+            float[] rect = rects.get(i);
+            float[] radii = radiiOf(cards.get(i));
+            prismalRenderer.drawGlass(new PrismalGeometry(width, height,
+                            rect[0] + rect[2] * 0.5f, rect[1] + rect[3] * 0.5f,
+                            rect[2], rect[3],
+                            radii[0], radii[1], radii[2], radii[3]),
                     params, highlights, PrismalInteractionState.IDLE);
         }
-        for (java.util.Map.Entry<android.view.View, CardOutput> entry
-                : new java.util.ArrayList<>(outputs.entrySet())) {
-            CardOutput output = entry.getValue();
-            if (output.egl == EGL14.EGL_NO_SURFACE) continue;
-            float[] crop = cropOf(entry.getKey());
-            if (crop == null) continue;
-            if (cropSamples++ < 6) {
-                android.graphics.Rect local = SystemUiGlassGeometry.resolve(entry.getKey());
-                float[] mapped = SystemUiGlassGeometry.toScreen(entry.getKey(), local);
-                NotifGlassDiag.log("sample card=" + mapped[2] + "x" + mapped[3]
-                        + " at " + Math.round(mapped[0]) + "," + Math.round(mapped[1])
-                        + " crop=" + String.format(java.util.Locale.US, "%.3f,%.3f,%.3f,%.3f",
-                        crop[0], crop[1], crop[2], crop[3])
-                        + " tex=" + width + "x" + height);
-            }
+        for (int i = 0; i < cards.size(); i++) {
+            CardOutput output = outputs.get(cards.get(i));
+            if (output == null || output.egl == EGL14.EGL_NO_SURFACE) continue;
+            float[] rect = rects.get(i);
             checkEgl("eglMakeCurrent(card)", EGL14.eglMakeCurrent(
                     eglDisplay, output.egl, output.egl, eglContext));
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
@@ -513,7 +519,8 @@ final class SystemUiNotificationGlassSession {
             bindQuad(compositePosition, compositeUv);
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, prismalRenderer.outputTexture());
-            GLES20.glUniform4f(compositeCrop, crop[0], crop[1], crop[2], crop[3]);
+            GLES20.glUniform4f(compositeCrop, rect[0] / width,
+                    (height - rect[1] - rect[3]) / height, rect[2] / width, rect[3] / height);
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
             unbindQuad(compositePosition, compositeUv);
             EGL14.eglSwapBuffers(eglDisplay, output.egl);
@@ -522,6 +529,30 @@ final class SystemUiNotificationGlassSession {
             NotifGlassDiag.log("frames=" + presentedFrames + " nodes=" + nodes.size()
                     + " outputs=" + outputs.size());
         }
+    }
+
+    /** 卡片在窗口内的绘制矩形；系统几何拿不到时退回 View 自己的矩形，避免整卡透明。 */
+    private float[] cardRect(android.view.View card) {
+        if (card == null) return null;
+        // 固定用卡片自身在窗口里的矩形：它是连续变化的，不会因为裁剪量逐帧跳变而抖动。
+        int w = card.getWidth(), h = card.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        // 关键：用窗口（根视图）坐标，不是屏幕坐标。进入多任务后窗口整体缩放，
+        // 屏幕坐标会缩小而背景纹理仍是整窗尺寸，玻璃透出的背景就会显得异常大。
+        // 卡片自己带着窗口变换，缩放交给视图树，这里只负责根坐标系里的矩形。
+        int[] location = new int[2];
+        card.getLocationInWindow(location);
+        return new float[]{location[0], location[1], w, h};
+    }
+
+    /** 圆角：原生 mCornerRadii 在该版本是相对短边的比例，≤1 按比例、>1 按像素。 */
+    private static float[] radiiOf(android.view.View card) {
+        float[] r = SystemUiGlassCardDrawable.readRadii(card);
+        float max = Math.max(Math.max(r[0], r[2]), Math.max(r[4], r[6]));
+        float unit = (max > 0f && max <= 1f)
+                ? Math.min(card.getWidth(), card.getHeight()) : 1f;
+        if (unit <= 0f) unit = 1f;
+        return new float[]{r[0] * unit, r[2] * unit, r[4] * unit, r[6] * unit};
     }
 
     /** 卡片在窗口内的归一化裁剪区。 */
