@@ -205,17 +205,22 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     if(!count) goto done;
     if(is_ws_allapps) {
         int source_grid_changed = cols != oldcols || rows != oldrows;
-        int valid_source = source_grid_changed && ld_layout_valid(source,count,oldcols,oldrows);
-        int live_positions = source_grid_changed && !valid_source &&
-                             ld_layout_valid(source,count,cols,rows);
-        if (live_positions) {
-            /* After a restart the database can already contain live-grid
-             * positions even though the controller still reports the old grid. */
-            memcpy(target,source,count*sizeof *target);
+        int target_valid = ld_layout_valid(source, count, cols, rows);
+        int valid_source = source_grid_changed && ld_layout_valid(source, count, oldcols, oldrows);
+        /* Leave an already-valid steady-state grid alone. Otherwise:
+         * - If the grid changed and source fits oldcols x oldrows, reflow in reading order.
+         * - Else if source already fits the live cols x rows, retain it as-is.
+         * - Else (e.g. stale stock 4x6/6x4 oldcols, same-grid OOB, or mixed coords),
+         *   reflow per-page into cols x rows instead of falling through to stock
+         *   process_mid which would evict y >= rows rows to other pages. */
+        int retain_live = source_grid_changed && !valid_source && target_valid;
+        int need_reflow = valid_source || !target_valid;
+        if (retain_live) {
+            memcpy(target, source, count * sizeof *target);
         }
-        if (live_positions || (valid_source &&
-            ld_layout_reflow_allapps(source,count,cols,rows,target) &&
-            ld_layout_valid(target,count,cols,rows))) {
+        if (retain_live || (need_reflow &&
+            ld_layout_reflow_allapps(source, count, cols, rows, target) &&
+            ld_layout_valid(target, count, cols, rows))) {
             /* Rebuilding screens can briefly expose non-cell objects. Model
              * subclasses may differ, but their position fields are shared. */
             unsigned cell_cid = ld_layout_object_cid(cells[0]);
@@ -227,16 +232,16 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
             int changed = 0;
             for (size_t i = 0; i < count; i++)
                 changed |= target[i].x != source[i].x || target[i].y != source[i].y;
-            if (targets_are_cells && (changed || live_positions)) {
+            if (targets_are_cells && (changed || retain_live)) {
                 /* With already-live cells, confirm both coordinate owners
                  * agree before bypassing the stock old-grid transform. */
-                if (changed) ld_layout_write_items(cells,models,target,count);
-                if (ld_layout_write_verified(cells,models,target,count)) {
+                if (changed) ld_layout_write_items(cells, models, target, count);
+                if (ld_layout_write_verified(cells, models, target, count)) {
                     g_restore_ready = 1;
                     ld_blog("allapps %s %zu items from %dx%d to %dx%d (verified)",
-                            live_positions ? "retained" : "reflowed",count,oldcols,oldrows,cols,rows);
+                            retain_live ? "retained" : "reflowed", count, oldcols, oldrows, cols, rows);
                 } else if (changed) {
-                    ld_layout_write_items(cells,models,source,count);
+                    ld_layout_write_items(cells, models, source, count);
                     ld_blog("allapps transform rolled back: readback mismatch");
                 } else {
                     ld_blog("allapps live cell/model coordinates disagree at startup");
@@ -245,7 +250,7 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
         }
         if (!g_restore_ready)
             ld_blog("allapps mid path kept: %zu items live %dx%d config %dx%d source_valid=%d live_positions=%d",
-                    count,cols,rows,oldcols,oldrows,valid_source,live_positions);
+                    count, cols, rows, oldcols, oldrows, valid_source, retain_live);
         goto done;
     }
     int direction=square?g_rotation_direction:(cols==g_grid_cols && rows==g_grid_rows?0:1);

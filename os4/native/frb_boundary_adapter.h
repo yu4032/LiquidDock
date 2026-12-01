@@ -390,7 +390,13 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
         memory->count[source_direction] = (uint32_t)count;
     }
 
-    if (!ld_layout_plan(source, count, cols, rows, memory->items[direction], memory->count[direction], target)) {
+    if (!is_home && ld_layout_valid(source, count, cols, rows)) {
+        /* Workstation AllApps (-104) already fits the active grid: trust live DB
+         * positions verbatim (preserving single move_item edits) and refresh the
+         * persistent snapshot so a future cold start from the opposite grid can
+         * restore without spilling rows to other pages. */
+        memcpy(target, source, count * sizeof *source);
+    } else if (!ld_layout_plan(source, count, cols, rows, memory->items[direction], memory->count[direction], target)) {
         ld_blog("FRB load bail plan cont=%lld count=%zu cols=%d rows=%d dir=%d",
                 (long long)target_cont, count, cols, rows, direction);
         goto done;
@@ -494,7 +500,9 @@ static void ld_frb_plan_vec_items(void *vec_ptr) {
 
     int home_slot = is_ws ? LD_SLOT_WS_DESK : LD_SLOT_NORMAL_HOME;
     int p_home = ld_frb_plan_container(base, len, cols, rows, direction, -100, home_slot);
-    int p_ws   = 0; /* AllApps (-104) is never re-laid out */
+    int p_ws   = has_104
+        ? ld_frb_plan_container(base, len, cols, rows, direction, -104, LD_SLOT_WS_ALLAPPS)
+        : 0;
     if (p_home || p_ws) {
         g_initial_columns = cols;
         g_initial_rows = rows;
@@ -564,6 +572,7 @@ static void ld_frb_sync_decoded_vec(void *out_vec) {
             if (cx < 0 || cy < 0 || sx <= 0 || sy <= 0 || cx + sx > cols || cy + sy > rows) continue;
             struct ld_layout_item rec = {id, scr, cx, cy, sx, sy};
             if (cont == -100) home_items[home_count++] = rec;
+            else if (cont == -104 && is_ws) ws_items[ws_count++] = rec;
         } else {
             struct ld_layout_item del = {.id = id, .screen = -1};
             home_items[home_count++] = del;

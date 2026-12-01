@@ -167,11 +167,11 @@ int main(void) {
     assert(__atomic_load_n(&g_load_prepared, __ATOMIC_ACQUIRE) == 1);
     assert(__atomic_load_n(&g_loaded_ws_known, __ATOMIC_ACQUIRE) == 1);
     assert(__atomic_load_n(&g_loaded_is_ws, __ATOMIC_ACQUIRE) == 1);
-    assert(__atomic_load_n(&g_initial_restore_mask, __ATOMIC_ACQUIRE) == 1);
+    assert(__atomic_load_n(&g_initial_restore_mask, __ATOMIC_ACQUIRE) == 3);
     assert(ws_load_items[0].scr == 5 && ws_load_items[0].x < 8 && ws_load_items[0].y < 4);
     assert(ws_load_items[1].scr == 5 && ws_load_items[1].x < 8 && ws_load_items[1].y < 4);
-    assert(ws_load_items[2].y == 7);
-    assert(ws_load_items[3].y == 5);
+    assert(ws_load_items[2].scr == 1 && ws_load_items[2].x < 8 && ws_load_items[2].y < 4);
+    assert(ws_load_items[3].scr == 2 && ws_load_items[3].x < 8 && ws_load_items[3].y < 4);
     /* Normal Home must remain untouched */
     assert(ld_layout_load(LD_LAYOUT_FILE, &normal_mem));
     assert(memcmp(&norm_snapshot, &normal_mem, sizeof normal_mem) == 0);
@@ -195,7 +195,8 @@ int main(void) {
     g_mock_decode_vec = NULL;
     assert(g_frb_sse_decode_synced);
 
-    (void)ws_apps_mem;
+    assert(ld_layout_load(LD_WS_LAYOUT_FILE, &ws_apps_mem));
+    assert(ws_apps_mem.count[1] == 2);
 
     assert(ld_layout_load(LD_WS_DESK_LAYOUT_FILE, &ws_desk_mem));
     assert(ws_desk_mem.count[1] == 1 && ws_desk_mem.items[1][0].id == 200);
