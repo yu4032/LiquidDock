@@ -755,26 +755,35 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
     return (void *)cfg;
 }
 
-/* Use the TLS shadow observer (LD_WS_POST_OBSERVER) instead of pushing raw
- * registers onto the Dart stack (x15). GridController.currentConfig can trigger
- * Dart Scavenger GC (DRT_AllocateContext -> StackFrame::VisitObjectPointers),
- * which scans every slot between x15 and x29 as tagged Dart ObjectPtrs. */
-__attribute__((used)) static void ld_hm_cc_post_ws(struct ld_ws_ctx *c)
+/* Use a pure prologue tail-jump observer (LD_DART_OBSERVER -> br x16) instead of
+ * a post-observer (blr x16). GridController.currentConfig calls RxObjectMixin.value
+ * -> NotifyManager.addListener -> DRT_AllocateContext, which triggers Dart Scavenger
+ * GC. A post-observer puts libliquiddock4.so as x30 on the Dart stack, breaking
+ * Dart StackFrame::VisitObjectPointers's PC->StackMap lookup for the caller frame
+ * (causing Scavenger to dereference unboxed doubles as tagged ObjectPtrs -> SIGSEGV).
+ * Reading _currentConfig.value directly from GridController and tail-jumping keeps
+ * the real libapp.so return PC in x30 so every Dart stackmap remains 100% valid. */
+__attribute__((used)) static void ld_hm_cc_pre_dart(struct ld_dart_context *c)
 {
     if (!c) return;
+    uintptr_t controller = ld_get_grid_controller(c);
+    if (!controller) return;
+    uintptr_t rx = ld_heap_pointer(c, controller, ld_get_grid_rx_offset());
+    if (!rx) return;
+    uintptr_t cfg = ld_heap_pointer(c, rx, 0x13);
+    if (!cfg) return;
     uint64_t f[8] = {
         0, 0, 0,
-        c->ret_x0,
+        (uint64_t)cfg,
         0,
         c->x[28],
         c->x[27],
         c->x[26],
     };
-    void *res = ld_hm_cc_post((unsigned char *)f);
-    c->ret_x0 = (uint64_t)(uintptr_t)res;
+    (void)ld_hm_cc_post((unsigned char *)f);
 }
 
-LD_WS_POST_OBSERVER(ld_hm_cc_hook, ld_hm_cc_post_ws, g_hm_cc_orig)
+LD_DART_OBSERVER(ld_hm_cc_hook, ld_hm_cc_pre_dart, g_hm_cc_orig)
 
 static void ld_home_margins_install(const struct native_api *api, ld_lib_info *lib)
 {

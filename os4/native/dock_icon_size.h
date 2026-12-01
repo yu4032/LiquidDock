@@ -75,18 +75,46 @@ static inline int ld_dock_item_is_divider(const struct ld_ws_ctx *c)
     return (t == 0x3eb || t == 0x3ef) ? 1 : 0;
 }
 
+static volatile uint64_t g_ws_desktop_dock_scale_bits[2] __attribute__((used));
+static volatile uint64_t g_ws_desktop_item_dim_bits[2] __attribute__((used));
+
 __attribute__((used)) static void ld_post_dock_icon_scale(struct ld_ws_ctx *c)
 {
     if (!c) return;
-    int is_laptop = 0, dock_pct = 100;
-    double ratio = ld_dock_icon_ratio(&is_laptop, &dock_pct);
-    if (ratio == 1.0) return;
+    int is_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED) ? 1 : 0;
+    int dock_pct = 100;
+    double ratio = ld_dock_icon_ratio(NULL, &dock_pct);
 
     double orig_scale = 0.0;
     memcpy(&orig_scale, &c->ret_d0, sizeof(double));
     if (!isfinite(orig_scale) || orig_scale <= 0.0 || orig_scale > 4.0) return;
 
-    double adj = orig_scale * ratio;
+    /* Prevent OS4 from slightly shrinking near-full Workstation Dock icons when
+     * opening AllApps: record Desktop orig_scale per orientation and clamp AllApps
+     * orig_scale so it never drops below Desktop orig_scale. */
+    double base_scale = orig_scale;
+    if (is_laptop) {
+        int dir = __atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED);
+        int idx = (dir == 0) ? 0 : 1;
+        int in_allapps = __atomic_load_n(&g_ws_in_allapps_build, __ATOMIC_RELAXED);
+        if (!in_allapps) {
+            uint64_t bits = 0;
+            memcpy(&bits, &orig_scale, sizeof bits);
+            __atomic_store_n(&g_ws_desktop_dock_scale_bits[idx], bits, __ATOMIC_RELAXED);
+        } else {
+            uint64_t bits = __atomic_load_n(&g_ws_desktop_dock_scale_bits[idx], __ATOMIC_RELAXED);
+            double desk_scale = 0.0;
+            memcpy(&desk_scale, &bits, sizeof desk_scale);
+            if (isfinite(desk_scale) && desk_scale > 0.2 && desk_scale <= 2.0 &&
+                orig_scale < desk_scale - 0.001) {
+                base_scale = desk_scale;
+            }
+        }
+    }
+
+    if (ratio == 1.0 && base_scale == orig_scale) return;
+
+    double adj = base_scale * ratio;
     if (!isfinite(adj) || adj <= 0.1 || adj > 3.0) return;
     memcpy(&c->ret_d0, &adj, sizeof(double));
 
@@ -100,12 +128,34 @@ __attribute__((used)) static void ld_post_dock_icon_scale(struct ld_ws_ctx *c)
 __attribute__((used)) static void ld_post_dock_item_dim(struct ld_ws_ctx *c)
 {
     if (!c || ld_dock_item_is_divider(c)) return;
+    int is_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED) ? 1 : 0;
     double ratio = ld_dock_icon_ratio(NULL, NULL);
-    if (ratio == 1.0) return;
     double orig = 0.0;
     memcpy(&orig, &c->ret_d0, sizeof(double));
     if (!isfinite(orig) || orig <= 10.0 || orig > 500.0) return;
-    double adj = orig * ratio;
+
+    double base_dim = orig;
+    if (is_laptop) {
+        int dir = __atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED);
+        int idx = (dir == 0) ? 0 : 1;
+        int in_allapps = __atomic_load_n(&g_ws_in_allapps_build, __ATOMIC_RELAXED);
+        if (!in_allapps) {
+            uint64_t bits = 0;
+            memcpy(&bits, &orig, sizeof bits);
+            __atomic_store_n(&g_ws_desktop_item_dim_bits[idx], bits, __ATOMIC_RELAXED);
+        } else {
+            uint64_t bits = __atomic_load_n(&g_ws_desktop_item_dim_bits[idx], __ATOMIC_RELAXED);
+            double desk_dim = 0.0;
+            memcpy(&desk_dim, &bits, sizeof desk_dim);
+            if (isfinite(desk_dim) && desk_dim >= 20.0 && desk_dim <= 200.0 &&
+                orig < desk_dim - 0.1) {
+                base_dim = desk_dim;
+            }
+        }
+    }
+
+    if (ratio == 1.0 && base_dim == orig) return;
+    double adj = base_dim * ratio;
     if (!isfinite(adj) || adj <= 10.0 || adj > 500.0) return;
     memcpy(&c->ret_d0, &adj, sizeof(double));
 }

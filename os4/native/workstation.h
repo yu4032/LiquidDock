@@ -173,6 +173,90 @@ __attribute__((naked, used)) static void name(void) { \
 #define LD_WS_POST_OBSERVER(name, callback, original) \
     LD_WS_SHADOW_OBSERVER(name, "mov x1, #0\n", callback, original)
 
+/* GC-safe post-observer for register-only Dart functions (no stack args at [x29+#0x10])
+ * that may trigger Dart Scavenger GC inside the callee (e.g. DRT_AllocateObject).
+ * Pushes an empty 0-slot bridge frame [Caller_fp, real_ret_pc] on x15 so
+ * StackFrame::VisitObjectPointers sees real_ret_pc (in libapp.so) for Caller_fp. */
+#define LD_WS_POST_OBSERVER_GC_SAFE(name, callback, original) \
+__attribute__((naked, used)) static void name(void) { \
+    __asm__ volatile( \
+        "stp x16, x17, [x15, #-16]\n" \
+        "mov x16, sp\n" \
+        "sub x17, x15, #512\n" \
+        "and x17, x17, #0xfffffffffffffff0\n" \
+        "mov sp, x17\n" \
+        "str x16, [sp, #312]\n" \
+        "stp x0, x1, [sp, #0]\n" \
+        "stp x2, x3, [sp, #16]\n" \
+        "stp x4, x5, [sp, #32]\n" \
+        "stp x6, x7, [sp, #48]\n" \
+        "stp x8, x9, [sp, #64]\n" \
+        "stp x10, x11, [sp, #80]\n" \
+        "stp x12, x13, [sp, #96]\n" \
+        "stp x14, x15, [sp, #112]\n" \
+        "ldur x16, [x15, #-16]\n" \
+        "ldur x17, [x15, #-8]\n" \
+        "stp x16, x17, [sp, #128]\n" \
+        "stp x18, x19, [sp, #144]\n" \
+        "stp x20, x21, [sp, #160]\n" \
+        "stp x22, x23, [sp, #176]\n" \
+        "stp x24, x25, [sp, #192]\n" \
+        "stp x26, x27, [sp, #208]\n" \
+        "stp x28, x29, [sp, #224]\n" \
+        "str x30, [sp, #240]\n" \
+        "mrs x16, nzcv\n" \
+        "str x16, [sp, #248]\n" \
+        "stp q0, q1, [sp, #256]\n" \
+        "mov x0, sp\n" \
+        "mov x1, #0\n" \
+        "bl ld_ws_frame_push\n" \
+        "mov x16, x0\n" \
+        "ldr x17, [x16, #248]\n" \
+        "msr nzcv, x17\n" \
+        "ldp q0, q1, [x16, #256]\n" \
+        "ldr x17, [x16, #312]\n" \
+        "mov sp, x17\n" \
+        "ldp x0, x1, [x16, #0]\n" \
+        "ldp x2, x3, [x16, #16]\n" \
+        "ldp x4, x5, [x16, #32]\n" \
+        "ldp x6, x7, [x16, #48]\n" \
+        "ldp x8, x9, [x16, #64]\n" \
+        "ldp x10, x11, [x16, #80]\n" \
+        "ldp x12, x13, [x16, #96]\n" \
+        "ldp x14, x15, [x16, #112]\n" \
+        "ldp x18, x19, [x16, #144]\n" \
+        "ldp x20, x21, [x16, #160]\n" \
+        "ldp x22, x23, [x16, #176]\n" \
+        "ldp x24, x25, [x16, #192]\n" \
+        "ldp x26, x27, [x16, #208]\n" \
+        "ldp x28, x29, [x16, #224]\n" \
+        "ldr x30, [x16, #240]\n" \
+        "stp x29, x30, [x15, #-16]!\n" \
+        "mov x29, x15\n" \
+        "ldr x17, [x16, #136]\n" \
+        "adrp x16, " #original "\n" \
+        "ldr x16, [x16, :lo12:" #original "]\n" \
+        "blr x16\n" \
+        "ldp x29, x30, [x15], #16\n" \
+        "sub x17, x15, #128\n" \
+        "and x17, x17, #0xfffffffffffffff0\n" \
+        "mov sp, x17\n" \
+        "str x0, [sp, #0]\n" \
+        "str d0, [sp, #8]\n" \
+        "str x15, [sp, #16]\n" \
+        "mov x0, sp\n" \
+        "adrp x1, " #callback "\n" \
+        "add x1, x1, :lo12:" #callback "\n" \
+        "bl ld_ws_frame_pop_and_post\n" \
+        "ldr x0, [sp, #0]\n" \
+        "ldr d0, [sp, #8]\n" \
+        "ldr x15, [sp, #16]\n" \
+        "ldr x30, [sp, #24]\n" \
+        "ldr x16, [sp, #32]\n" \
+        "mov sp, x16\n" \
+        "ret\n"); \
+}
+
 #define LD_WS_PRE_POST_OBSERVER(name, pre_cb, post_cb, original) \
     LD_WS_SHADOW_OBSERVER(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original)
 
@@ -242,14 +326,14 @@ static inline double ld_ws_device_width(void)
         memcpy(&d, &bits, sizeof d);
         if (isfinite(d) && d > 100.0 && d < 8192.0) cached = d;
     }
-    /* Prefer true logical screen width from g_ld_screen_state when available:
-     * in portrait AllApps, DockLayout.width (layout+7) can be narrower than the
-     * screen width (e.g. 655.3dp vs 668.4dp), which otherwise shrinks the
-     * taskbar background inward from the left/right screen edges. */
-    if (screen_lw > 100.0) {
-        return (cached > screen_lw && cached < screen_lw + 64.0) ? cached : screen_lw;
+    /* Both cached (from _buildDockLayout, updated synchronously on rotation) and
+     * screen_lw (from g_ld_screen_state) may differ by orientation during rotation.
+     * Prefer screen_lw over cached ONLY when both are in the same orientation
+     * (within 64dp) and screen_lw is slightly wider (e.g. Portrait AllApps). */
+    if (cached > 100.0 && screen_lw > 100.0) {
+        return (screen_lw > cached && screen_lw - cached < 64.0) ? screen_lw : cached;
     }
-    return cached;
+    return (cached > 100.0) ? cached : screen_lw;
 }
 
 static inline int ld_ws_is_const_ro(uintptr_t addr)
@@ -349,9 +433,47 @@ static inline double ld_ws_orig_margin_bottom(void)
     return (isfinite(tmp) && tmp > 0.0 && tmp < 200.0) ? tmp : 0.0;
 }
 
+static volatile uint64_t g_ws_dock_max_h_bits[2] __attribute__((used));
+static volatile uint64_t g_ws_dock_cur_h_bits[2] __attribute__((used));
+
+static inline void ld_ws_record_dock_bg_height(double sh)
+{
+    if (!isfinite(sh) || sh < 24.0 || sh > 200.0) return;
+    int dir = __atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED);
+    int idx = (dir == 0) ? 0 : 1;
+    uint64_t cur_bits = 0;
+    memcpy(&cur_bits, &sh, sizeof cur_bits);
+    __atomic_store_n(&g_ws_dock_cur_h_bits[idx], cur_bits, __ATOMIC_RELAXED);
+    uint64_t max_bits = __atomic_load_n(&g_ws_dock_max_h_bits[idx], __ATOMIC_RELAXED);
+    double max_h = 0.0;
+    memcpy(&max_h, &max_bits, sizeof max_h);
+    if (!isfinite(max_h) || sh > max_h) {
+        __atomic_store_n(&g_ws_dock_max_h_bits[idx], cur_bits, __ATOMIC_RELAXED);
+    }
+}
+
 static inline double ld_ws_effective_dock_v_offset(void)
 {
-    return g_home_options.ws.dock_v_offset;
+    double v = g_home_options.ws.dock_v_offset;
+    if (!isfinite(v)) v = 0.0;
+    if (g_home_options.ws.taskbar_mode) {
+        int dir = __atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED);
+        int idx = (dir == 0) ? 0 : 1;
+        uint64_t max_bits = __atomic_load_n(&g_ws_dock_max_h_bits[idx], __ATOMIC_RELAXED);
+        uint64_t cur_bits = __atomic_load_n(&g_ws_dock_cur_h_bits[idx], __ATOMIC_RELAXED);
+        double max_h = 0.0, cur_h = 0.0;
+        memcpy(&max_h, &max_bits, sizeof max_h);
+        memcpy(&cur_h, &cur_bits, sizeof cur_h);
+        /* Native unshrunk workstation Dock height is 64.0dp in both orientations.
+         * Use fmax(max_h, 64.0) so even if the user enters Portrait while already
+         * overflowing (cur_h < 64.0), Desktop and AllApps both compensate downward
+         * by half the height loss so icons do not float up from the bottom edge. */
+        double ref_h = (isfinite(max_h) && max_h > 64.0) ? max_h : 64.0;
+        if (isfinite(cur_h) && cur_h > 20.0 && cur_h < ref_h - 0.5) {
+            v += (ref_h - cur_h) * 0.5;
+        }
+    }
+    return v;
 }
 
 __attribute__((used)) static void ld_ws_post_margin_bottom(struct ld_ws_ctx *c)

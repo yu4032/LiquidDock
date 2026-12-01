@@ -272,6 +272,13 @@ __attribute__((used)) static void ld_on_dock_bg_sync(struct ld_dart_context *c)
     if (size) {
         ld_read_heap(size + 7, &sw, sizeof sw);
         ld_read_heap(size + 0xf, &sh, sizeof sh);
+        if (g_home_options.ws.taskbar_mode) {
+            static uintptr_t s_last_rec_size;
+            if (size != s_last_rec_size) {
+                ld_ws_record_dock_bg_height(sh);
+                s_last_rec_size = size;
+            }
+        }
     }
     static unsigned diag_logs;
     if (__atomic_fetch_add(&diag_logs, 1u, __ATOMIC_RELAXED) < 5) {
@@ -303,7 +310,7 @@ LD_DART_OBSERVER(repl_dock_container_height,ld_observe_dock_container_height,g_o
 LD_WS_POST_OBSERVER(repl_dock_window_height,ld_post_dock_window_height,g_orig_dock_window_height)
 LD_DART_OBSERVER(repl_dock_background,ld_observe_dock_background,g_orig_dock_background)
 LD_DART_OBSERVER(repl_dock_diff_bg,ld_observe_dock_background,g_orig_dock_diff_bg)
-LD_WS_POST_OBSERVER(repl_dock_spacing,ld_post_dock_spacing,g_orig_dock_spacing)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_spacing,ld_post_dock_spacing,g_orig_dock_spacing)
 
 static void ld_dock_geometry_install_shared(const struct native_api *api, const ld_lib_info *lib)
 {
