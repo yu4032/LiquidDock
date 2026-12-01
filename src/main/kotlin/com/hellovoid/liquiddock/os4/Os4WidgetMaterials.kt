@@ -55,6 +55,25 @@ object Os4WidgetMaterials {
             val source = Source(path, sha, product, base, local, label)
             sources += source
         }
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val existingSources = prefs.getString(SOURCES, "").orEmpty()
+        if (sources.isEmpty() && existingSources.isNotBlank()) {
+            Log.w(TAG, "MAML inventory empty during scan; preserving cached sources and overrides")
+            val remoteCatalog = Os4RemoteWidgetCatalog.scan(app)
+            if (remoteCatalog.isNotEmpty()) {
+                val catPrefs = app.getSharedPreferences(WidgetComponentStore.CATALOG_PREFS, Context.MODE_PRIVATE)
+                val merged = catPrefs.getStringSet(WidgetComponentStore.CATALOG_KEY, emptySet()).orEmpty()
+                    .filterNot { row ->
+                        WidgetComponentStore.parseCatalog(row)?.owner?.startsWith(Os4RemoteWidgetCatalog.OWNER_PREFIX) == true
+                    }.toMutableSet()
+                merged.addAll(remoteCatalog)
+                catPrefs.edit().putStringSet(WidgetComponentStore.CATALOG_KEY, merged).apply()
+            }
+            val ok = publish(app, PreferenceManager.getDefaultSharedPreferences(app), force = true)
+            if (!ok) error("Could not publish cached MAML component overrides")
+            return@runCatching app.getSharedPreferences(WidgetComponentStore.CATALOG_PREFS, Context.MODE_PRIVATE)
+                .getStringSet(WidgetComponentStore.CATALOG_KEY, emptySet()).orEmpty().size
+        }
         val catalog = LinkedHashSet<String>()
         for (source in sources) {
             val owner = owner(source)
@@ -63,14 +82,12 @@ object Os4WidgetMaterials {
         }
         catalog += Os4RemoteWidgetCatalog.scan(app)
         saveCatalog(app, catalog)
-        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit().putString(SOURCES, encodeSources(sources)).remove(PUBLISH_KEY).apply()
         val ok = publish(app, PreferenceManager.getDefaultSharedPreferences(app), force = true)
         if (!ok) error("Could not publish MAML component overrides")
         catalog.size
     }.onFailure { error ->
-        Log.e(TAG, "Manual MAML scan failed; clearing stale mapping", error)
-        clearMapping()
+        Log.e(TAG, "MAML scan failed; preserving existing mapping", error)
     }
 
     /* MAML instances retain their parsed render tree after a mapping change.
@@ -178,17 +195,21 @@ object Os4WidgetMaterials {
             }
             pruneShadowCache(cache, state, activeKeys)
             if (published.isEmpty()) {
+                if (sourceList.isEmpty()) {
+                    Log.w(TAG, "No cached MAML sources available; skipping mapping clear")
+                    return false
+                }
                 val cleared = clearMapping()
                 if (cleared) rememberPublication(state, fingerprint)
                 cleared
             } else {
                 val result = deploy(published)
                 if (result) rememberPublication(state, fingerprint)
-                if (!result) clearMapping() else true
+                result
             }
         } catch (error: Throwable) {
-            Log.e(TAG, "MAML override generation failed; clearing stale mapping", error)
-            clearMapping()
+            Log.e(TAG, "MAML override generation failed; preserving existing mapping", error)
+            false
         }
     }
 

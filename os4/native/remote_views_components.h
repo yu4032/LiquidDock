@@ -1,6 +1,7 @@
 #ifndef LD_REMOTE_VIEWS_COMPONENTS_H
 #define LD_REMOTE_VIEWS_COMPONENTS_H
 
+#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,6 +43,10 @@ struct ld_rv_entry {
     int has_bg;
     int kind;
     int flags;
+    int depth;
+    double lp_w;
+    double lp_h;
+    double elev;
 };
 
 struct ld_rv_anon_entry {
@@ -75,6 +80,9 @@ static size_t g_rv_props_view_id_off = 0xc3;
 static size_t g_rv_props_bg_override_off = 0xeb;
 static size_t g_rv_props_bg_default_off = 0xd7;
 static size_t g_rv_props_visibility_off = 0x6b;
+static size_t g_rv_props_parent_off = 0x3f;
+static size_t g_rv_props_lp_off = 0x43;
+static size_t g_rv_props_elevation_off = 0x9f;
 static size_t g_rv_text_color_off = 0x23f;
 static size_t g_rv_text_csl_off = 0x28f;
 static size_t g_rv_img_color_off = 0x29f;
@@ -124,7 +132,48 @@ static void ld_rv_reload_hidden_locked(void) {
     fclose(fp);
 }
 
-static int ld_rv_record_and_lookup(int64_t app_widget_id, int64_t view_id, int has_bg, int kind) {
+static void ld_rv_measure_meta(struct ld_dart_context *c, uintptr_t props,
+                               int *depth_out, double *lp_w_out, double *lp_h_out, double *elev_out) {
+    int depth = -1;
+    double lp_w = 0.0, lp_h = 0.0, elev = 0.0;
+    if (props && (props & 1) && props != c->x[22]) {
+        depth = 0;
+        uintptr_t cur = props;
+        for (int hop = 0; hop < 32; hop++) {
+            uintptr_t par = ld_heap_pointer(c, cur, g_rv_props_parent_off);
+            if (!par || par == cur) break;
+            depth++;
+            cur = par;
+        }
+        uintptr_t lp = ld_heap_pointer(c, props, g_rv_props_lp_off);
+        if (lp) {
+            double w = 0.0, h = 0.0;
+            if (ld_read_heap(lp + 7, &w, sizeof w) && isfinite(w) && w >= -2.0 && w <= 10000.0) {
+                lp_w = w;
+            }
+            if (ld_read_heap(lp + 15, &h, sizeof h) && isfinite(h) && h >= -2.0 && h <= 10000.0) {
+                lp_h = h;
+            }
+        }
+        uint32_t ew = ld_heap_u32(props, g_rv_props_elevation_off);
+        if (!(ew & 1)) {
+            elev = (double)((int32_t)ew / 2);
+        } else {
+            uintptr_t ep = ld_heap_pointer(c, props, g_rv_props_elevation_off);
+            double ev = 0.0;
+            if (ep && ld_read_heap(ep + 7, &ev, sizeof ev) && isfinite(ev) && ev >= -1000.0 && ev <= 1000.0) {
+                elev = ev;
+            }
+        }
+    }
+    if (depth_out) *depth_out = depth;
+    if (lp_w_out) *lp_w_out = lp_w;
+    if (lp_h_out) *lp_h_out = lp_h;
+    if (elev_out) *elev_out = elev;
+}
+
+static int ld_rv_record_and_lookup(int64_t app_widget_id, int64_t view_id, int has_bg, int kind,
+                                   int depth, double lp_w, double lp_h, double elev) {
     int flags = 0;
     pthread_mutex_lock(&g_rv_lock);
     if (!g_rv_log_reset) {
@@ -136,6 +185,10 @@ static int ld_rv_record_and_lookup(int64_t app_widget_id, int64_t view_id, int h
     int changed = 0;
     int out_has_bg = has_bg;
     int out_kind = kind;
+    int out_depth = depth;
+    double out_w = lp_w;
+    double out_h = lp_h;
+    double out_elev = elev;
     for (size_t i = 0; i < g_rv_seen_count; i++) {
         if (g_rv_seen[i].app_widget_id == app_widget_id && g_rv_seen[i].view_id == view_id) {
             found = 1;
@@ -147,8 +200,28 @@ static int ld_rv_record_and_lookup(int64_t app_widget_id, int64_t view_id, int h
                 g_rv_seen[i].kind = kind;
                 changed = 1;
             }
+            if (depth >= 0 && g_rv_seen[i].depth < 0) {
+                g_rv_seen[i].depth = depth;
+                changed = 1;
+            }
+            if (lp_w != 0.0 && g_rv_seen[i].lp_w == 0.0) {
+                g_rv_seen[i].lp_w = lp_w;
+                changed = 1;
+            }
+            if (lp_h != 0.0 && g_rv_seen[i].lp_h == 0.0) {
+                g_rv_seen[i].lp_h = lp_h;
+                changed = 1;
+            }
+            if (elev != 0.0 && g_rv_seen[i].elev == 0.0) {
+                g_rv_seen[i].elev = elev;
+                changed = 1;
+            }
             out_has_bg = g_rv_seen[i].has_bg;
             out_kind = g_rv_seen[i].kind;
+            out_depth = g_rv_seen[i].depth;
+            out_w = g_rv_seen[i].lp_w;
+            out_h = g_rv_seen[i].lp_h;
+            out_elev = g_rv_seen[i].elev;
             break;
         }
     }
@@ -159,14 +232,19 @@ static int ld_rv_record_and_lookup(int64_t app_widget_id, int64_t view_id, int h
             .has_bg = has_bg,
             .kind = kind,
             .flags = 0,
+            .depth = depth,
+            .lp_w = lp_w,
+            .lp_h = lp_h,
+            .elev = elev,
         };
         changed = 1;
     }
     if (changed) {
         FILE *fp = fopen(LD_REMOTE_VIEWS_FILE, "a");
         if (fp) {
-            fprintf(fp, "%lld\t%lld\t%d\t%d\n",
-                    (long long)app_widget_id, (long long)view_id, out_has_bg, out_kind);
+            fprintf(fp, "%lld\t%lld\t%d\t%d\t%d\t%.1f\t%.1f\t%.1f\n",
+                    (long long)app_widget_id, (long long)view_id, out_has_bg, out_kind,
+                    out_depth, out_w, out_h, out_elev);
             fclose(fp);
         }
     }
@@ -230,37 +308,47 @@ static void ld_rv_note_named_view(int64_t app_widget_id, int64_t view_id, int64_
 }
 
 /* Assign or look up a deterministic negative synthetic view_id for anonymous
- * TextView/ImageView nodes (view_id == 0) using per-(appWidgetId, kind) inflate
- * ordinal, deduplicated within a session by FlutterViewController.uniqueId. */
+ * TextView/ImageView/background-View nodes (view_id == 0) using per-(appWidgetId, bucket)
+ * inflate ordinal, deduplicated within a session by FlutterViewController.uniqueId. */
 static int64_t ld_rv_resolve_anon_id(int64_t app_widget_id, int64_t unique_id, int kind, int create) {
     if (app_widget_id <= 0 || unique_id <= 0) return 0;
     int64_t result = 0;
+    int bucket = (kind == LD_RV_KIND_VIEW) ? 3 : kind;
     pthread_mutex_lock(&g_rv_lock);
     for (size_t i = 0; i < g_rv_anon_count; i++) {
         if (g_rv_anon[i].app_widget_id == app_widget_id &&
-            g_rv_anon[i].unique_id == unique_id &&
-            (kind == LD_RV_KIND_VIEW || g_rv_anon[i].kind == kind)) {
+            g_rv_anon[i].unique_id == unique_id) {
             result = g_rv_anon[i].synth_id;
             break;
         }
     }
-    if (result == 0 && create && kind != LD_RV_KIND_VIEW && g_rv_anon_count < LD_RV_MAX_ANON) {
+    if (result == 0 && create && g_rv_anon_count < LD_RV_MAX_ANON) {
         int ordinal = 1;
         for (size_t i = 0; i < g_rv_anon_count; i++) {
-            if (g_rv_anon[i].app_widget_id == app_widget_id && g_rv_anon[i].kind == kind) {
+            if (g_rv_anon[i].app_widget_id == app_widget_id && g_rv_anon[i].kind == bucket) {
                 ordinal++;
             }
         }
-        result = -((int64_t)kind * 1000 + ordinal);
+        result = -((int64_t)bucket * 1000 + ordinal);
         g_rv_anon[g_rv_anon_count++] = (struct ld_rv_anon_entry){
             .app_widget_id = app_widget_id,
             .unique_id = unique_id,
-            .kind = kind,
+            .kind = bucket,
             .synth_id = result,
         };
     }
     pthread_mutex_unlock(&g_rv_lock);
     return result;
+}
+
+static inline int ld_rv_has_bg(struct ld_dart_context *c, uintptr_t props) {
+    if (!props) return 0;
+    uintptr_t bg_override = ld_heap_pointer(c, props, g_rv_props_bg_override_off);
+    uintptr_t bg_default = ld_heap_pointer(c, props, g_rv_props_bg_default_off);
+    uint32_t bg_extra = g_rv_props_bg_override_off >= 8
+        ? ld_heap_u32(props, g_rv_props_bg_override_off - 8) : 0;
+    return (bg_override != 0 || bg_default != 0 ||
+            (bg_extra != 0 && bg_extra != (uint32_t)c->x[22])) ? 1 : 0;
 }
 
 __attribute__((used)) static void ld_observe_flutter_view(struct ld_dart_context *c) {
@@ -273,18 +361,20 @@ __attribute__((used)) static void ld_observe_flutter_view(struct ld_dart_context
     int64_t view_id = ld_rv_int(c, props, g_rv_props_view_id_off);
     int64_t unique_id = ld_rv_int(c, props, g_rv_props_unique_id_off);
     if (app_widget_id <= 0) return;
+
+    int has_bg = ld_rv_has_bg(c, props);
     if (view_id > 0) {
         ld_rv_note_named_view(app_widget_id, view_id, unique_id);
     } else {
-        view_id = ld_rv_resolve_anon_id(app_widget_id, unique_id, LD_RV_KIND_VIEW, 0);
+        view_id = ld_rv_resolve_anon_id(app_widget_id, unique_id, LD_RV_KIND_VIEW, has_bg);
         if (view_id == 0) return;
     }
 
-    uintptr_t bg_override = ld_heap_pointer(c, props, g_rv_props_bg_override_off);
-    uintptr_t bg_default = ld_heap_pointer(c, props, g_rv_props_bg_default_off);
-    int has_bg = (bg_override != 0 || bg_default != 0) ? 1 : 0;
-
-    int flags = ld_rv_record_and_lookup(app_widget_id, view_id, has_bg, LD_RV_KIND_VIEW);
+    int depth = -1;
+    double lp_w = 0.0, lp_h = 0.0, elev = 0.0;
+    ld_rv_measure_meta(c, props, &depth, &lp_w, &lp_h, &elev);
+    int flags = ld_rv_record_and_lookup(app_widget_id, view_id, has_bg, LD_RV_KIND_VIEW,
+                                        depth, lp_w, lp_h, elev);
     if (flags) {
         ld_rv_apply_common(c, props, flags);
     }
@@ -314,14 +404,13 @@ __attribute__((used)) static void ld_observe_flutter_text(struct ld_dart_context
         if (view_id == 0) return;
     }
 
-    int has_bg = 0;
-    if (props) {
-        uintptr_t bg_override = ld_heap_pointer(c, props, g_rv_props_bg_override_off);
-        uintptr_t bg_default = ld_heap_pointer(c, props, g_rv_props_bg_default_off);
-        has_bg = (bg_override != 0 || bg_default != 0) ? 1 : 0;
-    }
+    int has_bg = ld_rv_has_bg(c, props);
 
-    int flags = ld_rv_record_and_lookup(app_widget_id, view_id, has_bg, LD_RV_KIND_TEXT);
+    int depth = -1;
+    double lp_w = 0.0, lp_h = 0.0, elev = 0.0;
+    ld_rv_measure_meta(c, props, &depth, &lp_w, &lp_h, &elev);
+    int flags = ld_rv_record_and_lookup(app_widget_id, view_id, has_bg, LD_RV_KIND_TEXT,
+                                        depth, lp_w, lp_h, elev);
     if (!flags) return;
     ld_rv_apply_common(c, props, flags);
     if ((flags & LD_RV_FLAG_WHITEN) && !(flags & LD_RV_FLAG_HIDE_VIEW) &&
@@ -350,11 +439,13 @@ __attribute__((used)) static void ld_observe_flutter_image(struct ld_dart_contex
         if (view_id == 0) return;
     }
 
-    uintptr_t bg_override = ld_heap_pointer(c, props, g_rv_props_bg_override_off);
-    uintptr_t bg_default = ld_heap_pointer(c, props, g_rv_props_bg_default_off);
-    int has_bg = (bg_override != 0 || bg_default != 0) ? 1 : 0;
+    int has_bg = ld_rv_has_bg(c, props);
 
-    int flags = ld_rv_record_and_lookup(app_widget_id, view_id, has_bg, LD_RV_KIND_IMAGE);
+    int depth = -1;
+    double lp_w = 0.0, lp_h = 0.0, elev = 0.0;
+    ld_rv_measure_meta(c, props, &depth, &lp_w, &lp_h, &elev);
+    int flags = ld_rv_record_and_lookup(app_widget_id, view_id, has_bg, LD_RV_KIND_IMAGE,
+                                        depth, lp_w, lp_h, elev);
     if (!flags) return;
     ld_rv_apply_common(c, props, flags);
     if ((flags & LD_RV_FLAG_WHITEN) && !(flags & LD_RV_FLAG_HIDE_VIEW) &&

@@ -255,8 +255,8 @@ struct ld_grid_conf {
     size_t rv_size[2];
     int rv_extra_targets_present;
     size_t rv_extra_target_count;
-    uint64_t rv_extra_vaddr[9];
-    size_t rv_extra_size[9];
+    uint64_t rv_extra_vaddr[12];
+    size_t rv_extra_size[12];
     int big_folder_enabled;
     int big_folder_align_icon;
     int big_folder_title_enabled;
@@ -288,6 +288,9 @@ struct ld_grid_conf {
     int widget_resize_targets_present;
     uint64_t widget_resize_vaddr[20];
     size_t widget_resize_size[20];
+    int widget_scale_targets_present;
+    uint64_t widget_scale_vaddr[13];
+    size_t widget_scale_size[13];
     int folder_grid_targets_present;
     uint64_t folder_grid_vaddr[5];
     size_t folder_grid_size[5];
@@ -880,7 +883,7 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                 } else if (strcmp(key, "rv_extra_targets") == 0) {
                     size_t n = 1;
                     for (const char *q = val; *q; q++) if (*q == ',') n++;
-                    if (c.rv_extra_targets_present || (n != 7u && n != 9u) ||
+                    if (c.rv_extra_targets_present || (n != 7u && n != 9u && n != 12u) ||
                         !ld_grid_parse_aot_targets_max(val, c.rv_extra_vaddr, c.rv_extra_size, n, 65536)) {
                         bad=1; break;
                     }
@@ -1006,6 +1009,13 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     c.widget_resize_targets_present=1;
                     seen |= 1ull << 46;
+                } else if (strcmp(key, "widget_scale_targets") == 0) {
+                    if ((extra_seen & (1u << 16)) ||
+                        !ld_grid_parse_aot_targets_max(val, c.widget_scale_vaddr, c.widget_scale_size, 13, 65536)) {
+                        bad=1; break;
+                    }
+                    c.widget_scale_targets_present=1;
+                    extra_seen |= 1u << 16;
                 } else if (strcmp(key, "folder_grid_targets") == 0) {
                     if ((seen & (1ull << 47)) ||
                         !ld_grid_parse_aot_targets_max(val, c.folder_grid_vaddr, c.folder_grid_size, 5, 65536)) {

@@ -124,7 +124,7 @@ object Os4ConfigSync {
         val launcherChanged = currentStamp != null && currentStamp != prevStamp
         val launcherSwitched = prevStamp != null && launcherChanged
         val previousWidgetGlass = Os4WidgetMaterials.lastReloadRequestedGlass(context)
-        if (reason == "install" || launcherChanged) {
+        if (launcherChanged) {
             Os4WidgetMaterials.scan(context)
         }
         var widgetPublished = Os4WidgetMaterials.publish(context, prefs)
@@ -191,6 +191,9 @@ object Os4ConfigSync {
                     }
                     if (resolvedTargets.widgetResizeTargets.isNotEmpty()) {
                         append("widget_resize_targets=").append(resolvedTargets.widgetResizeTargets).append('\n')
+                    }
+                    if (resolvedTargets.widgetScaleTargets.isNotEmpty()) {
+                        append("widget_scale_targets=").append(resolvedTargets.widgetScaleTargets).append('\n')
                     }
                     if (resolvedTargets.folderGridTargets.isNotEmpty()) {
                         append("folder_grid_targets=").append(resolvedTargets.folderGridTargets).append('\n')

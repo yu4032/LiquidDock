@@ -24,7 +24,16 @@ object Os4RemoteWidgetCatalog {
     private const val FLAG_HIDE_VIEW = 2
     private const val FLAG_WHITEN = 4
 
-    data class ObservedView(val appWidgetId: Int, val viewId: Int, val hasBg: Boolean, val kind: Int = KIND_VIEW)
+    data class ObservedView(
+        val appWidgetId: Int,
+        val viewId: Int,
+        val hasBg: Boolean,
+        val kind: Int = KIND_VIEW,
+        val depth: Int = -1,
+        val lpW: Double = 0.0,
+        val lpH: Double = 0.0,
+        val elev: Double = 0.0,
+    )
 
     @JvmStatic
     fun scan(context: Context): Set<String> {
@@ -53,13 +62,26 @@ object Os4RemoteWidgetCatalog {
                     val vid = p[1].toIntOrNull() ?: continue
                     val hasBg = p[2] == "1"
                     val kind = p.getOrNull(3)?.trim()?.toIntOrNull() ?: KIND_VIEW
+                    val depth = p.getOrNull(4)?.trim()?.toIntOrNull() ?: -1
+                    val lpW = p.getOrNull(5)?.trim()?.toDoubleOrNull() ?: 0.0
+                    val lpH = p.getOrNull(6)?.trim()?.toDoubleOrNull() ?: 0.0
+                    val elev = p.getOrNull(7)?.trim()?.toDoubleOrNull() ?: 0.0
                     if (wid > 0 && vid != 0) {
                         val key = wid to vid
                         val prev = mergedViews[key]
                         mergedViews[key] = if (prev == null) {
-                            ObservedView(wid, vid, hasBg, kind)
+                            ObservedView(wid, vid, hasBg, kind, depth, lpW, lpH, elev)
                         } else {
-                            ObservedView(wid, vid, prev.hasBg || hasBg, maxOf(prev.kind, kind))
+                            ObservedView(
+                                wid,
+                                vid,
+                                prev.hasBg || hasBg,
+                                maxOf(prev.kind, kind),
+                                if (prev.depth >= 0) prev.depth else depth,
+                                if (prev.lpW != 0.0) prev.lpW else lpW,
+                                if (prev.lpH != 0.0) prev.lpH else lpH,
+                                if (prev.elev != 0.0) prev.elev else elev,
+                            )
                         }
                     }
                 }
@@ -90,10 +112,46 @@ object Os4RemoteWidgetCatalog {
         val providerLabelCache = HashMap<ComponentName, String>()
         val pkgProviderCount = idToProvider.values.groupBy { it.packageName }.mapValues { it.value.distinct().size }
         val catalog = LinkedHashSet<String>()
+        val viewsByWidget = mergedViews.values.groupBy { it.appWidgetId }
+        val refSizeByWidget = HashMap<Int, Pair<Double, Double>>()
+        for ((wid, list) in viewsByWidget) {
+            val root = list.minByOrNull { if (it.depth >= 0) it.depth else Int.MAX_VALUE }
+            val maxW = list.mapNotNull { it.lpW.takeIf { w -> w > 0.0 } }.maxOrNull() ?: 0.0
+            val maxH = list.mapNotNull { it.lpH.takeIf { h -> h > 0.0 } }.maxOrNull() ?: 0.0
+            val refW = if (root != null && root.lpW > 0.0) root.lpW else maxW
+            val refH = if (root != null && root.lpH > 0.0) root.lpH else maxH
+            refSizeByWidget[wid] = refW to refH
+        }
+        val ordinalByWidget = HashMap<Int, Int>()
         for (v in mergedViews.values) {
             val cn = idToProvider[v.appWidgetId] ?: continue
             val pkg = cn.packageName
             val owner = "$OWNER_PREFIX${cn.flattenToShortString()}"
+            val renderOrdinal = ordinalByWidget[v.appWidgetId] ?: 0
+            ordinalByWidget[v.appWidgetId] = renderOrdinal + 1
+            val (refW, refH) = refSizeByWidget[v.appWidgetId] ?: (0.0 to 0.0)
+            val wFrac = when {
+                v.lpW == -1.0 -> 1.0f
+                v.lpW > 0.0 && refW > 0.0 -> (v.lpW / refW).toFloat().coerceIn(0f, 1f)
+                v.lpW == 0.0 -> if (v.hasBg) 0.5f else 0.25f
+                v.depth == 0 -> 1.0f
+                v.lpW == -2.0 -> if (v.hasBg) 0.5f else 0.3f
+                else -> Float.NaN
+            }
+            val hFrac = when {
+                v.lpH == -1.0 -> 1.0f
+                v.lpH > 0.0 && refH > 0.0 -> (v.lpH / refH).toFloat().coerceIn(0f, 1f)
+                v.lpH == 0.0 -> if (v.hasBg) 0.45f else 0.25f
+                v.depth == 0 -> 1.0f
+                v.lpH == -2.0 -> if (v.hasBg) 0.45f else 0.3f
+                else -> Float.NaN
+            }
+            val areaRatio = if (!wFrac.isNaN() && !hFrac.isNaN()) {
+                (wFrac * hFrac).coerceIn(0.01f, 1.0f)
+            } else {
+                Float.NaN
+            }
+            val effectiveZ = v.elev.toFloat()
             val appLabel = appLabelCache.getOrPut(pkg) {
                 runCatching {
                     val ai = pm.getApplicationInfo(pkg, 0)
@@ -118,7 +176,7 @@ object Os4RemoteWidgetCatalog {
                 when (v.kind) {
                     KIND_TEXT -> "text_$ord"
                     KIND_IMAGE -> "image_$ord"
-                    else -> "view_$ord"
+                    else -> if (v.hasBg) "bg_$ord" else "view_$ord"
                 }
             } else if (res != null) {
                 runCatching { res.getResourceEntryName(v.viewId) }.getOrDefault("0x${Integer.toHexString(v.viewId)}")
@@ -139,7 +197,8 @@ object Os4RemoteWidgetCatalog {
                     v.viewId.toString(),
                     WidgetComponentStore.TYPE_BACKGROUND,
                     ownerLabel,
-                )?.let { catalog += it.encodeCatalog() }
+                )?.withDiscoveryMetadata(renderOrdinal, v.depth, areaRatio, effectiveZ)
+                    ?.let { catalog += it.encodeCatalog() }
             }
             when (v.kind) {
                 KIND_TEXT -> WidgetComponentStore.remoteDescriptor(
@@ -150,7 +209,8 @@ object Os4RemoteWidgetCatalog {
                     v.viewId.toString(),
                     WidgetComponentStore.TYPE_TEXT,
                     ownerLabel,
-                )?.let { catalog += it.encodeCatalog() }
+                )?.withDiscoveryMetadata(renderOrdinal, v.depth, areaRatio, effectiveZ)
+                    ?.let { catalog += it.encodeCatalog() }
                 KIND_IMAGE -> WidgetComponentStore.remoteDescriptor(
                     owner,
                     WidgetComponentStore.ACTION_CLEAR_IMAGE,
@@ -159,7 +219,8 @@ object Os4RemoteWidgetCatalog {
                     v.viewId.toString(),
                     WidgetComponentStore.TYPE_IMAGE,
                     ownerLabel,
-                )?.let { catalog += it.encodeCatalog() }
+                )?.withDiscoveryMetadata(renderOrdinal, v.depth, areaRatio, effectiveZ)
+                    ?.let { catalog += it.encodeCatalog() }
                 else -> if (!v.hasBg) {
                     WidgetComponentStore.remoteDescriptor(
                         owner,
@@ -169,7 +230,8 @@ object Os4RemoteWidgetCatalog {
                         v.viewId.toString(),
                         WidgetComponentStore.TYPE_OTHER,
                         ownerLabel,
-                    )?.let { catalog += it.encodeCatalog() }
+                    )?.withDiscoveryMetadata(renderOrdinal, v.depth, areaRatio, effectiveZ)
+                        ?.let { catalog += it.encodeCatalog() }
                 }
             }
         }

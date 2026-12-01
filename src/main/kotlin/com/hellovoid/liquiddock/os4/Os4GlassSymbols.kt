@@ -84,6 +84,21 @@ internal object Os4GlassSymbols {
         "CellLayoutGetxController.requestUpdateGridCells",
         "LauncherModelManager.updateItemDatabase",
     )
+    private val widgetScaleSymbolNames = listOf(
+        "MiuiWidgetContainer._wrapPadHostViewWithFullSizeScale",
+        "MiuiWidgetContainer._buildPhoneWidgetContainer",
+        "MiuiWidgetContainer._buildPadWidgetContainer",
+        "MamlWidgetContainer._mamlWidget",
+        "WidgetContainerWidget.wrapWithStackBackground",
+        "MiuiWidgetManager.getDefaultOptionsForWidget",
+        "MamlWidgetGetxController.getResizeScale",
+        "MamlWidgetGetxController.pushUpdateScale",
+        "WidgetContainerWidget.widgetContainerWidth",
+        "WidgetContainerWidget.widgetContainerHeight",
+        "WidgetContainerWidget.widgetTopPadding",
+        "GridController.miuiWidgetPaddingTop",
+        "WidgetContainerWidget.padSplitScaleContainer",
+    )
     private val remoteViewsSymbolNames = listOf(
         "FlutterView.applyViewProperties",
         "FlutterView.background",
@@ -98,6 +113,9 @@ internal object Os4GlassSymbols {
         "FlutterImageView.color",
         "FlutterView.getXSpaceDrawable:get:viewId",
         "FlutterView.getXSpaceDrawable:get:uniqueId",
+        "FlutterView.parent",
+        "FlutterView.layoutParams",
+        "FlutterView.elevation",
     )
     private val folderGridSymbolNames = listOf(
         "GridController.folderGridViewCol",
@@ -225,6 +243,7 @@ internal object Os4GlassSymbols {
         val folderTitleAnimTargets: String = "",
         val mirrorDockVisibleTarget: String = "",
         val rvExtraTargets: String = "",
+        val widgetScaleTargets: String = "",
     )
     private data class CacheKey(
         val source: String,
@@ -443,6 +462,7 @@ internal object Os4GlassSymbols {
             folderTitleAnimTargets,
             fromMiniElfSingle(mini, "MirrorIconManager.onDockVisible"),
             fromMiniElfSymbolList(mini, remoteViewsExtraSymbolNames),
+            fromMiniElfSymbolList(mini, widgetScaleSymbolNames),
         )
     }
 

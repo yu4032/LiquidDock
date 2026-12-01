@@ -932,6 +932,21 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
                     g_rv_props_unique_id_off = v;
                 }
             }
+            if (g_home_options.rv_extra_target_count >= 12u) {
+                uintptr_t probe_par = 0, probe_lp = 0, probe_el = 0;
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[9], &probe_par) &&
+                    (v = ld_probe_dart_field_off(probe_par, 0x38u, 0x20u, 0x140u, 0)) != 0) {
+                    g_rv_props_parent_off = v;
+                }
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[10], &probe_lp) &&
+                    (v = ld_probe_dart_field_off(probe_lp, 0x38u, 0x20u, 0x140u, 0)) != 0) {
+                    g_rv_props_lp_off = v;
+                }
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[11], &probe_el) &&
+                    (v = ld_probe_dart_field_off(probe_el, 0x38u, 0x20u, 0x140u, 0)) != 0) {
+                    g_rv_props_elevation_off = v;
+                }
+            }
             uintptr_t fn_txt = 0, fn_clk = 0, fn_img = 0;
             int ok_txt = 0, ok_clk = 0, ok_img = 0;
             if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[0], &fn_txt) &&

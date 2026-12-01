@@ -21,6 +21,21 @@ class Os4GlassSymbolsTest {
         "GridController.getMiuiWidgetSizeSpec",
         "FolderIconWidget._buildTitle",
     )
+    private val widgetScaleNames = listOf(
+        "MiuiWidgetContainer._wrapPadHostViewWithFullSizeScale",
+        "MiuiWidgetContainer._buildPhoneWidgetContainer",
+        "MiuiWidgetContainer._buildPadWidgetContainer",
+        "MamlWidgetContainer._mamlWidget",
+        "WidgetContainerWidget.wrapWithStackBackground",
+        "MiuiWidgetManager.getDefaultOptionsForWidget",
+        "MamlWidgetGetxController.getResizeScale",
+        "MamlWidgetGetxController.pushUpdateScale",
+        "WidgetContainerWidget.widgetContainerWidth",
+        "WidgetContainerWidget.widgetContainerHeight",
+        "WidgetContainerWidget.widgetTopPadding",
+        "GridController.miuiWidgetPaddingTop",
+        "WidgetContainerWidget.padSplitScaleContainer",
+    )
 
     private fun buffer(bytes: ByteArray) = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
 
@@ -41,12 +56,12 @@ class Os4GlassSymbolsTest {
     }
 
     private fun miniElf(): ByteArray {
-        val out=ByteArray(2048)
+        val out=ByteArray(4096)
         val b=header(out,4,3)
         val shnames="\u0000.symtab\u0000.strtab\u0000.shstrtab\u0000".toByteArray()
-        shnames.copyInto(out,1200)
+        shnames.copyInto(out,3072)
         val stringTable=ByteArrayOutputStream().apply { write(0) }
-        val allNames = names + folderSizeNames
+        val allNames = names + folderSizeNames + widgetScaleNames
         val offsets=allNames.map { n ->
             val at=stringTable.size()
             stringTable.write(n.toByteArray())
@@ -54,10 +69,10 @@ class Os4GlassSymbolsTest {
             at
         }
         val strings=stringTable.toByteArray()
-        strings.copyInto(out,768)
+        strings.copyInto(out,1536)
         section(b,1,1,2,512,(allNames.size + 1L)*24L,2,24)
-        section(b,2,9,3,768,strings.size.toLong())
-        section(b,3,17,3,1200,shnames.size.toLong())
+        section(b,2,9,3,1536,strings.size.toLong())
+        section(b,3,17,3,3072,shnames.size.toLong())
         for(i in 1..allNames.size) {
             val base=512+i*24
             b.putInt(base,offsets[i-1]); b.put(base+4,2)
@@ -115,5 +130,9 @@ class Os4GlassSymbolsTest {
         val targets = Os4GlassSymbols.extractResolved(vendorElf(mini))
         assertEquals("", targets?.glass)
         assertEquals("0x9800:128,0x9c00:128,0xa000:128", targets?.folderSizeTargets)
+        val expectedWidgetScale = (0 until 13).joinToString(",") { i ->
+            "0x" + (0x9800L + (i + 3) * 0x400L).toString(16) + ":128"
+        }
+        assertEquals(expectedWidgetScale, targets?.widgetScaleTargets)
     }
 }

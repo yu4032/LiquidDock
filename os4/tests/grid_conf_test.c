@@ -155,6 +155,27 @@ int main(void)
             puts("FAIL: invalid prismal config accepted"); return 1;
         }
     }
+
+    const char *wscale_ok =
+        "widget_scale_targets="
+        "0x10000:128,0x11000:176,0x12000:176,0x13000:256,0x14000:556,"
+        "0x15000:3084,0x16000:312,0x17000:1500,0x18000:608,0x19000:708,"
+        "0x1a000:100,0x1b000:200,0x1c000:688\nend=1\n";
+    if (!ld_grid_conf_parse(wscale_ok, strlen(wscale_ok), &glass) ||
+        !glass.widget_scale_targets_present ||
+        glass.widget_scale_vaddr[0] != 0x10000 || glass.widget_scale_size[12] != 688) {
+        puts("FAIL: valid widget_scale_targets rejected or misparsed"); return 1;
+    }
+    const char *wscale_dup =
+        "widget_scale_targets=0x10000:128,0x11000:176,0x12000:176,0x13000:256,"
+        "0x14000:556,0x15000:3084,0x16000:312,0x17000:1500,0x18000:608,"
+        "0x19000:708,0x1a000:100,0x1b000:200,0x1c000:688\n"
+        "widget_scale_targets=0x10000:128,0x11000:176,0x12000:176,0x13000:256,"
+        "0x14000:556,0x15000:3084,0x16000:312,0x17000:1500,0x18000:608,"
+        "0x19000:708,0x1a000:100,0x1b000:200,0x1c000:688\nend=1\n";
+    if (ld_grid_conf_parse(wscale_dup, strlen(wscale_dup), NULL)) {
+        puts("FAIL: duplicate widget_scale_targets accepted"); return 1;
+    }
     puts("PASS: strict glass gates and four AOT pipeline observers");
     return 0;
 }
