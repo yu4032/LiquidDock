@@ -825,6 +825,7 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
                 if(imm9 >= 0x80 && imm9 <= 0x120) {
                     int32_t delta = imm9 - 0xcb;
                     g_rv_props_app_widget_off = (size_t)(0xcb + delta);
+                    g_rv_props_unique_id_off = (size_t)(0xc7 + delta);
                     g_rv_props_view_id_off = (size_t)(0xc3 + delta);
                     g_rv_props_bg_override_off = (size_t)(0xeb + delta);
                     g_rv_props_bg_default_off = (size_t)(0xd7 + delta);
@@ -880,6 +881,87 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
                 ld_blog("OS4 RemoteViews bg hook installed at %p (bg=0x%zx/0x%zx)",
                         (void *)fv_bg_fn, g_rv_props_bg_override_off, g_rv_props_bg_default_off);
             }
+        }
+        if (g_home_options.rv_extra_targets_present) {
+            /* Probe visibility, textColor, textColorStateList, imageColor offsets from getters */
+            uintptr_t probe_vis = 0, probe_tc = 0, probe_stc = 0, probe_ic = 0;
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[3], &probe_vis) &&
+                executable_range(probe_vis, 0x30u)) {
+                for (size_t off = 0; off < 0x30u; off += 4u) {
+                    uint32_t insn = *(const uint32_t *)(probe_vis + off);
+                    if ((insn & 0xffe00c00u) == 0xb8400000u) {
+                        int32_t imm9 = (int32_t)((insn >> 12) & 0x1ffu);
+                        if (imm9 & 0x100) imm9 -= 512;
+                        if (imm9 >= 0x20 && imm9 <= 0x120) {
+                            g_rv_props_visibility_off = (size_t)imm9;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[4], &probe_tc) &&
+                executable_range(probe_tc, 0x30u)) {
+                for (size_t off = 0; off < 0x30u; off += 4u) {
+                    uint32_t insn = *(const uint32_t *)(probe_tc + off);
+                    if ((insn & 0xffe0001fu) == 0xd2800011u) {
+                        uint32_t imm16 = (insn >> 5) & 0xffffu;
+                        if (imm16 >= 0x100u && imm16 <= 0x400u) {
+                            g_rv_text_color_off = (size_t)imm16;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[5], &probe_stc) &&
+                executable_range(probe_stc, 0x50u)) {
+                int found_tc = 0;
+                for (size_t off = 0; off < 0x50u; off += 4u) {
+                    uint32_t insn = *(const uint32_t *)(probe_stc + off);
+                    if ((insn & 0xffe0001fu) == 0xd2800011u) {
+                        uint32_t imm16 = (insn >> 5) & 0xffffu;
+                        if (imm16 >= 0x100u && imm16 <= 0x400u) {
+                            if (found_tc == 1) {
+                                g_rv_text_csl_off = (size_t)imm16;
+                                break;
+                            }
+                            found_tc++;
+                        }
+                    }
+                }
+            }
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[6], &probe_ic) &&
+                executable_range(probe_ic, 0x80u)) {
+                for (size_t off = 0; off < 0x80u; off += 4u) {
+                    uint32_t insn = *(const uint32_t *)(probe_ic + off);
+                    if ((insn & 0xffe0001fu) == 0xd2800011u) {
+                        uint32_t imm16 = (insn >> 5) & 0xffffu;
+                        if (imm16 >= 0x100u && imm16 <= 0x400u) {
+                            g_rv_img_color_off = (size_t)imm16;
+                            break;
+                        }
+                    }
+                }
+            }
+            uintptr_t fn_txt = 0, fn_clk = 0, fn_img = 0;
+            int ok_txt = 0, ok_clk = 0, ok_img = 0;
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[0], &fn_txt) &&
+                executable_range(fn_txt, 16) && *(const uint32_t *)fn_txt == 0xa9bf79fdu) {
+                int rc = api->hook((void *)fn_txt, (void *)repl_flutter_text_build, &g_orig_flutter_text_build);
+                ok_txt = (rc == 0 && g_orig_flutter_text_build && ld_pin_code_pages_soft(fn_txt, 16));
+            }
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[1], &fn_clk) &&
+                executable_range(fn_clk, 16) && *(const uint32_t *)fn_clk == 0xa9bf79fdu) {
+                int rc = api->hook((void *)fn_clk, (void *)repl_flutter_text_clock_build, &g_orig_flutter_text_clock_build);
+                ok_clk = (rc == 0 && g_orig_flutter_text_clock_build && ld_pin_code_pages_soft(fn_clk, 16));
+            }
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[2], &fn_img) &&
+                executable_range(fn_img, 16) && *(const uint32_t *)fn_img == 0xa9bf79fdu) {
+                int rc = api->hook((void *)fn_img, (void *)repl_flutter_image_build, &g_orig_flutter_image_build);
+                ok_img = (rc == 0 && g_orig_flutter_image_build && ld_pin_code_pages_soft(fn_img, 16));
+            }
+            ld_blog("OS4 RemoteViews extra hooks txt=%d clk=%d img=%d (vis=0x%zx tc=0x%zx csl=0x%zx ic=0x%zx)",
+                    ok_txt, ok_clk, ok_img, g_rv_props_visibility_off, g_rv_text_color_off,
+                    g_rv_text_csl_off, g_rv_img_color_off);
         }
     }
     if(!g_pad_widget_glass_installed) {

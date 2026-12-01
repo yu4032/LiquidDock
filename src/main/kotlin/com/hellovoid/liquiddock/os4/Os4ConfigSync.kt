@@ -177,6 +177,9 @@ object Os4ConfigSync {
                     if (resolvedTargets.rvTargets.isNotEmpty()) {
                         append("rv_targets=").append(resolvedTargets.rvTargets).append('\n')
                     }
+                    if (resolvedTargets.rvExtraTargets.isNotEmpty()) {
+                        append("rv_extra_targets=").append(resolvedTargets.rvExtraTargets).append('\n')
+                    }
                     if (resolvedTargets.folderTarget.isNotEmpty()) {
                         append("folder_target=").append(resolvedTargets.folderTarget).append('\n')
                     }

@@ -398,31 +398,12 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
         slot->applied_inset = 0.0;
         slot->applied_pct = 100;
         slot->valid = 1;
-    } else {
-        unsigned fresh = 0;
-        for (unsigned i = 0; i < len; i++) {
-            int ours = slot->written_valid &&
-                       fabs(cur[i].x - slot->written[i].x) <= 0.05 &&
-                       fabs(cur[i].y - slot->written[i].y) <= 0.05 &&
-                       fabs(cur[i].width - slot->written[i].width) <= 0.05 &&
-                       fabs(cur[i].height - slot->written[i].height) <= 0.05;
-            if (!ours) {
-                slot->orig[i] = cur[i];
-                fresh++;
-                if (i == 0) {
-                    double pad0 = fmin(cur[0].x, cur[0].y);
-                    if (cur[0].width >= 10.0) {
-                        slot->pad0 = pad0;
-                        slot->big_w = cur[0].width;
-                    }
-                }
-            }
-        }
-        if (fresh) {
-            slot->applied_inset = 0.0;
-            slot->applied_pct = 100;
-        }
     }
+    /* When same_shape holds, slot->orig[] is the immutable native geometry for
+     * (cid, len, fw, fh). Never overwrite slot->orig[] with cur[] here: on
+     * folder drag, calItemSize can recompute bottom-right mini-icons from our
+     * already-scaled previewIconWidth, which would poison orig[] and shrink
+     * mini-icons cumulatively on every drag. */
 
     struct ld_folder_preview_rect adj[LD_FLS_MAX_PREVIEW_ITEMS];
     for (unsigned i = 0; i < len; i++) {
@@ -472,10 +453,18 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
     }
 
     if (!from_cal_item_size && fabs(inset - slot->applied_inset) < 0.01 &&
-        pct == slot->applied_pct &&
-        fabs(cur[0].x - adj[0].x) < 0.05 && fabs(cur[0].y - adj[0].y) < 0.05 &&
-        fabs(cur[0].width - adj[0].width) < 0.05) {
-        return;
+        pct == slot->applied_pct) {
+        int all_match = 1;
+        for (unsigned i = 0; i < len; i++) {
+            if (fabs(cur[i].x - adj[i].x) >= 0.05 ||
+                fabs(cur[i].y - adj[i].y) >= 0.05 ||
+                fabs(cur[i].width - adj[i].width) >= 0.05 ||
+                fabs(cur[i].height - adj[i].height) >= 0.05) {
+                all_match = 0;
+                break;
+            }
+        }
+        if (all_match) return;
     }
 
     for (unsigned i = 0; i < len; i++) {

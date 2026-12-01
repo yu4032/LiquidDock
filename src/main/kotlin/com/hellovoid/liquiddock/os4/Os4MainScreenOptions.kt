@@ -629,8 +629,10 @@ data class Os4MainScreenOptions(
             (value as? Set<*>)?.any { encoded ->
                 if (encoded !is String) return@any false
                 val parts = encoded.split('\t')
-                parts.size >= 2 && parts[0] == WidgetComponentStore.MAML_V2 &&
-                    parts[1].startsWith("os4:")
+                parts.size >= 2 && (
+                    (parts[0] == WidgetComponentStore.MAML_V2 && parts[1].startsWith("os4:")) ||
+                        (parts[0] == WidgetComponentStore.REMOTE_V2 && parts[1].startsWith(Os4RemoteWidgetCatalog.OWNER_PREFIX))
+                    )
             } == true
     }
 }

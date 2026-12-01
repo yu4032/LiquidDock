@@ -88,6 +88,15 @@ internal object Os4GlassSymbols {
         "FlutterView.applyViewProperties",
         "FlutterView.background",
     )
+    private val remoteViewsExtraSymbolNames = listOf(
+        "_FlutterTextViewState.build",
+        "_FlutterTextClockState.build",
+        "_ImageViewState.build",
+        "FlutterView.visibility",
+        "FlutterTextView.textColor",
+        "FlutterTextViewController.setTextColor",
+        "FlutterImageView.color",
+    )
     private val folderGridSymbolNames = listOf(
         "GridController.folderGridViewCol",
         "FolderGridViewGetxController.calGridWidth",
@@ -213,6 +222,7 @@ internal object Os4GlassSymbols {
         val wsAllAppsBlurTarget: String = "",
         val folderTitleAnimTargets: String = "",
         val mirrorDockVisibleTarget: String = "",
+        val rvExtraTargets: String = "",
     )
     private data class CacheKey(
         val source: String,
@@ -430,6 +440,7 @@ internal object Os4GlassSymbols {
             wsAllAppsBlurTarget,
             folderTitleAnimTargets,
             fromMiniElfSingle(mini, "MirrorIconManager.onDockVisible"),
+            fromMiniElfSymbolList(mini, remoteViewsExtraSymbolNames),
         )
     }
 

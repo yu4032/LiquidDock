@@ -174,7 +174,8 @@ static inline enum ld_glass_kind ld_gse_classify_rect(float w, float h, float rx
         return LD_GLASS_KIND_CIRCULAR;
     }
     float aspect = max_dim / fmaxf(min_dim, 1.0f);
-    int is_known_folder_size = ld_gse_matches_recorded_large_folder(w, h) ||
+    int matches_lf = ld_gse_matches_recorded_large_folder(w, h);
+    int is_known_folder_size = matches_lf ||
                                (fabsf(w - h) < 4.0f && fabsf(w - 169.7f) < 12.0f);
     if (min_dim >= 68.0f && max_dim <= 800.0f && aspect <= 3.2f &&
         (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f && !is_known_folder_size))) {
@@ -182,7 +183,14 @@ static inline enum ld_glass_kind ld_gse_classify_rect(float w, float h, float rx
     }
     if (min_dim >= 45.0f && max_dim >= 120.0f && max_dim <= 800.0f && aspect <= 4.0f &&
         rx > 15.2f) {
-        return (min_dim < 120.0f) ? LD_GLASS_KIND_LARGE_FOLDER_2X1 : LD_GLASS_KIND_LARGE_FOLDER;
+        if (min_dim < 120.0f) {
+            /* Only classify elongated rx>15.2 rects as 2x1/1x2 large folders when they
+             * match a recorded large-folder dimension from folder_size.h; custom-rounded
+             * widget cards (e.g. 临近日程 pills) keep their native corner radius like
+             * circular widgets and stay in the widget glass scope. */
+            return matches_lf ? LD_GLASS_KIND_LARGE_FOLDER_2X1 : LD_GLASS_KIND_CIRCULAR;
+        }
+        return LD_GLASS_KIND_LARGE_FOLDER;
     }
     return LD_GLASS_KIND_NONE;
 }

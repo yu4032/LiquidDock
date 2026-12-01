@@ -498,13 +498,15 @@ static uintptr_t ld_w1x1_find_cell_layout(struct ld_dart_context *c, uintptr_t w
 static int ld_w1x1_list_contains(struct ld_dart_context *c, uintptr_t list, uintptr_t target)
 {
     if (!list || !(list & 1) || list == c->x[22]) return 0;
-    uint32_t len_smi = ld_heap_u32(list, 0xf);
+    /* Dart compressed-pointer _GrowableList: +0xb length (Smi), +0xf data (_List).
+     * Backing _List: +0xb length/capacity (Smi), +0xf element[0] (4-byte compressed). */
+    uint32_t len_smi = ld_heap_u32(list, 0xb);
     if ((len_smi & 1) != 0) return 0;
     uint32_t len = len_smi >> 1;
     if (len == 0 || len > 256) return 0;
-    uintptr_t data = ld_heap_pointer(c, list, 0x17);
+    uintptr_t data = ld_heap_pointer(c, list, 0xf);
     if (!data || !(data & 1) || data == c->x[22]) return 0;
-    uint32_t cap_smi = ld_heap_u32(data, 0x7);
+    uint32_t cap_smi = ld_heap_u32(data, 0xb);
     if ((cap_smi & 1) != 0 || (cap_smi >> 1) < len) return 0;
     for (uint32_t i = 0; i < len; i++) {
         if (ld_heap_pointer(c, data, 0xf + (size_t)i * 4) == target) return 1;
@@ -518,14 +520,15 @@ static uintptr_t ld_w1x1_find_cl_items(struct ld_dart_context *c, uintptr_t cl, 
         uintptr_t cand = ld_heap_pointer(c, cl, off);
         if (!cand || !(cand & 1) || cand == c->x[22]) continue;
         if (ld_w1x1_list_contains(c, cand, widget)) return cand;
-        /* RxList wraps an inner _GrowableList */
+        /* RxList wraps an inner _GrowableList (at +0xf on 8.01.03.308); return the
+         * plain _GrowableList so updateCellOccupiedMarks iterates without GetX proxy. */
         static const size_t rx_offs[3] = { 0xb, 0xf, 0x13 };
         for (size_t j = 0; j < 3; j++) {
             uintptr_t inner = ld_heap_pointer(c, cand, rx_offs[j]);
-            if (ld_w1x1_list_contains(c, inner, widget)) return cand;
+            if (ld_w1x1_list_contains(c, inner, widget)) return inner;
         }
     }
-    return ld_heap_pointer(c, cl, 0x5f);
+    return 0;
 }
 
 static const uint8_t ld_w1x1_empty_args_desc[64] __attribute__((aligned(16))) = { 0 };

@@ -253,6 +253,9 @@ struct ld_grid_conf {
     int rv_targets_present;
     uint64_t rv_vaddr[2];
     size_t rv_size[2];
+    int rv_extra_targets_present;
+    uint64_t rv_extra_vaddr[7];
+    size_t rv_extra_size[7];
     int big_folder_enabled;
     int big_folder_align_icon;
     int big_folder_title_enabled;
@@ -873,6 +876,12 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     c.rv_targets_present=1;
                     seen |= 1ull << 41;
+                } else if (strcmp(key, "rv_extra_targets") == 0) {
+                    if (c.rv_extra_targets_present ||
+                        !ld_grid_parse_aot_targets_max(val, c.rv_extra_vaddr, c.rv_extra_size, 7, 65536)) {
+                        bad=1; break;
+                    }
+                    c.rv_extra_targets_present=1;
                 } else if (strcmp(key, "big_folder_title_enabled") == 0) {
                     if ((seen & (1ull << 58)) ||
                         !ld_grid_parse_bool01(val, &c.big_folder_title_enabled)) {
