@@ -378,13 +378,8 @@ __attribute__((used)) static void ld_ws_post_margin_bottom(struct ld_ws_ctx *c)
     uint64_t orig_bits = 0;
     memcpy(&orig_bits, &mb, sizeof orig_bits);
     __atomic_store_n(&g_ws_orig_mb_bits, orig_bits, __ATOMIC_RELAXED);
-    if (g_home_options.ws.taskbar_mode) {
-        mb = -(mb + v_off);
-    } else if (v_off != 0.0) {
-        mb = -v_off;
-    } else {
-        return;
-    }
+    if (v_off == 0.0) return;
+    mb = -v_off;
     memcpy(&c->ret_d0, &mb, sizeof mb);
 }
 
@@ -593,13 +588,8 @@ __attribute__((used)) static void ld_ws_on_dock_build_content(struct ld_ws_ctx *
         if (isfinite(tmp) && tmp > 1.0) orig_mb = tmp;
     }
     double v_off = ld_ws_effective_dock_v_offset();
-    if (g_home_options.ws.taskbar_mode) {
-        mb = -(orig_mb + v_off);
-    } else if (v_off != 0.0) {
-        mb = -v_off;
-    } else {
-        return;
-    }
+    if (v_off == 0.0) return;
+    mb = -v_off;
     static double s_prev_new_mb = -9999.0;
     if (mb != s_prev_new_mb) {
         s_prev_new_mb = mb;
@@ -729,22 +719,36 @@ __attribute__((used)) static void ld_ws_post_dock_build_content(struct ld_ws_ctx
         off -= g_home_options.ws.dock_height * 0.5;
     }
     if (off == 0.0) return;
-    uintptr_t w1 = pos1 ? ld_heap_pointer(&dc, pos1, 0xb) : 0;
-    uintptr_t pad = w1 ? ld_heap_pointer(&dc, w1, 0xb) : 0;
-    if (!pad) return;
+    uintptr_t insets0_ref = pad0 ? ld_heap_pointer(&dc, pad0, 0xf) : 0;
+    uint32_t insets_cid = insets0_ref ? ld_ws_dart_cid(insets0_ref) : UINT32_MAX;
     uintptr_t insets = 0;
-    for (size_t off_p = 0xb; off_p <= 0x13; off_p += 4) {
-        uintptr_t cand = ld_heap_pointer(&dc, pad, off_p);
-        double l = 1, t = 1, r = 1, b = -1;
-        if (cand &&
-            ld_read_heap(cand + 7, &l, 8) && ld_read_heap(cand + 0xf, &t, 8) &&
-            ld_read_heap(cand + 0x17, &r, 8) && ld_read_heap(cand + 0x1f, &b, 8) &&
-            l == 0.0 && t == 0.0 && r == 0.0 && isfinite(b) && b >= -200.0 && b < 400.0) {
-            insets = cand;
-            break;
+    uintptr_t cur_node = pos1 ? ld_heap_pointer(&dc, pos1, 0xb) : 0;
+    for (int depth = 0; depth < 4 && cur_node && !insets; depth++) {
+        for (size_t off_p = 0xb; off_p <= 0x17; off_p += 4) {
+            uintptr_t cand = ld_heap_pointer(&dc, cur_node, off_p);
+            if (!cand || cand == insets0_ref) continue;
+            if (insets_cid != UINT32_MAX && ld_ws_dart_cid(cand) != insets_cid) continue;
+            double l = 1, t = 1, r = 1, b = -1;
+            if (ld_read_heap(cand + 7, &l, 8) && ld_read_heap(cand + 0xf, &t, 8) &&
+                ld_read_heap(cand + 0x17, &r, 8) && ld_read_heap(cand + 0x1f, &b, 8) &&
+                isfinite(l) && isfinite(t) && isfinite(r) && isfinite(b) &&
+                l >= 0.0 && l < 400.0 && r >= 0.0 && r < 400.0 &&
+                t >= 0.0 && t < 400.0 && b >= -200.0 && b < 400.0) {
+                insets = cand;
+                break;
+            }
         }
+        cur_node = ld_heap_pointer(&dc, cur_node, 0xb);
     }
-    if (!insets || ld_ws_is_const_ro(insets)) return;
+    if (!insets || ld_ws_is_const_ro(insets)) {
+        static unsigned diag_miss;
+        if (__atomic_fetch_add(&diag_miss, 1u, __ATOMIC_RELAXED) < 3) {
+            ld_blog("ws_dock_icon_pad_skip: dir=%d off=%.2f cid=0x%x insets=%p(ro=%d)",
+                    dir, off, insets_cid, (void *)insets,
+                    insets ? ld_ws_is_const_ro(insets) : -1);
+        }
+        return;
+    }
     if (off > 0.0) {
         double top = 0.0;
         if (ld_read_heap(insets + 0xf, &top, 8) && isfinite(top)) {
@@ -836,13 +840,11 @@ __attribute__((used)) static void ld_ws_post_hotseat_bottom(struct ld_ws_ctx *c)
     if (!__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) return;
     if (!g_home_options.ws.dock_custom) return;
     double v_off = ld_ws_effective_dock_v_offset();
-    if (!g_home_options.ws.taskbar_mode && v_off == 0.0) return;
+    if (v_off == 0.0) return;
     double cur = 0.0;
     memcpy(&cur, &c->ret_d0, sizeof cur);
     if (!isfinite(cur)) return;
-    double next = g_home_options.ws.taskbar_mode
-            ? -(ld_ws_orig_margin_bottom() + v_off)
-            : (cur - v_off);
+    double next = cur - v_off;
     static unsigned logs;
     if (__atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 5) {
         ld_blog("ws_hsc_mb: orig=%.1f next=%.1f taskbar=%d v_off=%.1f",
