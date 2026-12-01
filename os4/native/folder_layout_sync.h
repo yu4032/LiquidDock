@@ -270,11 +270,12 @@ static unsigned ld_fls_shift_preview_items(uintptr_t strat, uintptr_t x28,
  * animations all target the exact same adjusted icon rectangles. */
 #define LD_FLS_TEN_ICON_COUNT 13u
 #define LD_FLS_MAX_PREVIEW_ITEMS 32u
-#define LD_FLS_PREVIEW_SLOTS 8u
+#define LD_FLS_PREVIEW_SLOTS 16u
 
 struct ld_fls_preview_slot {
     int valid;
     uint32_t cid;
+    uint32_t big_mask;
     int span_x, span_y;
     unsigned len;
     double fw, fh, pad0, big_w;
@@ -307,11 +308,35 @@ static int ld_fls_folder_icon_pct_for_span(int span_x, int span_y, unsigned len)
     return (pct >= 70 && pct <= 130) ? pct : 100;
 }
 
-static struct ld_fls_preview_slot *ld_fls_get_preview_slot(uint32_t cid)
+static uint32_t ld_fls_compute_big_mask(const struct ld_folder_preview_rect *cur, unsigned len)
+{
+    if (!cur || len == 0 || cur[0].width < 10.0) return 0u;
+    double thresh = cur[0].width * 0.7;
+    uint32_t mask = 0u;
+    for (unsigned i = 0; i < len && i < 32u; i++) {
+        if (cur[i].width >= thresh) mask |= (1u << i);
+    }
+    return mask;
+}
+
+static int ld_fls_cid_has_modified_slot(uint32_t cid)
+{
+    for (unsigned i = 0; i < LD_FLS_PREVIEW_SLOTS; i++) {
+        if (g_fls_preview_slots[i].valid && g_fls_preview_slots[i].cid == cid &&
+            (g_fls_preview_slots[i].applied_pct != 100 ||
+             g_fls_preview_slots[i].applied_inset != 0.0))
+            return 1;
+    }
+    return 0;
+}
+
+static struct ld_fls_preview_slot *ld_fls_get_preview_slot(uint32_t cid, uint32_t big_mask)
 {
     struct ld_fls_preview_slot *free_slot = NULL;
     for (unsigned i = 0; i < LD_FLS_PREVIEW_SLOTS; i++) {
-        if (g_fls_preview_slots[i].valid && g_fls_preview_slots[i].cid == cid)
+        if (g_fls_preview_slots[i].valid &&
+            g_fls_preview_slots[i].cid == cid &&
+            g_fls_preview_slots[i].big_mask == big_mask)
             return &g_fls_preview_slots[i];
         if (!g_fls_preview_slots[i].valid && !free_slot)
             free_slot = &g_fls_preview_slots[i];
@@ -352,8 +377,7 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
     int is_ten_icon = is_ten_icon_shape && (len == LD_FLS_TEN_ICON_COUNT);
     if (!is_ten_icon) inset = 0.0;
 
-    struct ld_fls_preview_slot *slot = ld_fls_get_preview_slot(cid);
-    if (pct == 100 && inset == 0.0 && (!slot->valid || (slot->applied_pct == 100 && slot->applied_inset == 0.0))) {
+    if (pct == 100 && inset == 0.0 && !ld_fls_cid_has_modified_slot(cid)) {
         return;
     }
 
@@ -379,7 +403,19 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
         cur[i] = (struct ld_folder_preview_rect){x - ph, y - pv, w, h};
     }
 
-    int same_shape = slot->valid && slot->cid == cid && slot->len == len &&
+    /* Strategies such as FolderLayout2x2Grid4/Grid9 reuse one class (cid) and
+     * identical previewItemInfos length across both "4-large" (items <= largeIconNum+1,
+     * where the last large slot is full-sized) and "3-large + 2x2 mini" modes. Key
+     * the baseline cache on (cid, big_mask) so neither mode poisons the other. */
+    uint32_t big_mask = ld_fls_compute_big_mask(cur, len);
+    struct ld_fls_preview_slot *slot = ld_fls_get_preview_slot(cid, big_mask);
+    if (pct == 100 && inset == 0.0 &&
+        (!slot->valid || (slot->applied_pct == 100 && slot->applied_inset == 0.0))) {
+        return;
+    }
+
+    int same_shape = slot->valid && slot->cid == cid && slot->big_mask == big_mask &&
+                     slot->len == len &&
                      fabs(fw - slot->fw) <= 0.5 && fabs(fh - slot->fh) <= 0.5;
     if (!same_shape) {
         slot->written_valid = 0;
@@ -388,6 +424,7 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
         if (big_w < 10.0) return;
         for (unsigned i = 0; i < len; i++) slot->orig[i] = cur[i];
         slot->cid = cid;
+        slot->big_mask = big_mask;
         slot->span_x = span_x;
         slot->span_y = span_y;
         slot->len = len;
@@ -400,8 +437,8 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
         slot->valid = 1;
     }
     /* When same_shape holds, slot->orig[] is the immutable native geometry for
-     * (cid, len, fw, fh). Never overwrite slot->orig[] with cur[] here: on
-     * folder drag, calItemSize can recompute bottom-right mini-icons from our
+     * (cid, big_mask, len, fw, fh). Never overwrite slot->orig[] with cur[] here:
+     * on folder drag, calItemSize can recompute bottom-right mini-icons from our
      * already-scaled previewIconWidth, which would poison orig[] and shrink
      * mini-icons cumulatively on every drag. */
 
