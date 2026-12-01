@@ -772,6 +772,29 @@ static void ld_install_os4_glass(const struct native_api *api,const ld_lib_info 
 static bool g_rv_hook_installed = false;
 static bool g_pad_widget_glass_installed = false;
 
+/* Probe a Dart field offset from a small getter/setter function, supporting both
+ * unscaled ldur (offset < 0x100) and movz x?, #imm16 (offset >= 0x100). */
+static size_t ld_probe_dart_field_off(uintptr_t fn, size_t max_bytes,
+                                      size_t min_off, size_t max_off, int skip) {
+    if (!fn || !executable_range(fn, max_bytes)) return 0;
+    int seen = 0;
+    for (size_t off = 0; off < max_bytes; off += 4u) {
+        uint32_t insn = *(const uint32_t *)(fn + off);
+        size_t cand = 0;
+        if ((insn & 0xffe00c00u) == 0xb8400000u) {
+            int32_t imm9 = (int32_t)((insn >> 12) & 0x1ffu);
+            if (!(imm9 & 0x100)) cand = (size_t)imm9;
+        } else if ((insn & 0xffe00000u) == 0xd2800000u) {
+            cand = (size_t)((insn >> 5) & 0xffffu);
+        }
+        if (cand >= min_off && cand <= max_off) {
+            if (seen == skip) return cand;
+            seen++;
+        }
+    }
+    return 0;
+}
+
 static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_lib_info *lib) {
     if (!api || !api->hook || !lib) return;
     if (!g_widget_init_miui_attr_installed) {
@@ -818,18 +841,14 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
         }
         if (!fv_fn) fv_fn=ld_find_aot_pattern(lib,0x1059398u,flutter_view_pat,16);
         if(fv_fn) {
-            uint32_t w_awid = *(const uint32_t *)(fv_fn + 0x48);
-            if((w_awid & 0x3bc00c00u) == 0x38400000u) {
-                int32_t imm9 = (int32_t)((w_awid >> 12) & 0x1ffu);
-                if(imm9 & 0x100) imm9 -= 512;
-                if(imm9 >= 0x80 && imm9 <= 0x120) {
-                    int32_t delta = imm9 - 0xcb;
-                    g_rv_props_app_widget_off = (size_t)(0xcb + delta);
-                    g_rv_props_unique_id_off = (size_t)(0xc7 + delta);
-                    g_rv_props_view_id_off = (size_t)(0xc3 + delta);
-                    g_rv_props_bg_override_off = (size_t)(0xeb + delta);
-                    g_rv_props_bg_default_off = (size_t)(0xd7 + delta);
-                }
+            size_t probed_awid = ld_probe_dart_field_off(fv_fn + 0x28u, 0x48u, 0x80u, 0x140u, 0);
+            if (probed_awid) {
+                int32_t delta = (int32_t)probed_awid - 0xcb;
+                g_rv_props_app_widget_off = probed_awid;
+                g_rv_props_unique_id_off = (size_t)(0xc7 + delta);
+                g_rv_props_view_id_off = (size_t)(0xc3 + delta);
+                g_rv_props_bg_override_off = (size_t)(0xeb + delta);
+                g_rv_props_bg_default_off = (size_t)(0xd7 + delta);
             }
             int rc=api->hook((void *)fv_fn,(void *)repl_flutter_view_apply,
                     &g_orig_flutter_view_apply);
@@ -883,63 +902,34 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
             }
         }
         if (g_home_options.rv_extra_targets_present) {
-            /* Probe visibility, textColor, textColorStateList, imageColor offsets from getters */
+            /* Probe visibility, textColor, textColorStateList, imageColor, viewId, uniqueId */
             uintptr_t probe_vis = 0, probe_tc = 0, probe_stc = 0, probe_ic = 0;
+            size_t v = 0;
             if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[3], &probe_vis) &&
-                executable_range(probe_vis, 0x30u)) {
-                for (size_t off = 0; off < 0x30u; off += 4u) {
-                    uint32_t insn = *(const uint32_t *)(probe_vis + off);
-                    if ((insn & 0xffe00c00u) == 0xb8400000u) {
-                        int32_t imm9 = (int32_t)((insn >> 12) & 0x1ffu);
-                        if (imm9 & 0x100) imm9 -= 512;
-                        if (imm9 >= 0x20 && imm9 <= 0x120) {
-                            g_rv_props_visibility_off = (size_t)imm9;
-                            break;
-                        }
-                    }
-                }
+                (v = ld_probe_dart_field_off(probe_vis, 0x38u, 0x20u, 0x140u, 0)) != 0) {
+                g_rv_props_visibility_off = v;
             }
             if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[4], &probe_tc) &&
-                executable_range(probe_tc, 0x30u)) {
-                for (size_t off = 0; off < 0x30u; off += 4u) {
-                    uint32_t insn = *(const uint32_t *)(probe_tc + off);
-                    if ((insn & 0xffe0001fu) == 0xd2800011u) {
-                        uint32_t imm16 = (insn >> 5) & 0xffffu;
-                        if (imm16 >= 0x100u && imm16 <= 0x400u) {
-                            g_rv_text_color_off = (size_t)imm16;
-                            break;
-                        }
-                    }
-                }
+                (v = ld_probe_dart_field_off(probe_tc, 0x38u, 0x40u, 0x400u, 0)) != 0) {
+                g_rv_text_color_off = v;
             }
             if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[5], &probe_stc) &&
-                executable_range(probe_stc, 0x50u)) {
-                int found_tc = 0;
-                for (size_t off = 0; off < 0x50u; off += 4u) {
-                    uint32_t insn = *(const uint32_t *)(probe_stc + off);
-                    if ((insn & 0xffe0001fu) == 0xd2800011u) {
-                        uint32_t imm16 = (insn >> 5) & 0xffffu;
-                        if (imm16 >= 0x100u && imm16 <= 0x400u) {
-                            if (found_tc == 1) {
-                                g_rv_text_csl_off = (size_t)imm16;
-                                break;
-                            }
-                            found_tc++;
-                        }
-                    }
-                }
+                (v = ld_probe_dart_field_off(probe_stc, 0x58u, 0x40u, 0x400u, 1)) != 0) {
+                g_rv_text_csl_off = v;
             }
             if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[6], &probe_ic) &&
-                executable_range(probe_ic, 0x80u)) {
-                for (size_t off = 0; off < 0x80u; off += 4u) {
-                    uint32_t insn = *(const uint32_t *)(probe_ic + off);
-                    if ((insn & 0xffe0001fu) == 0xd2800011u) {
-                        uint32_t imm16 = (insn >> 5) & 0xffffu;
-                        if (imm16 >= 0x100u && imm16 <= 0x400u) {
-                            g_rv_img_color_off = (size_t)imm16;
-                            break;
-                        }
-                    }
+                (v = ld_probe_dart_field_off(probe_ic, 0x80u, 0x40u, 0x400u, 0)) != 0) {
+                g_rv_img_color_off = v;
+            }
+            if (g_home_options.rv_extra_target_count >= 9u) {
+                uintptr_t probe_vid = 0, probe_uid = 0;
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[7], &probe_vid) &&
+                    (v = ld_probe_dart_field_off(probe_vid, 0x48u, 0x40u, 0x140u, 0)) != 0) {
+                    g_rv_props_view_id_off = v;
+                }
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[8], &probe_uid) &&
+                    (v = ld_probe_dart_field_off(probe_uid, 0x48u, 0x40u, 0x140u, 0)) != 0) {
+                    g_rv_props_unique_id_off = v;
                 }
             }
             uintptr_t fn_txt = 0, fn_clk = 0, fn_img = 0;

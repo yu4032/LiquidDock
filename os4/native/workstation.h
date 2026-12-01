@@ -94,7 +94,7 @@ ld_ws_frame_pop_and_post(struct ld_ws_ret_frame *rf, ld_ws_cb_t post_cb)
     rf->saved_csp = slot->saved_csp;
 }
 
-#define LD_WS_SHADOW_OBSERVER(name, pre_cb_sym, post_cb_sym, original) \
+#define LD_WS_SHADOW_OBSERVER_EX(name, pre_cb_sym, post_cb_sym, original, push_bridge, pop_bridge) \
 __attribute__((naked, used)) static void name(void) { \
     __asm__ volatile( \
         "stp x16, x17, [x15, #-16]\n" \
@@ -147,10 +147,12 @@ __attribute__((naked, used)) static void name(void) { \
         "ldp x24, x25, [x16, #192]\n" \
         "ldp x26, x27, [x16, #208]\n" \
         "ldp x28, x29, [x16, #224]\n" \
+        push_bridge \
         "ldr x17, [x16, #136]\n" \
         "adrp x16, " #original "\n" \
         "ldr x16, [x16, :lo12:" #original "]\n" \
         "blr x16\n" \
+        pop_bridge \
         "sub x17, x15, #128\n" \
         "and x17, x17, #0xfffffffffffffff0\n" \
         "mov sp, x17\n" \
@@ -170,95 +172,31 @@ __attribute__((naked, used)) static void name(void) { \
         "ret\n"); \
 }
 
-#define LD_WS_POST_OBSERVER(name, callback, original) \
-    LD_WS_SHADOW_OBSERVER(name, "mov x1, #0\n", callback, original)
+#define LD_WS_GC_PUSH_BRIDGE \
+    "ldr x30, [x16, #240]\n" \
+    "stp x29, x30, [x15, #-16]!\n" \
+    "mov x29, x15\n"
+#define LD_WS_GC_POP_BRIDGE \
+    "ldp x29, x30, [x15], #16\n"
 
-/* GC-safe post-observer for register-only Dart functions (no stack args at [x29+#0x10])
- * that may trigger Dart Scavenger GC inside the callee (e.g. DRT_AllocateObject).
- * Pushes an empty 0-slot bridge frame [Caller_fp, real_ret_pc] on x15 so
- * StackFrame::VisitObjectPointers sees real_ret_pc (in libapp.so) for Caller_fp. */
-#define LD_WS_POST_OBSERVER_GC_SAFE(name, callback, original) \
-__attribute__((naked, used)) static void name(void) { \
-    __asm__ volatile( \
-        "stp x16, x17, [x15, #-16]\n" \
-        "mov x16, sp\n" \
-        "sub x17, x15, #512\n" \
-        "and x17, x17, #0xfffffffffffffff0\n" \
-        "mov sp, x17\n" \
-        "str x16, [sp, #312]\n" \
-        "stp x0, x1, [sp, #0]\n" \
-        "stp x2, x3, [sp, #16]\n" \
-        "stp x4, x5, [sp, #32]\n" \
-        "stp x6, x7, [sp, #48]\n" \
-        "stp x8, x9, [sp, #64]\n" \
-        "stp x10, x11, [sp, #80]\n" \
-        "stp x12, x13, [sp, #96]\n" \
-        "stp x14, x15, [sp, #112]\n" \
-        "ldur x16, [x15, #-16]\n" \
-        "ldur x17, [x15, #-8]\n" \
-        "stp x16, x17, [sp, #128]\n" \
-        "stp x18, x19, [sp, #144]\n" \
-        "stp x20, x21, [sp, #160]\n" \
-        "stp x22, x23, [sp, #176]\n" \
-        "stp x24, x25, [sp, #192]\n" \
-        "stp x26, x27, [sp, #208]\n" \
-        "stp x28, x29, [sp, #224]\n" \
-        "str x30, [sp, #240]\n" \
-        "mrs x16, nzcv\n" \
-        "str x16, [sp, #248]\n" \
-        "stp q0, q1, [sp, #256]\n" \
-        "mov x0, sp\n" \
-        "mov x1, #0\n" \
-        "bl ld_ws_frame_push\n" \
-        "mov x16, x0\n" \
-        "ldr x17, [x16, #248]\n" \
-        "msr nzcv, x17\n" \
-        "ldp q0, q1, [x16, #256]\n" \
-        "ldr x17, [x16, #312]\n" \
-        "mov sp, x17\n" \
-        "ldp x0, x1, [x16, #0]\n" \
-        "ldp x2, x3, [x16, #16]\n" \
-        "ldp x4, x5, [x16, #32]\n" \
-        "ldp x6, x7, [x16, #48]\n" \
-        "ldp x8, x9, [x16, #64]\n" \
-        "ldp x10, x11, [x16, #80]\n" \
-        "ldp x12, x13, [x16, #96]\n" \
-        "ldp x14, x15, [x16, #112]\n" \
-        "ldp x18, x19, [x16, #144]\n" \
-        "ldp x20, x21, [x16, #160]\n" \
-        "ldp x22, x23, [x16, #176]\n" \
-        "ldp x24, x25, [x16, #192]\n" \
-        "ldp x26, x27, [x16, #208]\n" \
-        "ldp x28, x29, [x16, #224]\n" \
-        "ldr x30, [x16, #240]\n" \
-        "stp x29, x30, [x15, #-16]!\n" \
-        "mov x29, x15\n" \
-        "ldr x17, [x16, #136]\n" \
-        "adrp x16, " #original "\n" \
-        "ldr x16, [x16, :lo12:" #original "]\n" \
-        "blr x16\n" \
-        "ldp x29, x30, [x15], #16\n" \
-        "sub x17, x15, #128\n" \
-        "and x17, x17, #0xfffffffffffffff0\n" \
-        "mov sp, x17\n" \
-        "str x0, [sp, #0]\n" \
-        "str d0, [sp, #8]\n" \
-        "str x15, [sp, #16]\n" \
-        "mov x0, sp\n" \
-        "adrp x1, " #callback "\n" \
-        "add x1, x1, :lo12:" #callback "\n" \
-        "bl ld_ws_frame_pop_and_post\n" \
-        "ldr x0, [sp, #0]\n" \
-        "ldr d0, [sp, #8]\n" \
-        "ldr x15, [sp, #16]\n" \
-        "ldr x30, [sp, #24]\n" \
-        "ldr x16, [sp, #32]\n" \
-        "mov sp, x16\n" \
-        "ret\n"); \
-}
+#define LD_WS_SHADOW_OBSERVER(name, pre_cb_sym, post_cb_sym, original) \
+    LD_WS_SHADOW_OBSERVER_EX(name, pre_cb_sym, post_cb_sym, original, "", "")
+
+#define LD_WS_POST_OBSERVER(name, callback, original) \
+    LD_WS_SHADOW_OBSERVER_EX(name, "mov x1, #0\n", callback, original, "", "")
 
 #define LD_WS_PRE_POST_OBSERVER(name, pre_cb, post_cb, original) \
-    LD_WS_SHADOW_OBSERVER(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original)
+    LD_WS_SHADOW_OBSERVER_EX(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original, "", "")
+
+/* GC-safe post-observers for register-only Dart functions (no stack args at [x29+#0x10])
+ * that may trigger Dart Scavenger GC inside the callee. Pushes an empty 0-slot bridge
+ * frame [Caller_fp, real_ret_pc] on x15 so StackFrame::VisitObjectPointers sees
+ * real_ret_pc (in libapp.so) for Caller_fp. */
+#define LD_WS_POST_OBSERVER_GC_SAFE(name, callback, original) \
+    LD_WS_SHADOW_OBSERVER_EX(name, "mov x1, #0\n", callback, original, LD_WS_GC_PUSH_BRIDGE, LD_WS_GC_POP_BRIDGE)
+
+#define LD_WS_PRE_POST_OBSERVER_GC_SAFE(name, pre_cb, post_cb, original) \
+    LD_WS_SHADOW_OBSERVER_EX(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original, LD_WS_GC_PUSH_BRIDGE, LD_WS_GC_POP_BRIDGE)
 
 static volatile uint64_t g_ws_device_width_bits __attribute__((used));
 
@@ -459,16 +397,20 @@ static inline double ld_ws_effective_dock_v_offset(void)
     if (g_home_options.ws.taskbar_mode) {
         int dir = __atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED);
         int idx = (dir == 0) ? 0 : 1;
-        uint64_t max_bits = __atomic_load_n(&g_ws_dock_max_h_bits[idx], __ATOMIC_RELAXED);
+        uint64_t max_bits0 = __atomic_load_n(&g_ws_dock_max_h_bits[0], __ATOMIC_RELAXED);
+        uint64_t max_bits1 = __atomic_load_n(&g_ws_dock_max_h_bits[1], __ATOMIC_RELAXED);
         uint64_t cur_bits = __atomic_load_n(&g_ws_dock_cur_h_bits[idx], __ATOMIC_RELAXED);
-        double max_h = 0.0, cur_h = 0.0;
-        memcpy(&max_h, &max_bits, sizeof max_h);
+        double max_h0 = 0.0, max_h1 = 0.0, cur_h = 0.0;
+        memcpy(&max_h0, &max_bits0, sizeof max_h0);
+        memcpy(&max_h1, &max_bits1, sizeof max_h1);
         memcpy(&cur_h, &cur_bits, sizeof cur_h);
-        /* Native unshrunk workstation Dock height is 64.0dp in both orientations.
-         * Use fmax(max_h, 64.0) so even if the user enters Portrait while already
-         * overflowing (cur_h < 64.0), Desktop and AllApps both compensate downward
-         * by half the height loss so icons do not float up from the bottom edge. */
-        double ref_h = (isfinite(max_h) && max_h > 64.0) ? max_h : 64.0;
+        /* Share the largest unshrunk Dock height observed across both orientations
+         * so Portrait overflow uses the device's true native height (from Landscape)
+         * instead of a hardcoded 64.0dp; only fall back to 64.0dp before any observation. */
+        double ref_h = 0.0;
+        if (isfinite(max_h0) && max_h0 > ref_h) ref_h = max_h0;
+        if (isfinite(max_h1) && max_h1 > ref_h) ref_h = max_h1;
+        if (ref_h < 36.0) ref_h = 64.0;
         if (isfinite(cur_h) && cur_h > 20.0 && cur_h < ref_h - 0.5) {
             v += (ref_h - cur_h) * 0.5;
         }
@@ -915,8 +857,8 @@ __attribute__((used)) static void ld_ws_post_build_dock_layout(struct ld_ws_ctx 
 LD_WS_PRE_POST_OBSERVER(repl_ws_dock_build_content, ld_ws_on_dock_build_content, ld_ws_post_dock_build_content, g_orig_ws_device_width)
 LD_DART_OBSERVER(repl_ws_bg_strategy,        ld_ws_on_bg_strategy,        g_orig_ws_bg_strategy)
 
-LD_WS_POST_OBSERVER(repl_ws_is_laptop,        ld_ws_post_is_laptop,        g_orig_ws_is_laptop)
-LD_WS_POST_OBSERVER(repl_ws_margin_bottom,    ld_ws_post_margin_bottom,    g_orig_ws_margin_bottom)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_is_laptop,        ld_ws_post_is_laptop,        g_orig_ws_is_laptop)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_margin_bottom,    ld_ws_post_margin_bottom,    g_orig_ws_margin_bottom)
 LD_WS_PRE_POST_OBSERVER(repl_ws_apps_padding, ld_ws_on_apps_padding, ld_ws_post_apps_padding, g_orig_ws_apps_padding)
 LD_DART_OBSERVER(repl_ws_allapps_state,        ld_ws_pre_allapps_state, g_orig_ws_allapps_state)
 LD_DART_OBSERVER(repl_ws_allapps_update_state, ld_ws_pre_allapps_state, g_orig_ws_allapps_update_state)
@@ -975,7 +917,8 @@ __attribute__((used)) static void ld_ws_post_hotseat_bottom(struct ld_ws_ctx *c)
     memcpy(&c->ret_d0, &next, sizeof next);
 }
 
-LD_WS_POST_OBSERVER(repl_ws_build_dock_layout, ld_ws_post_build_dock_layout, g_orig_ws_build_dock_layout)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_build_dock_layout, ld_ws_post_build_dock_layout, g_orig_ws_build_dock_layout)
+/* LauncherIndicatorState._buildAllAppsIndicator reads incoming stack args; keep non-bridge. */
 LD_WS_POST_OBSERVER(repl_ws_allapps_ind,       ld_ws_post_allapps_ind,       g_orig_ws_allapps_ind)
 __attribute__((used)) static void ld_ws_post_cal_offset(struct ld_ws_ctx *c)
 {
@@ -994,8 +937,8 @@ __attribute__((used)) static void ld_ws_post_cal_offset(struct ld_ws_ctx *c)
     memcpy(&c->ret_d0, &next, sizeof next);
 }
 
-LD_WS_POST_OBSERVER(repl_ws_hotseat_bottom,    ld_ws_post_hotseat_bottom,    g_orig_ws_hotseat_bottom)
-LD_WS_POST_OBSERVER(repl_ws_cal_offset,        ld_ws_post_cal_offset,        g_orig_ws_cal_offset)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_hotseat_bottom,    ld_ws_post_hotseat_bottom,    g_orig_ws_hotseat_bottom)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_cal_offset,        ld_ws_post_cal_offset,        g_orig_ws_cal_offset)
 
 static int ld_ws_allapps_state_semantics(uintptr_t fn, size_t size, int update_state)
 {

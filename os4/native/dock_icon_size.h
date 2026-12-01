@@ -241,13 +241,13 @@ __attribute__((used)) static void ld_post_sc_dim_1(struct ld_ws_ctx *c) { ld_pos
 __attribute__((used)) static void ld_post_sc_dim_2(struct ld_ws_ctx *c) { ld_post_sc_dim_site(c, 2u); }
 __attribute__((used)) static void ld_post_sc_dim_3(struct ld_ws_ctx *c) { ld_post_sc_dim_site(c, 3u); }
 
-LD_WS_POST_OBSERVER(repl_dock_icon_scale, ld_post_dock_icon_scale, g_orig_dock_icon_scale)
-LD_WS_POST_OBSERVER(repl_dock_item_w, ld_post_dock_item_dim, g_orig_dock_item_w)
-LD_WS_POST_OBSERVER(repl_dock_item_h, ld_post_dock_item_dim, g_orig_dock_item_h)
-LD_WS_PRE_POST_OBSERVER(repl_sc_dim_0, ld_pre_sc_dim_0, ld_post_sc_dim_0, g_orig_sc_dim_0)
-LD_WS_PRE_POST_OBSERVER(repl_sc_dim_1, ld_pre_sc_dim_1, ld_post_sc_dim_1, g_orig_sc_dim_1)
-LD_WS_PRE_POST_OBSERVER(repl_sc_dim_2, ld_pre_sc_dim_2, ld_post_sc_dim_2, g_orig_sc_dim_2)
-LD_WS_PRE_POST_OBSERVER(repl_sc_dim_3, ld_pre_sc_dim_3, ld_post_sc_dim_3, g_orig_sc_dim_3)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_icon_scale, ld_post_dock_icon_scale, g_orig_dock_icon_scale)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_w, ld_post_dock_item_dim, g_orig_dock_item_w)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_h, ld_post_dock_item_dim, g_orig_dock_item_h)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_0, ld_pre_sc_dim_0, ld_post_sc_dim_0, g_orig_sc_dim_0)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_1, ld_pre_sc_dim_1, ld_post_sc_dim_1, g_orig_sc_dim_1)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_2, ld_pre_sc_dim_2, ld_post_sc_dim_2, g_orig_sc_dim_2)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_3, ld_pre_sc_dim_3, ld_post_sc_dim_3, g_orig_sc_dim_3)
 
 /* Verify ShortCutCommonMixin.launcherIconWidth/Height prologue and decode
  * ctrl_info_off & info_container_off (no mid-function site scanning). */

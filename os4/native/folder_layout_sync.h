@@ -673,8 +673,8 @@ __attribute__((used)) static void ld_fls_post_put_if_absent(struct ld_ws_ctx *c)
                                cid, e->span_x, e->span_y, fw, fh, active_ph, active_pv, 0);
 }
 
-LD_WS_POST_OBSERVER(repl_fls_cal_item_size, ld_fls_post_cal_item_size, g_orig_fls_cal_item_size)
-LD_WS_POST_OBSERVER(repl_fls_put_if_absent, ld_fls_post_put_if_absent, g_orig_fls_put_if_absent)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_fls_cal_item_size, ld_fls_post_cal_item_size, g_orig_fls_cal_item_size)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_fls_put_if_absent, ld_fls_post_put_if_absent, g_orig_fls_put_if_absent)
 
 static void ld_folder_layout_sync_install(const struct native_api *api, ld_lib_info *lib)
 {

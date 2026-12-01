@@ -488,7 +488,7 @@ LD_DART_INTERCEPTOR(repl_w1x1_item_click, ld_w1x1_on_item_click, g_orig_w1x1_ite
 static uintptr_t ld_w1x1_find_cell_layout(struct ld_dart_context *c, uintptr_t ws_ctrl, uintptr_t widget)
 {
     if (!g_w1x1_rt[LD_W1X1_GET_CELL_LAYOUT_BY_ID]) return 0;
-    int64_t screen_id = ld_heap_i64(widget, 0x2f);
+    int64_t screen_id = ld_heap_i64(widget, g_ld_off.item_screen);
     uint64_t args[8] = { 0, ws_ctrl, (uint64_t)screen_id, 0, 0, 0, 0, 0 };
     uintptr_t cl = (uintptr_t)ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_GET_CELL_LAYOUT_BY_ID], args, 0);
     if (!cl || !(cl & 1) || cl == c->x[22]) return 0;
@@ -535,9 +535,9 @@ static const uint8_t ld_w1x1_empty_args_desc[64] __attribute__((aligned(16))) = 
 
 static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl, uintptr_t widget, int mode)
 {
-    int64_t screen_id = ld_heap_i64(widget, 0x2f);
-    int64_t cx = ld_heap_i64(widget, 0x37);
-    int64_t cy = ld_heap_i64(widget, 0x3f);
+    int64_t screen_id = ld_heap_i64(widget, g_ld_off.item_screen);
+    int64_t cx = ld_heap_i64(widget, g_ld_off.item_cell_x);
+    int64_t cy = ld_heap_i64(widget, g_ld_off.item_cell_y);
 
     int is_expand = (mode == LD_WRESIZE_1X1_TO_2X2 || mode == LD_WRESIZE_2X1_TO_4X2);
     int is_4x2_pair = (mode == LD_WRESIZE_2X1_TO_4X2 || mode == LD_WRESIZE_4X2_TO_2X1);

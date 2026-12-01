@@ -176,7 +176,8 @@ static inline enum ld_glass_kind ld_gse_classify_rect(float w, float h, float rx
     float aspect = max_dim / fmaxf(min_dim, 1.0f);
     int matches_lf = ld_gse_matches_recorded_large_folder(w, h);
     int is_known_folder_size = matches_lf ||
-                               (fabsf(w - h) < 4.0f && fabsf(w - 169.7f) < 12.0f);
+                               (__atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE) == 0 &&
+                                fabsf(w - h) < 4.0f && fabsf(w - 169.7f) < 12.0f);
     if (min_dim >= 68.0f && max_dim <= 800.0f && aspect <= 3.2f &&
         (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f && !is_known_folder_size))) {
         return LD_GLASS_KIND_WIDGET;

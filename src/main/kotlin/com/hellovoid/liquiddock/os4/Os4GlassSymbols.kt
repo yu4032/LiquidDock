@@ -96,6 +96,8 @@ internal object Os4GlassSymbols {
         "FlutterTextView.textColor",
         "FlutterTextViewController.setTextColor",
         "FlutterImageView.color",
+        "FlutterView.getXSpaceDrawable:get:viewId",
+        "FlutterView.getXSpaceDrawable:get:uniqueId",
     )
     private val folderGridSymbolNames = listOf(
         "GridController.folderGridViewCol",

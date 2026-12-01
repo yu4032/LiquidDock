@@ -770,7 +770,7 @@ __attribute__((used)) static void ld_hm_cc_pre_dart(struct ld_dart_context *c)
     if (!controller) return;
     uintptr_t rx = ld_heap_pointer(c, controller, ld_get_grid_rx_offset());
     if (!rx) return;
-    uintptr_t cfg = ld_heap_pointer(c, rx, 0x13);
+    uintptr_t cfg = ld_heap_pointer(c, rx, g_ld_off.rx_value);
     if (!cfg) return;
     uint64_t f[8] = {
         0, 0, 0,
