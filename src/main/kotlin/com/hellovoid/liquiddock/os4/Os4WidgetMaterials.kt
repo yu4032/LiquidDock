@@ -22,7 +22,7 @@ object Os4WidgetMaterials {
     private const val PUBLISH_KEY = "publish_key"
     private const val LAST_GLASS_RELOAD_REQUESTED = "last_widget_glass_reload_requested"
     private const val CACHE_PREFIX = "shadow_"
-    private const val TRANSFORM_VERSION = "maml-glass-clock-config-v16-exact-whitening"
+    private const val TRANSFORM_VERSION = "maml-glass-clock-config-v17-bg-corner-clear"
     private const val CE_PREFIX = "/data/user/0/com.miui.home/files/maml/res/"
     private const val DE_PREFIX = "/data/user_de/0/com.miui.home/files/maml/res/"
     private const val SHADOW_DIR = "/data/user_de/0/com.miui.home/files/liquiddock-widget-shadows"
@@ -370,6 +370,10 @@ EOF
               [ "${'$'}(stat -c %s "${'$'}t")" -le 65536 ] || exit 28
               chown "${'$'}U:${'$'}U" "${'$'}t"; chmod 600 "${'$'}t"; restorecon -F "${'$'}t"
               mv -f "${'$'}t" "${'$'}DE/liquiddock-widget-overrides.conf"
+              for old in "${'$'}D"/*.zip; do
+                [ -f "${'$'}old" ] || continue
+                grep -Fq "${'$'}old" "${'$'}ROWS" || rm -f "${'$'}old"
+              done
               echo RESULT_OK
             '
         """.trimIndent()

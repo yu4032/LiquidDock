@@ -329,7 +329,8 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
                 memcpy(rec + LD_GSE_OFF_QUAD, quad, sizeof quad);
                 radius_overridden = 1;
             }
-            if (glass_kind != LD_GLASS_KIND_CIRCULAR && (dock || max_dim >= 115.0f) &&
+            if (glass_kind != LD_GLASS_KIND_CIRCULAR && glass_kind != LD_GLASS_KIND_WIDGET &&
+                (dock || max_dim >= 115.0f) &&
                 (!(n_old > 2.0f) || radius_overridden)) {
                 __attribute__((aligned(16))) uint8_t params[LD_GSE_PARAMS_SIZE];
                 float n_new = 0.0f;

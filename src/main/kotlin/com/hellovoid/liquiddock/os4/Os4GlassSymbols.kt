@@ -465,7 +465,13 @@ internal object Os4GlassSymbols {
             folderTitleAnimTargets,
             fromMiniElfSingle(mini, "MirrorIconManager.onDockVisible"),
             fromMiniElfSymbolList(mini, remoteViewsExtraSymbolNames),
-            fromMiniElfSymbolList(mini, widgetScaleSymbolNames),
+            run {
+                val base = fromMiniElfSymbolList(mini, widgetScaleSymbolNames)
+                if (base.isEmpty()) "" else {
+                    val mamlRad = fromMiniElfSingle(mini, "MamlWidgetGetxController.computeRoundedCornersRadius")
+                    if (mamlRad.isNotEmpty()) "$base,$mamlRad" else base
+                }
+            },
         )
     }
 

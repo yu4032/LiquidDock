@@ -124,10 +124,11 @@ object Os4ConfigSync {
         val launcherChanged = currentStamp != null && currentStamp != prevStamp
         val launcherSwitched = prevStamp != null && launcherChanged
         val previousWidgetGlass = Os4WidgetMaterials.lastReloadRequestedGlass(context)
-        if (launcherChanged) {
+        val forceWidgetRefresh = launcherChanged || reason == "manual_restart" || reason == "install"
+        if (forceWidgetRefresh) {
             Os4WidgetMaterials.scan(context)
         }
-        var widgetPublished = Os4WidgetMaterials.publish(context, prefs)
+        var widgetPublished = Os4WidgetMaterials.publish(context, prefs, force = forceWidgetRefresh)
         if (!widgetPublished) {
             Log.w(TAG, "[$reason] MAML widget override publish returned false; scanning inventory...")
             Os4WidgetMaterials.scan(context)

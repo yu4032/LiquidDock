@@ -289,8 +289,9 @@ struct ld_grid_conf {
     uint64_t widget_resize_vaddr[20];
     size_t widget_resize_size[20];
     int widget_scale_targets_present;
-    uint64_t widget_scale_vaddr[13];
-    size_t widget_scale_size[13];
+    size_t widget_scale_target_count;
+    uint64_t widget_scale_vaddr[16];
+    size_t widget_scale_size[16];
     int folder_grid_targets_present;
     uint64_t folder_grid_vaddr[5];
     size_t folder_grid_size[5];
@@ -1010,8 +1011,14 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     c.widget_resize_targets_present=1;
                     seen |= 1ull << 46;
                 } else if (strcmp(key, "widget_scale_targets") == 0) {
-                    if ((extra_seen & (1u << 16)) ||
-                        !ld_grid_parse_aot_targets_max(val, c.widget_scale_vaddr, c.widget_scale_size, 13, 65536)) {
+                    if (extra_seen & (1u << 16)) {
+                        bad=1; break;
+                    }
+                    if (ld_grid_parse_aot_targets_max(val, c.widget_scale_vaddr, c.widget_scale_size, 14, 65536)) {
+                        c.widget_scale_target_count=14;
+                    } else if (ld_grid_parse_aot_targets_max(val, c.widget_scale_vaddr, c.widget_scale_size, 13, 65536)) {
+                        c.widget_scale_target_count=13;
+                    } else {
                         bad=1; break;
                     }
                     c.widget_scale_targets_present=1;

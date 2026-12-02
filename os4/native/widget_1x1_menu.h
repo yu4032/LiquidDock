@@ -92,7 +92,9 @@ enum {
     LD_WSCALE_TOP_PADDING = 10,
     LD_WSCALE_MIUI_PADDING_TOP = 11,
     LD_WSCALE_PAD_SPLIT_SCALE = 12,
-    LD_WSCALE_TARGET_COUNT = 13,
+    LD_WSCALE_MAML_CORNER_RADIUS = 13,
+    LD_WSCALE_REQUIRED_COUNT = 13,
+    LD_WSCALE_TARGET_COUNT = 14,
 };
 
 static void *g_w1x1_scale_rt[LD_WSCALE_TARGET_COUNT];
@@ -105,6 +107,7 @@ static void *g_orig_w1x1_get_default_options __attribute__((used));
 static void *g_orig_w1x1_maml_get_resize_scale __attribute__((used));
 static void *g_orig_w1x1_maml_push_update_scale __attribute__((used));
 static void *g_orig_w1x1_maml_update_scale __attribute__((used));
+static void *g_orig_w1x1_maml_corner_radius __attribute__((used));
 static bool g_w1x1_scale_installed;
 
 static struct {
@@ -1564,12 +1567,59 @@ __attribute__((used)) static int ld_w1x1_on_maml_update_scale(struct ld_dart_con
 }
 LD_DART_INTERCEPTOR(repl_w1x1_maml_update_scale, ld_w1x1_on_maml_update_scale, g_orig_w1x1_maml_update_scale)
 
+static int g_w1x1_in_maml_corner_radius;
+
+__attribute__((used)) static int ld_w1x1_on_maml_corner_radius(struct ld_dart_context *c)
+{
+    if (g_w1x1_in_maml_corner_radius || !g_orig_w1x1_maml_corner_radius) {
+        return 0;
+    }
+    double override_dp = g_home_options.prismal.widget_corner;
+    uintptr_t ctrl = c->x[1];
+    uintptr_t item = (ctrl && (ctrl & 1) && ctrl != c->x[22])
+        ? ld_heap_pointer(c, ctrl, g_w1x1_scale.off_maml_ctrl_item) : 0;
+    int64_t osx = 0, osy = 0;
+    int enlarged = (g_home_options.widget_1x1_to_2x2_enabled &&
+                    ld_w1x1_is_enlarged_item(c, item, &osx, &osy));
+    if (!(override_dp > 0.0) && !enlarged) return 0;
+
+    g_w1x1_in_maml_corner_radius = 1;
+    uint64_t args[8] = { c->x[0], ctrl, c->x[2], c->x[3], c->x[4], c->x[5], c->x[6], c->x[7] };
+    double r = ld_dart_call_raw_f64(c, g_orig_w1x1_maml_corner_radius, args, 0);
+    g_w1x1_in_maml_corner_radius = 0;
+    if (override_dp > 0.0 && isfinite(r) && r > 0.0 && r < 55.0) {
+        r = override_dp;
+    }
+    if (enlarged && isfinite(r) && r > 0.0) {
+        r *= 0.5;
+    }
+    memcpy(c->q[0], &r, sizeof r);
+    return 1;
+}
+LD_DART_INTERCEPTOR(repl_w1x1_maml_corner_radius, ld_w1x1_on_maml_corner_radius, g_orig_w1x1_maml_corner_radius)
+
 static void ld_w1x1_scale_install(const struct native_api *api, const ld_lib_info *lib)
 {
-    if (g_w1x1_scale_installed || !api || !api->hook || !lib) return;
+    if (!api || !api->hook || !lib) return;
+    if (g_home_options.widget_scale_targets_present &&
+        g_home_options.widget_scale_target_count > LD_WSCALE_MAML_CORNER_RADIUS &&
+        !g_orig_w1x1_maml_corner_radius) {
+        uintptr_t rt = 0;
+        if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_scale_vaddr[LD_WSCALE_MAML_CORNER_RADIUS], &rt) &&
+            executable_range(rt, (size_t)g_home_options.widget_scale_size[LD_WSCALE_MAML_CORNER_RADIUS])) {
+            g_w1x1_scale_rt[LD_WSCALE_MAML_CORNER_RADIUS] = (void *)rt;
+            if (api->hook((void *)rt, (void *)repl_w1x1_maml_corner_radius, &g_orig_w1x1_maml_corner_radius) == 0 &&
+                g_orig_w1x1_maml_corner_radius) {
+                ld_pin_code_pages_soft(rt, 16);
+                ld_blog("OS4 MAML corner radius hook installed at %p (override=%.1f)",
+                        (void *)rt, g_home_options.prismal.widget_corner);
+            }
+        }
+    }
+    if (g_w1x1_scale_installed) return;
     if (!g_home_options.widget_1x1_to_2x2_enabled || !g_home_options.widget_scale_targets_present) return;
 
-    for (size_t i = 0; i < LD_WSCALE_TARGET_COUNT; i++) {
+    for (size_t i = 0; i < LD_WSCALE_REQUIRED_COUNT; i++) {
         uintptr_t rt = 0;
         if (!ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_scale_vaddr[i], &rt) ||
             !executable_range(rt, (size_t)g_home_options.widget_scale_size[i])) {
@@ -1578,12 +1628,20 @@ static void ld_w1x1_scale_install(const struct native_api *api, const ld_lib_inf
         }
         g_w1x1_scale_rt[i] = (void *)rt;
     }
+    g_w1x1_scale_rt[LD_WSCALE_MAML_CORNER_RADIUS] = NULL;
+    if (g_home_options.widget_scale_target_count > LD_WSCALE_MAML_CORNER_RADIUS) {
+        uintptr_t rt = 0;
+        if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_scale_vaddr[LD_WSCALE_MAML_CORNER_RADIUS], &rt) &&
+            executable_range(rt, (size_t)g_home_options.widget_scale_size[LD_WSCALE_MAML_CORNER_RADIUS])) {
+            g_w1x1_scale_rt[LD_WSCALE_MAML_CORNER_RADIUS] = (void *)rt;
+        }
+    }
 
     ld_w1x1_decode_scale_helpers();
     if (!g_w1x1_scale.ready) return;
 
     int ok = 0;
-    struct { uintptr_t rt; void *repl; void **orig; } hooks[9] = {
+    struct { uintptr_t rt; void *repl; void **orig; } hooks[10] = {
         { (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_PAD_WRAP], (void *)repl_w1x1_pad_wrap, &g_orig_w1x1_pad_wrap },
         { g_w1x1_scale.pad_obx_rt, (void *)repl_w1x1_pad_obx, &g_orig_w1x1_pad_obx },
         { g_w1x1_scale.phone_obx_rt, (void *)repl_w1x1_phone_obx, &g_orig_w1x1_phone_obx },
@@ -1593,9 +1651,12 @@ static void ld_w1x1_scale_install(const struct native_api *api, const ld_lib_inf
         { (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_MAML_GET_RESIZE_SCALE], (void *)repl_w1x1_maml_get_resize_scale, &g_orig_w1x1_maml_get_resize_scale },
         { (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_MAML_PUSH_UPDATE_SCALE], (void *)repl_w1x1_maml_push_update_scale, &g_orig_w1x1_maml_push_update_scale },
         { g_w1x1_scale.maml_update_scale_rt, (void *)repl_w1x1_maml_update_scale, &g_orig_w1x1_maml_update_scale },
+        { (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_MAML_CORNER_RADIUS], (void *)repl_w1x1_maml_corner_radius, &g_orig_w1x1_maml_corner_radius },
     };
-    size_t hcnt = g_w1x1_scale.maml_update_scale_rt ? 9u : 8u;
-    for (size_t i = 0; i < hcnt; i++) {
+    size_t total = 0;
+    for (size_t i = 0; i < 10; i++) {
+        if (!hooks[i].rt) continue;
+        total++;
         if (*hooks[i].orig) {
             ok++;
             continue;
@@ -1606,8 +1667,8 @@ static void ld_w1x1_scale_install(const struct native_api *api, const ld_lib_inf
         }
     }
     g_w1x1_scale_installed = (ok >= 8);
-    ld_blog("OS4 widget proportional 2x scale installed=%d/%zu (maml_us=%p)",
-            ok, hcnt, (void *)g_w1x1_scale.maml_update_scale_rt);
+    ld_blog("OS4 widget proportional 2x scale installed=%d/%zu (maml_us=%p maml_rad=%p)",
+            ok, total, (void *)g_w1x1_scale.maml_update_scale_rt, g_w1x1_scale_rt[LD_WSCALE_MAML_CORNER_RADIUS]);
 }
 
 static void ld_w1x1_menu_install(const struct native_api *api, const ld_lib_info *lib)

@@ -141,6 +141,9 @@ internal object Os4MamlArchive {
             )
             var changed = applySelections(document.documentElement, selectedPaths, whitePaths)
             if (addGlass) changed = ensureGlass(document) || changed
+            if (addGlass || selectedPaths.isNotEmpty() || whitePaths.isNotEmpty()) {
+                changed = clearFullSizeBackgroundCornerRadius(document.documentElement) || changed
+            }
             if (!changed) return false
             val manifestBytes = serializeManifest(document)
 
@@ -185,6 +188,31 @@ internal object Os4MamlArchive {
     }
 
     fun isRenderedTag(tag: String): Boolean = tag in renderedTags
+
+    private fun clearFullSizeBackgroundCornerRadius(root: Element): Boolean {
+        var changed = false
+        val rects = root.getElementsByTagName("Rectangle")
+        for (i in 0 until rects.length) {
+            val el = rects.item(i) as? Element ?: continue
+            val cr = el.getAttribute("cornerRadius").trim()
+            if (cr.isEmpty() || cr == "0" || cr == "0.0") continue
+            val x = el.getAttribute("x").trim()
+            val y = el.getAttribute("y").trim()
+            if (x.isNotEmpty() && x != "0" && x != "0.0") continue
+            if (y.isNotEmpty() && y != "0" && y != "0.0") continue
+            val w = (el.getAttribute("w").ifBlank { el.getAttribute("width") }).lowercase()
+            val h = (el.getAttribute("h").ifBlank { el.getAttribute("height") }).lowercase()
+            val fullW = w.contains("#widget_width") || w.contains("#view_width") ||
+                w.contains("#viewwidth") || w.contains("#screen_width")
+            val fullH = h.contains("#widget_height") || h.contains("#view_height") ||
+                h.contains("#viewheight") || h.contains("#screen_height")
+            if (fullW && fullH) {
+                el.setAttribute("cornerRadius", "0")
+                changed = true
+            }
+        }
+        return changed
+    }
 
     fun extractDescriptionTitle(bytes: ByteArray): String = runCatching {
         if (bytes.isEmpty() || bytes.size > MAX_MANIFEST_BYTES) return@runCatching ""
