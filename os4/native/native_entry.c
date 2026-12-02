@@ -1997,7 +1997,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     if (pipe_fn && !g_orig_home_pipeline) {
         /* Decode gc_variables offset from the last GridConfig store before return:
          *   ldur x0, [x29, #-simm9]; stur w0, [x1, #gc_variables]; mov x0, x1 */
-        for (size_t off = 0; off < 0x400 && executable_range(pipe_fn + off, 12u); off += 4) {
+        size_t pipe_lim = ld_executable_extent(pipe_fn, 0x408u);
+        for (size_t off = 0; off < 0x400 && off + 12u <= pipe_lim; off += 4) {
             const uint32_t *p = (const uint32_t *)(pipe_fn + off);
             if ((p[0] & 0xffe00fffu) == 0xf84003a0u &&
                 (p[1] & 0xffe00fffu) == 0xb8000020u &&
@@ -2030,7 +2031,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         if (hw_words_n >= (0x4cu / 4u + 4u) && hw_words_n >= (0x1c4u / 4u + 4u)) {
             const uint32_t *hook_pat = &ld_home_widget_words[0x4cu / 4u];
             const uint32_t *alloc_pat = &ld_home_widget_words[0x1c4u / 4u];
-            for (size_t off = 0; off + 16u <= hw_sz && executable_range(hw_fn + off, 16u); off += 4u) {
+            size_t hw_lim = ld_executable_extent(hw_fn, hw_sz);
+            for (size_t off = 0; off + 16u <= hw_lim; off += 4u) {
                 if (!hw_hook && ld_aot_match_words((const uint32_t *)(hw_fn + off), hook_pat, 4u))
                     hw_hook = hw_fn + off;
                 if (!hw_alloc && ld_aot_match_words((const uint32_t *)(hw_fn + off), alloc_pat, 4u))
@@ -2209,7 +2211,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         ? g_home_options.home_opt_size[0] : 0x180u;
     if (sizeof ld_pad_rowcol_words / sizeof(uint32_t) >= (0x80u / 4u + 4u)) {
         const uint32_t *pad_pat = &ld_pad_rowcol_words[0x80u / 4u];
-        for (size_t off = 0; off + 16u <= pad_sz && executable_range(entry + off, 16u); off += 4u) {
+        size_t pad_lim = ld_executable_extent(entry, pad_sz);
+        for (size_t off = 0; off + 16u <= pad_lim; off += 4u) {
             if (ld_aot_match_words((const uint32_t *)(entry + off), pad_pat, 4u)) {
                 pad_site = entry + off;
                 break;
@@ -2246,7 +2249,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
             ? g_home_options.layout_extra_size[0] : 0x400u;
         if (sizeof ld_filter_words / sizeof(uint32_t) >= (0x2a4u / 4u + 4u)) {
             const uint32_t *fpat = &ld_filter_words[0x2a4u / 4u];
-            for (size_t off = 0; off + 16u <= fsz && executable_range(filter + off, 16u); off += 4u) {
+            size_t f_lim = ld_executable_extent(filter, fsz);
+            for (size_t off = 0; off + 16u <= f_lim; off += 4u) {
                 if (ld_aot_match_words((const uint32_t *)(filter + off), fpat, 4u)) {
                     fsite = filter + off;
                     break;
@@ -2332,6 +2336,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR && result == 0) {
             uintptr_t mid_site = 0;
             uintptr_t resume_site = 0;
+            size_t t_lim = ld_executable_extent(target, 0x304u);
             for (size_t k = 0; ; k++) {
                 size_t off;
                 if (k == 0) {
@@ -2341,7 +2346,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                     if (off > 0x300u) break;
                     if (off == 0x218u) continue;
                 }
-                if (!executable_range(target + off - 4u, 8u)) continue;
+                if (off + 4u > t_lim) continue;
                 uint32_t w_prev = *(const uint32_t *)(target + off - 4u);
                 uint32_t w_cbz = *(const uint32_t *)(target + off);
                 if (w_prev == 0xb840b020u && (w_cbz & 0xff00001fu) == 0x34000000u) {
@@ -2570,6 +2575,7 @@ static void install_grid_hook(const struct native_api *api) {
             || ld_hm_has_any_offsets()))
         install_grid_hook_unlocked(api);
     if (app_loaded) ld_write_hook_status();
+    ld_rust_release_debugdata_cache();
     if((g_installed || g_os4_glass_installed || g_hm_cc_orig != NULL) && !g_trace_started) {
         pthread_t thread;
         if(pthread_create(&thread,NULL,trace_thread,NULL)==0) {
@@ -2616,7 +2622,9 @@ static void *trace_thread(void *unused)
     int last_hm_hit_seen = __atomic_load_n(&g_hm_context_hits, __ATOMIC_RELAXED) > 0 ? 1 : 0;
     unsigned last_hm_scopes = __atomic_load_n(&g_hm_scope_mask, __ATOMIC_RELAXED);
     unsigned last_hm_dirs = __atomic_load_n(&g_hm_dir_mask, __ATOMIC_RELAXED);
+    unsigned idle_ticks = 0;
     for (;;) {
+        int dirty = 0;
         int cur_hm_state = __atomic_load_n(&g_hm_status, __ATOMIC_RELAXED);
         int cur_hm_hit_seen = __atomic_load_n(&g_hm_context_hits, __ATOMIC_RELAXED) > 0 ? 1 : 0;
         unsigned cur_hm_scopes = __atomic_load_n(&g_hm_scope_mask, __ATOMIC_RELAXED);
@@ -2628,10 +2636,12 @@ static void *trace_thread(void *unused)
             last_hm_scopes = cur_hm_scopes;
             last_hm_dirs = cur_hm_dirs;
             ld_write_hook_status();
+            dirty = 1;
         }
         unsigned calls = __atomic_load_n(&g_pad_trace[0], __ATOMIC_RELAXED);
         if (calls != last_calls) {
             last_calls = calls;
+            dirty = 1;
             int raw_rows = (int)__atomic_load_n(&g_pad_trace[1], __ATOMIC_RELAXED);
             int raw_cols = (int)__atomic_load_n(&g_pad_trace[2], __ATOMIC_RELAXED);
             int final_rows = (int)__atomic_load_n(&g_pad_trace[3], __ATOMIC_RELAXED);
@@ -2646,6 +2656,7 @@ static void *trace_thread(void *unused)
             + __atomic_load_n(&g_os4_glass_calls[2],__ATOMIC_RELAXED);
         if(last_glass_calls==0 && gc>0) {
             last_glass_calls=gc;
+            dirty = 1;
             ld_blog("OS4 glass gate calls=%u",gc);
         }
         const char *labels[4]={"Dock.light","Dock.dark","ImageFilter.glass","LightConfig.applyTo"};
@@ -2654,11 +2665,19 @@ static void *trace_thread(void *unused)
             unsigned now=__atomic_load_n(&g_os4_pipeline_counts[i],__ATOMIC_RELAXED);
             if(last_pipeline[i]==0 && now>0) {
                 last_pipeline[i]=now;
+                dirty = 1;
                 ld_blog("OS4 glass pipeline %s calls=%u",labels[i],now);
             }
         }
         (void)light_sample_reported;
-        usleep(500000);
+        if (dirty) {
+            idle_ticks = 0;
+        } else if (idle_ticks < 20u) {
+            idle_ticks++;
+        }
+        if (idle_ticks < 6u) usleep(500000);
+        else if (idle_ticks < 12u) sleep(2);
+        else sleep(30);
     }
     return NULL;
 }

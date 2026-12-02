@@ -117,6 +117,7 @@ struct ld_gse_lf_dim {
 };
 static struct ld_gse_lf_dim g_ld_gse_lf_dims[LD_GSE_LF_DIM_SLOTS];
 static volatile int g_ld_gse_lf_dim_count;
+static __thread int g_ld_gse_tls_kind_known;
 
 static inline void ld_gse_record_large_folder_dim(int span_x, int span_y, int vertical, float extent)
 {
@@ -142,9 +143,9 @@ static inline void ld_gse_record_large_folder_dim(int span_x, int span_y, int ve
     }
 }
 
-static inline int ld_gse_matches_recorded_large_folder(float w, float h)
+static inline int ld_gse_matches_recorded_large_folder_n(float w, float h, int n)
 {
-    int n = __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE);
+    if (n <= 0) return 0;
     if (n > LD_GSE_LF_DIM_SLOTS) n = LD_GSE_LF_DIM_SLOTS;
     for (int i = 0; i < n; i++) {
         float fw = g_ld_gse_lf_dims[i].w;
@@ -155,6 +156,12 @@ static inline int ld_gse_matches_recorded_large_folder(float w, float h)
         }
     }
     return 0;
+}
+
+static inline int ld_gse_matches_recorded_large_folder(float w, float h)
+{
+    return ld_gse_matches_recorded_large_folder_n(
+        w, h, __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE));
 }
 
 /* Single source of truth for classifying glass rects across glass_superellipse.h,
@@ -173,17 +180,18 @@ static inline enum ld_glass_kind ld_gse_classify_rect(float w, float h, float rx
         (rx >= min_dim * 0.45f || ry >= min_dim * 0.45f)) {
         return LD_GLASS_KIND_CIRCULAR;
     }
+    if (min_dim < 45.0f || max_dim > 800.0f) return LD_GLASS_KIND_NONE;
     float aspect = max_dim / fmaxf(min_dim, 1.0f);
-    int matches_lf = ld_gse_matches_recorded_large_folder(w, h);
+    if (aspect > 4.0f) return LD_GLASS_KIND_NONE;
+    int lf_n = __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE);
+    int matches_lf = ld_gse_matches_recorded_large_folder_n(w, h, lf_n);
     int is_known_folder_size = matches_lf ||
-                               (__atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE) == 0 &&
-                                fabsf(w - h) < 4.0f && fabsf(w - 169.7f) < 12.0f);
-    if (min_dim >= 68.0f && max_dim <= 800.0f && aspect <= 3.2f &&
+                               (lf_n == 0 && fabsf(w - h) < 4.0f && fabsf(w - 169.7f) < 12.0f);
+    if (min_dim >= 68.0f && aspect <= 3.2f &&
         (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f && !is_known_folder_size))) {
         return LD_GLASS_KIND_WIDGET;
     }
-    if (min_dim >= 45.0f && max_dim >= 120.0f && max_dim <= 800.0f && aspect <= 4.0f &&
-        rx > 15.2f) {
+    if (max_dim >= 120.0f && rx > 15.2f) {
         if (min_dim < 120.0f) {
             /* Only classify elongated rx>15.2 rects as 2x1/1x2 large folders when they
              * match a recorded large-folder dimension from folder_size.h; custom-rounded
@@ -196,21 +204,34 @@ static inline enum ld_glass_kind ld_gse_classify_rect(float w, float h, float rx
     return LD_GLASS_KIND_NONE;
 }
 
+#define LD_GSE_CACHE_SLOTS 16u
 struct ld_gse_cache_entry {
     float w, h, rx, ry, n;
     uint8_t params[LD_GSE_PARAMS_SIZE];
 };
-static __thread struct ld_gse_cache_entry g_ld_gse_cache[8];
+static __thread struct ld_gse_cache_entry g_ld_gse_cache[LD_GSE_CACHE_SLOTS];
 static __thread unsigned g_ld_gse_cache_next;
+static __thread unsigned g_ld_gse_cache_last;
 
 static int ld_gse_cache_lookup(float w, float h, float rx, float ry,
                                uint8_t *params_out, float *n_out)
 {
-    for (unsigned i = 0; i < 8u; i++) {
+    unsigned last = g_ld_gse_cache_last & (LD_GSE_CACHE_SLOTS - 1u);
+    const struct ld_gse_cache_entry *e0 = &g_ld_gse_cache[last];
+    if (e0->n > 2.0f &&
+        fabsf(e0->w - w) < 0.05f && fabsf(e0->h - h) < 0.05f &&
+        fabsf(e0->rx - rx) < 0.05f && fabsf(e0->ry - ry) < 0.05f) {
+        memcpy(params_out, e0->params, LD_GSE_PARAMS_SIZE);
+        *n_out = e0->n;
+        return 1;
+    }
+    for (unsigned i = 0; i < LD_GSE_CACHE_SLOTS; i++) {
+        if (i == last) continue;
         const struct ld_gse_cache_entry *e = &g_ld_gse_cache[i];
         if (e->n > 2.0f &&
             fabsf(e->w - w) < 0.05f && fabsf(e->h - h) < 0.05f &&
             fabsf(e->rx - rx) < 0.05f && fabsf(e->ry - ry) < 0.05f) {
+            g_ld_gse_cache_last = i;
             memcpy(params_out, e->params, LD_GSE_PARAMS_SIZE);
             *n_out = e->n;
             return 1;
@@ -222,10 +243,11 @@ static int ld_gse_cache_lookup(float w, float h, float rx, float ry,
 static void ld_gse_cache_store(float w, float h, float rx, float ry,
                                const uint8_t *params, float n)
 {
-    unsigned slot = (g_ld_gse_cache_next++) & 7u;
+    unsigned slot = (g_ld_gse_cache_next++) & (LD_GSE_CACHE_SLOTS - 1u);
     struct ld_gse_cache_entry *e = &g_ld_gse_cache[slot];
     e->w = w; e->h = h; e->rx = rx; e->ry = ry; e->n = n;
     memcpy(e->params, params, LD_GSE_PARAMS_SIZE);
+    g_ld_gse_cache_last = slot;
 }
 
 /* Dock 命中：矩形宽高匹配 1880x3008（全屏玻璃层）或 dock 条阈值
@@ -259,115 +281,122 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
     void *self, void *a1, void *a2, void *a3,
     void *a4, void *a5, void *a6, void *a7, float a8)
 {
-    unsigned call = __atomic_fetch_add(&g_ld_gse_calls, 1u, __ATOMIC_RELAXED);
-    uintptr_t canvas = (uintptr_t)self;
-    uint8_t *rec = NULL;
-    unsigned kind = 0;
-    uint64_t base_idx = 0, count = 0;
-    float rect[4] = {0, 0, 0, 0};
-    float rad[2] = {0, 0};
-    float quad[4] = {0, 0, 0, 0};
-    float n_old = -1.0f;
-    int dock = 0, patched = 0;
-    enum ld_glass_kind glass_kind = LD_GLASS_KIND_NONE;
-    float w = 0, h = 0;
-
-    if (canvas) {
-        base_idx = *(const uint64_t *)(canvas + 0x138);
-        count = *(const uint64_t *)(canvas + 0x140);
-        const uint64_t *pages = *(const uint64_t *const *)(canvas + 0x120);
-        if (count > 0 && count < 0x100000u && pages) {
-            uint64_t max_walk = count < 4u ? count : 4u;
-            for (uint64_t step = 0; step < max_walk; step++) {
-                uint64_t idx = base_idx + count - 1u - step;
-                uint64_t page = pages[idx >> 4];
-                if (!page) continue;
-                uint8_t *cand = (uint8_t *)page + (unsigned)(idx & 0xfu) * LD_GSE_REC_SIZE;
-                unsigned ckind = cand[LD_GSE_OFF_KIND];
-                float crad[2] = {0, 0};
-                memcpy(crad, cand + LD_GSE_OFF_RADII, sizeof crad);
-                if (step == 0 || (ckind == 1 && (crad[0] > 0.5f || crad[1] > 0.5f))) {
-                    rec = cand;
-                    kind = ckind;
-                    memcpy(rect, rec + LD_GSE_OFF_RECT, sizeof rect);
-                    memcpy(rad, crad, sizeof rad);
-                    memcpy(quad, rec + LD_GSE_OFF_QUAD, sizeof quad);
-                    memcpy(&n_old, rec + LD_GSE_OFF_N, sizeof n_old);
-                    dock = ld_gse_rect_is_dock(rect, &w, &h);
-                    if (ckind == 1 && (crad[0] > 0.5f || crad[1] > 0.5f)) break;
-                }
-            }
-        }
-    }
-
-    (void)call;
-    (void)base_idx;
-    (void)count;
-    /* 对所有圆角矩形或超椭圆记录（kind==1，半径>0）按组件圆角更新并合成超椭圆参数。 */
-    if (rec && kind == 1 && (rad[0] > 0.5f || rad[1] > 0.5f) && g_ld_gse_compute) {
-        float wg_c = g_ld_gse_widget_corner;
-        glass_kind = ld_gse_classify_rect(w, h, rad[0], rad[1], dock, wg_c);
-        if (!g_ld_gse_logonly) {
-            float min_dim = fminf(w, h);
-            float max_dim = fmaxf(w, h);
-            int radius_overridden = 0;
-            float lf_c = g_ld_gse_large_folder_corner;
-            float lf_2x1_c = g_ld_gse_large_folder_2x1_corner;
-            float target_r = 0.0f;
-            if (glass_kind == LD_GLASS_KIND_LARGE_FOLDER_2X1) {
-                target_r = lf_2x1_c > 0.0f ? lf_2x1_c : lf_c;
-            } else if (glass_kind == LD_GLASS_KIND_LARGE_FOLDER) {
-                target_r = lf_c;
-            } else if (glass_kind == LD_GLASS_KIND_WIDGET) {
-                target_r = wg_c;
-            }
-            if (target_r > 0.0f) {
-                float r_ov = fminf(target_r, min_dim * 0.5f);
-                rad[0] = rad[1] = r_ov;
-                quad[0] = quad[1] = quad[2] = quad[3] = r_ov;
-                memcpy(rec + LD_GSE_OFF_RADII, rad, sizeof rad);
-                memcpy(rec + LD_GSE_OFF_QUAD, quad, sizeof quad);
-                radius_overridden = 1;
-            }
-            if (glass_kind != LD_GLASS_KIND_CIRCULAR && glass_kind != LD_GLASS_KIND_WIDGET &&
-                (dock || max_dim >= 115.0f) &&
-                (!(n_old > 2.0f) || radius_overridden)) {
-                __attribute__((aligned(16))) uint8_t params[LD_GSE_PARAMS_SIZE];
-                float n_new = 0.0f;
-                if (!ld_gse_cache_lookup(w, h, rad[0], rad[1], params, &n_new)) {
-                    __attribute__((aligned(16))) float rect_buf[4];
-                    __attribute__((aligned(16))) float radii_buf[8];
-                    memcpy(rect_buf, rec + LD_GSE_OFF_RECT, sizeof rect_buf);
-                    for (int i = 0; i < 4; i++) {
-                        radii_buf[i * 2 + 0] = rad[0];
-                        radii_buf[i * 2 + 1] = rad[1];
-                    }
-                    memset(params, 0, sizeof params);
-                    g_ld_gse_compute(params, rect_buf, radii_buf);
-                    memcpy(&n_new, params, sizeof n_new);
-                    if (!isfinite(n_new) || !(n_new > 2.0f)) n_new = 5.0f;
-                    ld_gse_cache_store(w, h, rad[0], rad[1], params, n_new);
-                }
-                memcpy(rec + LD_GSE_OFF_PARAMS, params, LD_GSE_PARAMS_SIZE);
-                memcpy(rec + LD_GSE_OFF_N, &n_new, sizeof n_new);
-                patched = 1;
-            }
-        }
-    }
-
     enum ld_glass_kind prev_kind = g_ld_gse_tls_kind;
-    if (glass_kind == LD_GLASS_KIND_NONE && rec != NULL) {
-        if (dock) glass_kind = LD_GLASS_KIND_DOCK;
-        else if (fmaxf(w, h) > 1.0f && fmaxf(w, h) < 115.0f) glass_kind = LD_GLASS_KIND_SMALL_ICON;
+    int prev_known = g_ld_gse_tls_kind_known;
+    enum ld_glass_kind glass_kind = LD_GLASS_KIND_NONE;
+    int kind_known = 0;
+    {
+        unsigned call = __atomic_fetch_add(&g_ld_gse_calls, 1u, __ATOMIC_RELAXED);
+        uintptr_t canvas = (uintptr_t)self;
+        uint8_t *rec = NULL;
+        unsigned kind = 0;
+        uint64_t base_idx = 0, count = 0;
+        float rect[4] = {0, 0, 0, 0};
+        float rad[2] = {0, 0};
+        float quad[4] = {0, 0, 0, 0};
+        float n_old = -1.0f;
+        int dock = 0, patched = 0;
+        float w = 0, h = 0;
+
+        if (canvas) {
+            base_idx = *(const uint64_t *)(canvas + 0x138);
+            count = *(const uint64_t *)(canvas + 0x140);
+            const uint64_t *pages = *(const uint64_t *const *)(canvas + 0x120);
+            if (count > 0 && count < 0x100000u && pages) {
+                uint64_t max_walk = count < 4u ? count : 4u;
+                for (uint64_t step = 0; step < max_walk; step++) {
+                    uint64_t idx = base_idx + count - 1u - step;
+                    uint64_t page = pages[idx >> 4];
+                    if (!page) continue;
+                    uint8_t *cand = (uint8_t *)page + (unsigned)(idx & 0xfu) * LD_GSE_REC_SIZE;
+                    unsigned ckind = cand[LD_GSE_OFF_KIND];
+                    float crad[2] = {0, 0};
+                    memcpy(crad, cand + LD_GSE_OFF_RADII, sizeof crad);
+                    if (step == 0 || (ckind == 1 && (crad[0] > 0.5f || crad[1] > 0.5f))) {
+                        rec = cand;
+                        kind = ckind;
+                        memcpy(rect, rec + LD_GSE_OFF_RECT, sizeof rect);
+                        memcpy(rad, crad, sizeof rad);
+                        memcpy(quad, rec + LD_GSE_OFF_QUAD, sizeof quad);
+                        memcpy(&n_old, rec + LD_GSE_OFF_N, sizeof n_old);
+                        dock = ld_gse_rect_is_dock(rect, &w, &h);
+                        if (ckind == 1 && (crad[0] > 0.5f || crad[1] > 0.5f)) break;
+                    }
+                }
+            }
+        }
+
+        (void)call;
+        (void)base_idx;
+        (void)count;
+        /* 对所有圆角矩形或超椭圆记录（kind==1，半径>0）按组件圆角更新并合成超椭圆参数。 */
+        if (rec && kind == 1 && (rad[0] > 0.5f || rad[1] > 0.5f) && g_ld_gse_compute) {
+            float wg_c = g_ld_gse_widget_corner;
+            glass_kind = ld_gse_classify_rect(w, h, rad[0], rad[1], dock, wg_c);
+            kind_known = 1;
+            if (!g_ld_gse_logonly) {
+                float min_dim = fminf(w, h);
+                float max_dim = fmaxf(w, h);
+                int radius_overridden = 0;
+                float lf_c = g_ld_gse_large_folder_corner;
+                float lf_2x1_c = g_ld_gse_large_folder_2x1_corner;
+                float target_r = 0.0f;
+                if (glass_kind == LD_GLASS_KIND_LARGE_FOLDER_2X1) {
+                    target_r = lf_2x1_c > 0.0f ? lf_2x1_c : lf_c;
+                } else if (glass_kind == LD_GLASS_KIND_LARGE_FOLDER) {
+                    target_r = lf_c;
+                } else if (glass_kind == LD_GLASS_KIND_WIDGET) {
+                    target_r = wg_c;
+                }
+                if (target_r > 0.0f) {
+                    float r_ov = fminf(target_r, min_dim * 0.5f);
+                    rad[0] = rad[1] = r_ov;
+                    quad[0] = quad[1] = quad[2] = quad[3] = r_ov;
+                    memcpy(rec + LD_GSE_OFF_RADII, rad, sizeof rad);
+                    memcpy(rec + LD_GSE_OFF_QUAD, quad, sizeof quad);
+                    radius_overridden = 1;
+                }
+                if (glass_kind != LD_GLASS_KIND_CIRCULAR && glass_kind != LD_GLASS_KIND_WIDGET &&
+                    (dock || max_dim >= 115.0f) &&
+                    (!(n_old > 2.0f) || radius_overridden)) {
+                    __attribute__((aligned(16))) uint8_t params[LD_GSE_PARAMS_SIZE];
+                    float n_new = 0.0f;
+                    if (!ld_gse_cache_lookup(w, h, rad[0], rad[1], params, &n_new)) {
+                        __attribute__((aligned(16))) float rect_buf[4];
+                        __attribute__((aligned(16))) float radii_buf[8];
+                        memcpy(rect_buf, rec + LD_GSE_OFF_RECT, sizeof rect_buf);
+                        for (int i = 0; i < 4; i++) {
+                            radii_buf[i * 2 + 0] = rad[0];
+                            radii_buf[i * 2 + 1] = rad[1];
+                        }
+                        memset(params, 0, sizeof params);
+                        g_ld_gse_compute(params, rect_buf, radii_buf);
+                        memcpy(&n_new, params, sizeof n_new);
+                        if (!isfinite(n_new) || !(n_new > 2.0f)) n_new = 5.0f;
+                        ld_gse_cache_store(w, h, rad[0], rad[1], params, n_new);
+                    }
+                    memcpy(rec + LD_GSE_OFF_PARAMS, params, LD_GSE_PARAMS_SIZE);
+                    memcpy(rec + LD_GSE_OFF_N, &n_new, sizeof n_new);
+                    patched = 1;
+                }
+            }
+        }
+
+        if (glass_kind == LD_GLASS_KIND_NONE && rec != NULL) {
+            if (dock) glass_kind = LD_GLASS_KIND_DOCK;
+            else if (fmaxf(w, h) > 1.0f && fmaxf(w, h) < 115.0f) glass_kind = LD_GLASS_KIND_SMALL_ICON;
+        }
+        g_ld_gse_tls_kind = glass_kind;
+        g_ld_gse_tls_kind_known = kind_known;
+        (void)patched;
     }
-    g_ld_gse_tls_kind = glass_kind;
 
     void *ret = NULL;
     if (g_ld_gse_orig_dhm)
         ret = ((ld_gse_dhm_fn)g_ld_gse_orig_dhm)(self, a1, a2, a3,
                                                  a4, a5, a6, a7, a8);
     g_ld_gse_tls_kind = prev_kind;
-    (void)patched;
+    g_ld_gse_tls_kind_known = prev_known;
     return ret;
 }
 

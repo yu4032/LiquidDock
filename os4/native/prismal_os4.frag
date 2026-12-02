@@ -283,6 +283,11 @@ float optical27BlurRamp(float depth, float reach) {
     return clamp(1.0 - 0.43 * a - 0.33 * b - 0.24 * c, 0.0, 1.0);
 }
 
+float fastAcos01(float x) {
+    float y = ((-0.0187293 * x + 0.0742610) * x - 0.2121144) * x + 1.5707288;
+    return sqrt(max(1.0 - x, 0.0)) * y;
+}
+
 vec2 backdropUv(vec2 screenUv, vec2 offset) {
     vec2 s = max(ubo.p_backdropSampleScale, vec2(0.01));
     vec2 scaled = (screenUv - 0.5) / s + 0.5;
@@ -371,6 +376,10 @@ void main() {
         distMask = sdContinuousGlassPre(pPx, halfSz, cgR, cgN, gradP);
         sdKy = distMask;
         os4SdfGradient = vec2(gradP.x, -gradP.y);
+    } else if (ubo.p_sminSmoothing <= 0.0) {
+        distMask = sdLegacyRoundedRect(cKy, halfSz, cr);
+        sdKy = distMask;
+        os4SdfGradient = gradLegacyRoundedRect(cKy, halfSz, cr);
     } else {
         distMask = sdLegacyRoundBox(pPx, halfSz, cr, ubo.p_sminSmoothing);
         sdKy = sdLegacyRoundedRect(cKy, halfSz, cr);
@@ -512,7 +521,8 @@ void main() {
     vec2 gradHSig = vec2(os4SdfGradient.x, -os4SdfGradient.y) * dhdd;
 
     float gradRadius = min(cr * 1.5, minDim);
-    vec2 gradLens = contCorners ? os4SdfGradient : gradLegacyRoundedRect(cKy, halfSz, gradRadius);
+    vec2 gradLens = (contCorners || (gradRadius == cr && ubo.p_sminSmoothing <= 0.0))
+        ? os4SdfGradient : gradLegacyRoundedRect(cKy, halfSz, gradRadius);
 
     float innerReach = max(minDim - cr * 0.42, minDim * 0.22);
     innerReach += refractionHeight * (1.0 + 0.25 * dome);
@@ -521,37 +531,40 @@ void main() {
     float tShell = 1.0 - tDeep;
 
     float meniscusBand = smoothstep(0.0, 0.12, tShell);
-    float hDome = (pow(tShell, 0.38) + 0.10 * pow(tShell, 2.8)) * meniscusBand;
+    float domeW = dome * (0.74 + 0.26 * smoothstep(0.12, 0.94, tShell));
+    float hDome = (domeW > 0.001 && tShell > 0.0001)
+        ? ((pow(tShell, 0.38) + 0.10 * pow(tShell, 2.8)) * meniscusBand) : 0.0;
     float coreBlend = smoothstep(0.0, 0.38, tDeep);
     float hSlab = mix(hSig * (0.58 + 0.42 * coreBlend), hSig, 0.4 + 0.6 * (1.0 - dome));
-    float domeW = dome * (0.74 + 0.26 * smoothstep(0.12, 0.94, tShell));
     float edgeRound = 1.0 - smoothstep(0.72, 1.0, tShell);
     float height = clamp(mix(hSlab, hDome, domeW) * (0.84 + 0.16 * meniscusBand + 0.08 * edgeRound), 0.0, 1.0);
 
     vec2 outward = (length(gradLens) > 1e-4) ? normalize(gradLens) : vec2(0.0, 1.0);
-    vec3 os4EdgeNormal3 = normalize(vec3(os4SdfGradient, 1.0));
     float shellCurv = smoothstep(0.0, 1.0, tShell);
     vec2 gCap = outward * (-shellCurv * (0.38 / max(minDim, 8.0))) * meniscusBand * edgeRound;
     vec2 gradH = mix(gradHSig, gCap, domeW);
 
     vec3 N = normalize(vec3(-gradH.x * ubo.p_normalStrength, -gradH.y * ubo.p_normalStrength, 1.0));
-    float menW = clamp(edgeDist / tw, 0.0, 1.0);
-    float menCirc = sqrt(max(0.0, 1.0 - menW * menW));
-    vec3 N_meniscus = normalize(vec3(-outward * menCirc * 0.95, 0.26 + 0.74 * menW));
     float menBlend = smoothstep(tw * 0.42 * opticalEdgeScale, 0.0, edgeDist) * smoothstep(-4.0, 0.0, distMask) * 0.62;
     menBlend *= mix(1.0, 0.15, smallGlass);
-    N = normalize(mix(N, N_meniscus, menBlend));
+    if (menBlend > 0.001) {
+        float menW = clamp(edgeDist / tw, 0.0, 1.0);
+        float menCirc = sqrt(max(0.0, 1.0 - menW * menW));
+        vec3 N_meniscus = normalize(vec3(-outward * menCirc * 0.95, 0.26 + 0.74 * menW));
+        N = normalize(mix(N, N_meniscus, menBlend));
+    }
 
     // Fresnel
-    vec3 V = vec3(0.0, 0.0, 1.0);
-    float cosVN = clamp(dot(N, V), 0.0, 1.0);
+    float cosVN = clamp(N.z, 0.0, 1.0);
     float r0 = ubo.p_invariantFresnelR0;
     float silW = clamp(minDim * 0.12 * opticalEdgeScale, 2.5, 34.0);
     float edgeSil = smoothstep(silW, 0.0, edgeDist) * smoothstep(-4.5, 0.0, distMask);
     float tiltW = clamp(length(N.xy) * 2.4, 0.0, 1.0);
     float grazingW = clamp(edgeSil * 0.94 + tiltW * 0.55, 0.0, 1.0);
     float cosVNrim = mix(cosVN, max(0.04, cosVN * 0.22 + 0.07 * tiltW), grazingW);
-    float F = r0 + (1.0 - r0) * pow(1.0 - cosVNrim, 5.0);
+    float oneMinusCos = 1.0 - cosVNrim;
+    float omc2 = oneMinusCos * oneMinusCos;
+    float F = r0 + (1.0 - r0) * (omc2 * omc2 * oneMinusCos);
     float fresCtl = clamp(ubo.p_fresnelReflect, 0.0, 5.0);
 
     // PrismalSingleEdgeShader: single monotonic SDF edge lens
@@ -610,19 +623,24 @@ void main() {
     color = applyVibrancy(color, ubo.p_vibrancy);
 
     // Body Fresnel reflection
-    vec2 gDir = normalize(gradLens + vec2(1e-4));
-    float edgeG = reflShell * pow(1.0 - cosVNrim, 1.35) * mix(0.07, 0.62, F);
-    edgeG *= mix(0.72, 0.38, smallGlass);
-    float reflW = min(0.9, edgeG * (0.1 + fresCtl * 0.46) * (0.28 + 0.72 * height));
-    if (reflW > 0.002) {
-        vec2 reflDeltaPx = gDir * (4.0 + 38.0 * pow(1.0 - cosVNrim, 1.25) + length(N.xy) * 14.0) * pxNorm;
-        vec2 reflUv = clamp(uvCenter + kyToUv * reflDeltaPx, vec2(0.001), vec2(0.999));
-        vec3 reflSample = sampleBodyBackdrop(reflUv, useBlur, hasSharpTex);
-        color = mix(color, reflSample, reflW);
+    float edgeG = 0.0;
+    if (reflShell > 0.0005) {
+        edgeG = reflShell * pow(oneMinusCos, 1.35) * mix(0.07, 0.62, F);
+        edgeG *= mix(0.72, 0.38, smallGlass);
+        float reflW = min(0.9, edgeG * (0.1 + fresCtl * 0.46) * (0.28 + 0.72 * height));
+        if (reflW > 0.002) {
+            vec2 gDir = normalize(gradLens + vec2(1e-4));
+            vec2 reflDeltaPx = gDir * (4.0 + 38.0 * pow(oneMinusCos, 1.25) + length(N.xy) * 14.0) * pxNorm;
+            vec2 reflUv = clamp(uvCenter + kyToUv * reflDeltaPx, vec2(0.001), vec2(0.999));
+            vec3 reflSample = sampleBodyBackdrop(reflUv, useBlur, hasSharpTex);
+            color = mix(color, reflSample, reflW);
+        }
     }
 
     // PrismalOpticalEdgeShader: narrow sharp-backdrop meniscus reflection along OS4 SDF normal
     float os4ReflectionWeight = clamp(os4EdgeMask * max(ubo.p_os4EdgeParams.z, 0.0), 0.0, 1.0);
+    vec3 os4EdgeNormal3 = (os4ReflectionWeight > 0.001 || os4EdgeMask > 0.001 || showNormals)
+        ? normalize(vec3(os4SdfGradient, 1.0)) : vec3(0.0, 0.0, 1.0);
     if (os4ReflectionWeight > 0.001) {
         float os4DefaultReflectOffsetPx = clamp(ubo.p_glassThickness * 0.38, 4.0, 14.0);
         float os4ReflectOffsetPx = ubo.p_os4EdgeParams.y > 0.0 ? ubo.p_os4EdgeParams.y : os4DefaultReflectOffsetPx;
@@ -632,20 +650,26 @@ void main() {
     }
 
     // Sky haze
-    vec3 skyHaze = vec3(0.88, 0.93, 1.02);
-    float skyW = min(0.62, edgeG * pow(1.0 - cosVNrim, 1.2) * (0.04 + fresCtl * 0.28) * (0.28 + 0.72 * height));
-    skyW *= mix(0.68, 0.32, smallGlass);
-    color = mix(color, mix(color, skyHaze, 0.55 + 0.1 * fresCtl), skyW);
+    if (edgeG > 0.0005) {
+        vec3 skyHaze = vec3(0.88, 0.93, 1.02);
+        float skyW = min(0.62, edgeG * pow(oneMinusCos, 1.2) * (0.04 + fresCtl * 0.28) * (0.28 + 0.72 * height));
+        skyW *= mix(0.68, 0.32, smallGlass);
+        if (skyW > 0.0005) {
+            color = mix(color, mix(color, skyHaze, 0.55 + 0.1 * fresCtl), skyW);
+        }
+    }
 
     // Brightness + glass tint + inner shadow
     color *= ubo.p_brightness;
     color = mix(color, color * ubo.p_glassColor.rgb, ubo.p_glassColor.a);
 
     float shadowFalloff = avgDim * ubo.p_miscParams.x;
-    float innerShadow = 1.0 - smoothstep(0.0, max(shadowFalloff, 1.0), edgeDist);
-    innerShadow = pow(innerShadow, 2.35) * 0.62 * (0.22 + height * 0.68);
-    innerShadow *= 1.0 - smoothstep(0.0, clamp(minDim * 0.05, 0.6, 3.5), edgeDist) * 0.55;
-    color = mix(color, ubo.p_shadowColor.rgb * 0.25, innerShadow * ubo.p_shadowColor.a);
+    if (ubo.p_shadowColor.a > 0.001 && edgeDist < shadowFalloff) {
+        float innerShadow = 1.0 - smoothstep(0.0, max(shadowFalloff, 1.0), edgeDist);
+        innerShadow = pow(innerShadow, 2.35) * 0.62 * (0.22 + height * 0.68);
+        innerShadow *= 1.0 - smoothstep(0.0, clamp(minDim * 0.05, 0.6, 3.5), edgeDist) * 0.55;
+        color = mix(color, ubo.p_shadowColor.rgb * 0.25, innerShadow * ubo.p_shadowColor.a);
+    }
 
     // PrismalOpticalEdgeShader: OS4 directional rim lighting (replaces legacy specular/litRim/oppRim)
     float os4SoftLight = 0.0;
@@ -654,8 +678,8 @@ void main() {
         float os4MainFacing = max(dot(os4EdgeNormal3, os4LightDir3), 0.0);
         float os4OppositeFacing = max(dot(vec3(-os4EdgeNormal3.xy, os4EdgeNormal3.z), os4LightDir3), 0.0);
         float os4AngleRange = max(ubo.p_os4LightParams.x, 0.05);
-        float os4MainAngle = acos(clamp(os4MainFacing, 0.0, 1.0));
-        float os4OppositeAngle = acos(clamp(os4OppositeFacing, 0.0, 1.0));
+        float os4MainAngle = fastAcos01(clamp(os4MainFacing, 0.0, 1.0));
+        float os4OppositeAngle = fastAcos01(clamp(os4OppositeFacing, 0.0, 1.0));
         float os4MainFalloff = max(1.0 - os4MainAngle / (3.14159265 * os4AngleRange), 0.0);
         float os4OppositeFalloff = max(1.0 - os4OppositeAngle / (3.14159265 * os4AngleRange), 0.0);
         float os4Directional = os4MainFacing * max(ubo.p_os4LightParams.y, 0.0) * os4MainFalloff
@@ -669,7 +693,9 @@ void main() {
     // Caustics (disabled during motion, matching 2.7.9 PrismalRenderer.transientQualityActive)
     if (!inMotion && ubo.p_caustics > 0.001) {
         float causticDot = dot(normalize(vec3(gradH * ubo.p_normalStrength, 0.45)), ubo.p_invariantLightPrimary);
-        float caust = pow(max(causticDot, 0.0), 7.0) * ubo.p_caustics * height;
+        float c1 = max(causticDot, 0.0);
+        float c2 = c1 * c1;
+        float caust = (c2 * c2 * c2 * c1) * ubo.p_caustics * height;
         color += caust * vec3(1.0, 0.96, 0.90);
     }
 
@@ -754,13 +780,21 @@ void main() {
     vec3 glassAndGlintPremul = OPTICAL_SPECULAR_RGB * innerHighlightAlpha
             + ringShadedGlass * glassAlpha * (1.0 - innerHighlightAlpha);
 
-    vec3 outlineRgb = shadeOpticalMeniscus(edgeTransmission, opticalDark, opticalSpec);
-    float glassWithOutlineAlpha = outlineAlpha + glassAndGlintAlpha * (1.0 - outlineAlpha);
-    vec3 glassWithOutlinePremul = outlineRgb * outlineAlpha + glassAndGlintPremul * (1.0 - outlineAlpha);
-    float finalAlpha = glassWithOutlineAlpha + exteriorShadowAlpha * (1.0 - glassWithOutlineAlpha);
-    vec3 finalPremul = glassWithOutlinePremul
-            + optical27Grade(ubo.p_castShadowColor.rgb, vec3(0.96), vec3(0.0))
-            * exteriorShadowAlpha * (1.0 - glassWithOutlineAlpha);
+    float glassWithOutlineAlpha = glassAndGlintAlpha;
+    vec3 glassWithOutlinePremul = glassAndGlintPremul;
+    if (outlineAlpha > 0.001) {
+        vec3 outlineRgb = shadeOpticalMeniscus(edgeTransmission, opticalDark, opticalSpec);
+        glassWithOutlineAlpha = outlineAlpha + glassAndGlintAlpha * (1.0 - outlineAlpha);
+        glassWithOutlinePremul = outlineRgb * outlineAlpha + glassAndGlintPremul * (1.0 - outlineAlpha);
+    }
+    float finalAlpha = glassWithOutlineAlpha;
+    vec3 finalPremul = glassWithOutlinePremul;
+    if (exteriorShadowAlpha > 0.001) {
+        finalAlpha = glassWithOutlineAlpha + exteriorShadowAlpha * (1.0 - glassWithOutlineAlpha);
+        finalPremul = glassWithOutlinePremul
+                + optical27Grade(ubo.p_castShadowColor.rgb, vec3(0.96), vec3(0.0))
+                * exteriorShadowAlpha * (1.0 - glassWithOutlineAlpha);
+    }
     vec3 finalRgb = finalPremul / max(finalAlpha, 0.0001);
     if (backlitStrength > 0.0 && innerHighlightAlpha > 0.001 && surfaceDistance < 0.0) {
         float glintTauPx = clamp(backlitWidthPx * 0.55 + 0.65, 0.85, 2.0);

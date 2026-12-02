@@ -37,6 +37,7 @@ static uint32_t g_ws_sc_info_off[4] __attribute__((used)) = { 0x157u, 0x157u, 0x
 static uint32_t g_ws_sc_cont_off[4] __attribute__((used)) = { 0x47u, 0x47u, 0x47u, 0x47u };
 static __thread int64_t g_sc_dim_cont[LD_WS_SHADOW_MAX];
 static __thread uint8_t g_sc_dim_cont_valid[LD_WS_SHADOW_MAX];
+static int g_sc_dim_active __attribute__((used));
 static int g_dock_icon_scale_installed __attribute__((used));
 
 static inline double ld_dock_icon_ratio(int *is_laptop_out, int *dock_pct_out)
@@ -236,13 +237,32 @@ __attribute__((used)) static void ld_post_sc_dim_1(struct ld_ws_ctx *c) { ld_pos
 __attribute__((used)) static void ld_post_sc_dim_2(struct ld_ws_ctx *c) { ld_post_sc_dim_site(c, 2u); }
 __attribute__((used)) static void ld_post_sc_dim_3(struct ld_ws_ctx *c) { ld_post_sc_dim_site(c, 3u); }
 
+#define LD_DIS_GATED_SC_DIM(name, inner, gate, orig) \
+__attribute__((naked, used)) static void name(void) { \
+    __asm__ volatile( \
+        "adrp x16, " #gate "\n" \
+        "add  x16, x16, :lo12:" #gate "\n" \
+        "ldar w16, [x16]\n" \
+        "cbz  w16, 1f\n" \
+        "b    " #inner "\n" \
+        "1:\n" \
+        "adrp x16, " #orig "\n" \
+        "ldr  x16, [x16, :lo12:" #orig "]\n" \
+        "br   x16\n" \
+    ); \
+}
+
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_icon_scale, ld_post_dock_icon_scale, g_orig_dock_icon_scale)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_w, ld_post_dock_item_dim, g_orig_dock_item_w)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_h, ld_post_dock_item_dim, g_orig_dock_item_h)
-LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_0, ld_pre_sc_dim_0, ld_post_sc_dim_0, g_orig_sc_dim_0)
-LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_1, ld_pre_sc_dim_1, ld_post_sc_dim_1, g_orig_sc_dim_1)
-LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_2, ld_pre_sc_dim_2, ld_post_sc_dim_2, g_orig_sc_dim_2)
-LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_3, ld_pre_sc_dim_3, ld_post_sc_dim_3, g_orig_sc_dim_3)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_0_inner, ld_pre_sc_dim_0, ld_post_sc_dim_0, g_orig_sc_dim_0)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_1_inner, ld_pre_sc_dim_1, ld_post_sc_dim_1, g_orig_sc_dim_1)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_2_inner, ld_pre_sc_dim_2, ld_post_sc_dim_2, g_orig_sc_dim_2)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_3_inner, ld_pre_sc_dim_3, ld_post_sc_dim_3, g_orig_sc_dim_3)
+LD_DIS_GATED_SC_DIM(repl_sc_dim_0, repl_sc_dim_0_inner, g_sc_dim_active, g_orig_sc_dim_0)
+LD_DIS_GATED_SC_DIM(repl_sc_dim_1, repl_sc_dim_1_inner, g_sc_dim_active, g_orig_sc_dim_1)
+LD_DIS_GATED_SC_DIM(repl_sc_dim_2, repl_sc_dim_2_inner, g_sc_dim_active, g_orig_sc_dim_2)
+LD_DIS_GATED_SC_DIM(repl_sc_dim_3, repl_sc_dim_3_inner, g_sc_dim_active, g_orig_sc_dim_3)
 
 /* Verify ShortCutCommonMixin.launcherIconWidth/Height prologue and decode
  * ctrl_info_off & info_container_off (no mid-function site scanning). */
@@ -321,6 +341,11 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
             }
         }
     }
+    int any_pct = (g_home_options.icon_size_enabled &&
+                   (g_home_options.icon_size_percent != 100 ||
+                    g_home_options.dock_icon_size_percent != 100 ||
+                    g_home_options.ws_dock_icon_size_percent != 100)) ? 1 : 0;
+    __atomic_store_n(&g_sc_dim_active, any_pct, __ATOMIC_RELEASE);
     g_dock_icon_scale_installed = ok;
     ld_blog("dock_icon_size: installed %d prologue hooks (item=%zu sc=%zu info=[0x%x,0x%x,0x%x,0x%x] cont=0x%x)",
             ok, item_idx, sc_idx,

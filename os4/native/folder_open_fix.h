@@ -638,6 +638,16 @@ static bool ld_fof_compute_geom(const struct ld_dart_context *ctx, uintptr_t fgv
         }
     }
 
+    static __thread int cache_valid;
+    static __thread int cache_cols;
+    static __thread double cache_cross_s, cache_rw, cache_rh, cache_avail_w, cache_hpad;
+    static __thread struct ld_fof_geom cache_geom;
+    if (cache_valid && cache_cols == cols && cache_cross_s == cross_s &&
+        cache_rw == rw && cache_rh == rh && cache_avail_w == avail_w && cache_hpad == hpad) {
+        *out = cache_geom;
+        return true;
+    }
+
     double max_grid_w = avail_w - 2.0 * (hpad + 1.0);
     double spacing_total = (double)(cols - 1) * cross_s;
     double raw_grid_w = (double)cols * rw + spacing_total;
@@ -663,6 +673,14 @@ static bool ld_fof_compute_geom(const struct ld_dart_context *ctx, uintptr_t fgv
     out->grid_width = gw;
     out->grid_left_margin = lm;
     out->scaled = scaled;
+    cache_cols = cols;
+    cache_cross_s = cross_s;
+    cache_rw = rw;
+    cache_rh = rh;
+    cache_avail_w = avail_w;
+    cache_hpad = hpad;
+    cache_geom = *out;
+    cache_valid = 1;
     return true;
 }
 

@@ -203,6 +203,144 @@ internal object Os4GlassSymbols {
         "_DockBackgroundViewState._syncSpringToTarget",
         "GlobalHotseatWindowManager._buildDockLayout",
     )
+    private val workstationAllAppsIndSpecs = listOf(
+        "LauncherIndicatorState._buildAllAppsIndicator" to 0x98L,
+    )
+    private val workstationPageFieldSymbolNames = listOf(
+        "GridOccupancyController._processScreenList",
+        "DataClassifier.addSingleItemsInScreenRegionCellItems",
+        "LaptopWorkspaceGetxController.isQuickCallScreenShowing",
+        "RxList.value",
+    )
+    private val widgetGeometrySymbolNames = listOf(
+        "WidgetContainerWidget.widgetContainerHeight",
+        "MiuiWidgetGetxController.initWidgetSize",
+        "GridController.getMiuiWidgetSizeSpec",
+    )
+    private val folderLayoutSyncSymbolNames = listOf(
+        "FolderLayoutStrategy.calItemSize",
+        "FolderIconGetxController.putIfAbsent",
+        "FolderIconGetxController.newPaddingHorizontal",
+        "FolderIconGetxController.newPaddingVertical",
+        "FolderLayoutStrategy.getPreviewItemInfo",
+    )
+    private val folderOpenFixSymbolSpecs = listOf(
+        "FolderGridViewGetxController.folderCellWidth" to 64L,
+        "FolderGridViewGetxController.folderCellHeight" to 64L,
+        "FolderGridViewGetxController._calibrateItemCellHeight" to 512L,
+        "FolderClingGetxController.calGridItemPosition" to 512L,
+        "FolderClingGetxController.calcPositionForCellX" to 512L,
+        "FolderAnimController._refreshCachedGridParams" to 512L,
+    )
+    private val folderPreviewDimSymbolSpecs = listOf(
+        "BigFolderCommonStrategy.previewItemWidth" to 8L,
+        "BigFolderCommonStrategy.previewItemHeight" to 8L,
+    )
+    private val shortcutBlurSymbolNames = listOf(
+        "BlurLayerParams.getShortcutShowParams",
+        "BlurUtilities.getShortcutMenuBlurRadiusPx",
+    )
+    private val wsAllAppsBlurSymbolNames = listOf(
+        "LaptopAllAppsBlurBackground.build",
+        "BlurUtilities.fastBlurWhenEnterOrExitAllApps",
+        "BlurUtilities.fastBlur",
+    )
+    private val singleExtraSymbolNames = listOf(
+        "HotSeatsConstants2.hotSeatsMarginBottom",
+        "HotseatLayerGetxController.calHotseatOffsetY",
+        "AllAppsTransitionController.isShowAllApps=",
+        "AnimatorPlaybackController.updateShowAllAppsState",
+        "LaptopWorkspaceGetxController.pageChanged",
+        "LaptopWorkspaceGetxController.jumpToPage",
+        "DrawerViewBlurController.updateProgress",
+        "_DockBackgroundViewState._scheduleBlurDegrade",
+        "enablePassBlurBetterDownForView",
+        "RoundedCornerEnforcementUtils.computeEnforcedRadius",
+        "FolderClingBlurController._setFolderClingBlur",
+        "MirrorIconManager.onDockVisible",
+        "MamlWidgetGetxController.computeRoundedCornersRadius",
+        "HotSeatsConstants2.mHotSeatsScale",
+        "HotseatLayerGetxControllerPadNew.getItemActualWidth",
+        "HotseatLayerGetxControllerPadNew._getItemActualWidth",
+        "HotseatLayerGetxControllerPadNew.getItemActualHeight",
+        "HotseatLayerGetxControllerPadNew._getItemActualHeight",
+        "ShortCutCommonMixin.launcherIconWidth",
+        "ShortCutCommonMixin.launcherIconHeight",
+    )
+
+    private val queryIndexSchema by lazy {
+        val exact = HashSet<String>(256)
+        val wildcards = ArrayList<Pair<String, String>>(4)
+        fun registerSpec(spec: String) {
+            if ('|' !in spec && '*' !in spec) {
+                exact.add(spec)
+                return
+            }
+            for (alt in spec.split('|')) {
+                if ('*' !in alt) {
+                    exact.add(alt)
+                } else {
+                    val star = alt.indexOf('*')
+                    wildcards.add(alt.substring(0, star) to alt.substring(star + 1))
+                }
+            }
+        }
+        names.forEach(::registerSpec)
+        pipelineNames.forEach(::registerSpec)
+        renderGateNames.forEach(::registerSpec)
+        exact.add(PASS_BLUR_SUPPORTED)
+        exact.add(RECENTS_BLUR_RADIUS)
+        exact.add(RECENTS_HOME_HOLD_PARAMS)
+        layoutSymbolNames.forEach(::registerSpec)
+        exact.add(HOME_MARGIN_CURRENT_CONFIG)
+        exact.add(FOLDER_CORNER_DRAG_TARGET)
+        exact.add(GETSTREAM_ADD_TARGET)
+        exact.add(WIDGET_RESIZE_CLEAR_TARGET)
+        folderPadBypassTargets.forEach { (n, _) -> registerSpec(n) }
+        widgetResizeSymbolNames.forEach(::registerSpec)
+        widgetScaleSymbolNames.forEach(::registerSpec)
+        remoteViewsSymbolNames.forEach(::registerSpec)
+        remoteViewsExtraSymbolNames.forEach(::registerSpec)
+        folderGridSymbolNames.forEach(::registerSpec)
+        folderSizeSymbolNames.forEach(::registerSpec)
+        folderTitleAnimSymbolNames.forEach(::registerSpec)
+        glassScopeSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
+        widgetGlassSymbolNames.forEach(::registerSpec)
+        iconGlassSymbolNames.forEach(::registerSpec)
+        dividerSymbolNames.forEach(::registerSpec)
+        homeOptSymbolNames.forEach(::registerSpec)
+        layoutExtraSymbolNames.forEach(::registerSpec)
+        workstationSymbolNames.forEach(::registerSpec)
+        workstationAllAppsIndSpecs.forEach { (n, _) -> registerSpec(n) }
+        workstationPageFieldSymbolNames.forEach(::registerSpec)
+        widgetGeometrySymbolNames.forEach(::registerSpec)
+        folderLayoutSyncSymbolNames.forEach(::registerSpec)
+        folderOpenFixSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
+        folderPreviewDimSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
+        shortcutBlurSymbolNames.forEach(::registerSpec)
+        wsAllAppsBlurSymbolNames.forEach(::registerSpec)
+        singleExtraSymbolNames.forEach(::registerSpec)
+        val hashes = HashSet<Int>(exact.size * 2)
+        var minLen = Int.MAX_VALUE
+        var maxLen = 0
+        for (s in exact) {
+            hashes.add(s.hashCode())
+            if (s.length < minLen) minLen = s.length
+            if (s.length > maxLen) maxLen = s.length
+        }
+        val wcDistinct = wildcards.distinct()
+        val wcPrefixes = wcDistinct.map { it.first }.distinct()
+        QuerySchema(exact, hashes, minLen, maxLen, wcDistinct, wcPrefixes)
+    }
+
+    private class QuerySchema(
+        val exactNames: Set<String>,
+        val exactHashes: Set<Int>,
+        val minLen: Int,
+        val maxLen: Int,
+        val wildcards: List<Pair<String, String>>,
+        val wildcardPrefixes: List<String>,
+    )
 
     data class ResolvedTargets(
         val glass: String,
@@ -297,132 +435,44 @@ internal object Os4GlassSymbols {
             }
             out.toByteArray()
         }
-        val glass = fromMiniElf(mini).orEmpty()
-        val (layoutTargets, homeMarginTarget, rvTargets) = fromMiniElfExtras(mini)
-        val folderTarget = fromMiniElfSingle(mini, FOLDER_CORNER_DRAG_TARGET)
-        val folderPadTargets = fromMiniElfPadBypass(mini)
-        val folderSizeTargets = fromMiniElfSymbolList(mini, folderSizeSymbolNames)
-        val folderTitleAnimTargets = fromMiniElfSymbolList(mini, folderTitleAnimSymbolNames)
-        val widgetResizeTargets = fromMiniElfSymbolList(mini, widgetResizeSymbolNames)
-        val folderGridTargets = fromMiniElfSymbolList(mini, folderGridSymbolNames)
-        val getStreamAddTarget = fromMiniElfSingle(mini, GETSTREAM_ADD_TARGET)
-        val glassScopeTargets = fromMiniElfSymbolSpecs(mini, glassScopeSymbolSpecs)
-        val widgetGlassTargets = fromMiniElfSymbolList(mini, widgetGlassSymbolNames)
-        val iconGlassTargets = fromMiniElfSymbolList(mini, iconGlassSymbolNames)
-        val dividerTargets = fromMiniElfSymbolList(mini, dividerSymbolNames)
-        val homeOptTargets = fromMiniElfSymbolList(mini, homeOptSymbolNames)
-        val layoutExtraTargets = fromMiniElfSymbolList(mini, layoutExtraSymbolNames)
-        val widgetResizeClearTarget = fromMiniElfSingle(mini, WIDGET_RESIZE_CLEAR_TARGET)
-        val workstationTargets = fromMiniElfSymbolList(mini, workstationSymbolNames)
-        val workstationAllAppsIndTarget = fromMiniElfSymbolSpecs(
-            mini,
-            listOf("LauncherIndicatorState._buildAllAppsIndicator" to 0x98L),
-        )
-        val workstationHotseatBottomTarget = fromMiniElfSingle(
-            mini,
-            "HotSeatsConstants2.hotSeatsMarginBottom",
-        )
-        val workstationCalOffsetTarget = fromMiniElfSingle(
-            mini,
-            "HotseatLayerGetxController.calHotseatOffsetY",
-        )
-        val workstationAllAppsStateTarget = fromMiniElfSingle(
-            mini,
-            "AllAppsTransitionController.isShowAllApps=",
-        )
-        val workstationAllAppsUpdateStateTarget = fromMiniElfSingle(
-            mini,
-            "AnimatorPlaybackController.updateShowAllAppsState",
-        )
-        val workstationPageChangedTarget = fromMiniElfSingle(
-            mini,
-            "LaptopWorkspaceGetxController.pageChanged",
-        )
-        val workstationJumpToPageTarget = fromMiniElfSingle(
-            mini,
-            "LaptopWorkspaceGetxController.jumpToPage",
-        )
-        val workstationPageFieldTargets = fromMiniElfSymbolList(
-            mini,
-            listOf(
-                "GridOccupancyController._processScreenList",
-                "DataClassifier.addSingleItemsInScreenRegionCellItems",
-                "LaptopWorkspaceGetxController.isQuickCallScreenShowing",
-                "RxList.value",
-            ),
-        )
-        val allAppsBlurTarget = fromMiniElfSingle(
-            mini,
-            "DrawerViewBlurController.updateProgress",
-        )
-        val widgetGeometryTargets = fromMiniElfSymbolList(
-            mini,
-            listOf(
-                "WidgetContainerWidget.widgetContainerHeight",
-                "MiuiWidgetGetxController.initWidgetSize",
-                "GridController.getMiuiWidgetSizeSpec",
-            ),
-        )
-        val blurDegradeTarget = fromMiniElfSingle(
-            mini,
-            "_DockBackgroundViewState._scheduleBlurDegrade",
-        )
-        val blurBetterDownTarget = fromMiniElfSingle(
-            mini,
-            "enablePassBlurBetterDownForView",
-        )
-        val folderLayoutSyncTargets = fromMiniElfSymbolList(
-            mini,
-            listOf(
-                "FolderLayoutStrategy.calItemSize",
-                "FolderIconGetxController.putIfAbsent",
-                "FolderIconGetxController.newPaddingHorizontal",
-                "FolderIconGetxController.newPaddingVertical",
-                "FolderLayoutStrategy.getPreviewItemInfo",
-            ),
-        )
-        val folderOpenFixTargets = fromMiniElfSymbolSpecs(
-            mini,
-            listOf(
-                "FolderGridViewGetxController.folderCellWidth" to 64L,
-                "FolderGridViewGetxController.folderCellHeight" to 64L,
-                "FolderGridViewGetxController._calibrateItemCellHeight" to 512L,
-                "FolderClingGetxController.calGridItemPosition" to 512L,
-                "FolderClingGetxController.calcPositionForCellX" to 512L,
-                "FolderAnimController._refreshCachedGridParams" to 512L,
-            ),
-        )
-        val dockIconSizeTarget = fromMiniElfDockIconTargets(mini)
-        val folderPreviewDimTargets = fromMiniElfSymbolSpecs(
-            mini,
-            listOf(
-                "BigFolderCommonStrategy.previewItemWidth" to 8L,
-                "BigFolderCommonStrategy.previewItemHeight" to 8L,
-            ),
-        )
-        val widgetCornerTarget = fromMiniElfSingle(
-            mini,
-            "RoundedCornerEnforcementUtils.computeEnforcedRadius",
-        )
-        val folderBlurTarget = fromMiniElfSingle(
-            mini,
-            "FolderClingBlurController._setFolderClingBlur",
-        )
-        val shortcutBlurTargets = fromMiniElfSymbolList(
-            mini,
-            listOf(
-                "BlurLayerParams.getShortcutShowParams",
-                "BlurUtilities.getShortcutMenuBlurRadiusPx",
-            ),
-        )
-        val wsAllAppsBlurTarget = fromMiniElfSymbolList(
-            mini,
-            listOf(
-                "LaptopAllAppsBlurBackground.build",
-                "BlurUtilities.fastBlurWhenEnterOrExitAllApps",
-                "BlurUtilities.fastBlur",
-            ),
-        )
+        val idx = buildMiniElfIndex(mini)
+        val glass = fromIndexedGlass(idx).orEmpty()
+        val (layoutTargets, homeMarginTarget, rvTargets) = fromIndexedExtras(idx)
+        val folderTarget = fromIndexedSingle(idx, FOLDER_CORNER_DRAG_TARGET)
+        val folderPadTargets = fromIndexedPadBypass(idx)
+        val folderSizeTargets = fromIndexedSymbolList(idx, folderSizeSymbolNames)
+        val folderTitleAnimTargets = fromIndexedSymbolList(idx, folderTitleAnimSymbolNames)
+        val widgetResizeTargets = fromIndexedSymbolList(idx, widgetResizeSymbolNames)
+        val folderGridTargets = fromIndexedSymbolList(idx, folderGridSymbolNames)
+        val getStreamAddTarget = fromIndexedSingle(idx, GETSTREAM_ADD_TARGET)
+        val glassScopeTargets = fromIndexedSymbolSpecs(idx, glassScopeSymbolSpecs)
+        val widgetGlassTargets = fromIndexedSymbolList(idx, widgetGlassSymbolNames)
+        val iconGlassTargets = fromIndexedSymbolList(idx, iconGlassSymbolNames)
+        val dividerTargets = fromIndexedSymbolList(idx, dividerSymbolNames)
+        val homeOptTargets = fromIndexedSymbolList(idx, homeOptSymbolNames)
+        val layoutExtraTargets = fromIndexedSymbolList(idx, layoutExtraSymbolNames)
+        val widgetResizeClearTarget = fromIndexedSingle(idx, WIDGET_RESIZE_CLEAR_TARGET)
+        val workstationTargets = fromIndexedSymbolList(idx, workstationSymbolNames)
+        val workstationAllAppsIndTarget = fromIndexedSymbolSpecs(idx, workstationAllAppsIndSpecs)
+        val workstationHotseatBottomTarget = fromIndexedSingle(idx, "HotSeatsConstants2.hotSeatsMarginBottom")
+        val workstationCalOffsetTarget = fromIndexedSingle(idx, "HotseatLayerGetxController.calHotseatOffsetY")
+        val workstationAllAppsStateTarget = fromIndexedSingle(idx, "AllAppsTransitionController.isShowAllApps=")
+        val workstationAllAppsUpdateStateTarget = fromIndexedSingle(idx, "AnimatorPlaybackController.updateShowAllAppsState")
+        val workstationPageChangedTarget = fromIndexedSingle(idx, "LaptopWorkspaceGetxController.pageChanged")
+        val workstationJumpToPageTarget = fromIndexedSingle(idx, "LaptopWorkspaceGetxController.jumpToPage")
+        val workstationPageFieldTargets = fromIndexedSymbolList(idx, workstationPageFieldSymbolNames)
+        val allAppsBlurTarget = fromIndexedSingle(idx, "DrawerViewBlurController.updateProgress")
+        val widgetGeometryTargets = fromIndexedSymbolList(idx, widgetGeometrySymbolNames)
+        val blurDegradeTarget = fromIndexedSingle(idx, "_DockBackgroundViewState._scheduleBlurDegrade")
+        val blurBetterDownTarget = fromIndexedSingle(idx, "enablePassBlurBetterDownForView")
+        val folderLayoutSyncTargets = fromIndexedSymbolList(idx, folderLayoutSyncSymbolNames)
+        val folderOpenFixTargets = fromIndexedSymbolSpecs(idx, folderOpenFixSymbolSpecs)
+        val dockIconSizeTarget = fromIndexedDockIconTargets(idx)
+        val folderPreviewDimTargets = fromIndexedSymbolSpecs(idx, folderPreviewDimSymbolSpecs)
+        val widgetCornerTarget = fromIndexedSingle(idx, "RoundedCornerEnforcementUtils.computeEnforcedRadius")
+        val folderBlurTarget = fromIndexedSingle(idx, "FolderClingBlurController._setFolderClingBlur")
+        val shortcutBlurTargets = fromIndexedSymbolList(idx, shortcutBlurSymbolNames)
+        val wsAllAppsBlurTarget = fromIndexedSymbolList(idx, wsAllAppsBlurSymbolNames)
         return ResolvedTargets(
             glass,
             layoutTargets,
@@ -463,143 +513,191 @@ internal object Os4GlassSymbols {
             shortcutBlurTargets,
             wsAllAppsBlurTarget,
             folderTitleAnimTargets,
-            fromMiniElfSingle(mini, "MirrorIconManager.onDockVisible"),
-            fromMiniElfSymbolList(mini, remoteViewsExtraSymbolNames),
+            fromIndexedSingle(idx, "MirrorIconManager.onDockVisible"),
+            fromIndexedSymbolList(idx, remoteViewsExtraSymbolNames),
             run {
-                val base = fromMiniElfSymbolList(mini, widgetScaleSymbolNames)
+                val base = fromIndexedSymbolList(idx, widgetScaleSymbolNames)
                 if (base.isEmpty()) "" else {
-                    val mamlRad = fromMiniElfSingle(mini, "MamlWidgetGetxController.computeRoundedCornersRadius")
+                    val mamlRad = fromIndexedSingle(idx, "MamlWidgetGetxController.computeRoundedCornersRadius")
                     if (mamlRad.isNotEmpty()) "$base,$mamlRad" else base
                 }
             },
         )
     }
 
-    private fun fromMiniElfSymbolSpecs(data: ByteArray, specs: List<Pair<String, Long>>): String {
-        val elf = Elf64(data)
-        val sections = elf.sections()
-        val pairs = specs.mapNotNull { (name, minSize) ->
-            findSingleSymbol(elf, sections, name, minSize = minSize, maxSize = 65536L)
-        }
-        return if (pairs.size == specs.size && pairs.map { it.first }.distinct().size == specs.size) {
-            pairs.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }
-        } else ""
-    }
-
-    private fun fromMiniElfSymbolList(data: ByteArray, names: List<String>): String {
-        val elf = Elf64(data)
-        val sections = elf.sections()
-        val pairs = names.mapNotNull { spec -> findSymbolSpec(elf, sections, spec, maxSize = 65536L) }
-        return if (pairs.size == names.size && pairs.map { it.first }.distinct().size == names.size) {
-            pairs.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }
-        } else ""
-    }
-
-    private fun findSymbolSpec(
-        elf: Elf64,
-        sections: List<Elf64.Section>,
-        spec: String,
-        maxSize: Long = 65536L,
-    ): Pair<Long, Long>? {
-        if ('|' !in spec && '*' !in spec) {
-            return findSingleSymbol(elf, sections, spec, maxSize = maxSize)
-        }
-        for (alt in spec.split('|')) {
-            if ('*' !in alt) {
-                findSingleSymbol(elf, sections, alt, maxSize = maxSize)?.let { return it }
-            } else {
-                val star = alt.indexOf('*')
-                val prefix = alt.substring(0, star)
-                val suffix = alt.substring(star + 1)
-                findFirstPrefixSuffixSymbol(elf, sections, prefix, suffix, maxSize = maxSize)?.let { return it }
+    private class MiniElfIndex(
+        val exactHits: Map<String, Set<Pair<Long, Long>>>,
+        val wildcardEntries: List<Triple<String, Long, Long>>,
+    ) {
+        fun findSingle(
+            requested: String,
+            minSize: Long = 16L,
+            maxSize: Long = 2048L,
+        ): Pair<Long, Long>? {
+            val hits = exactHits[requested] ?: return null
+            var match: Pair<Long, Long>? = null
+            for (pair in hits) {
+                if (pair.second in minSize..maxSize) {
+                    if (match != null) return null
+                    match = pair
+                }
             }
+            return match
         }
-        return null
+
+        fun findAll(
+            requested: String,
+            minSize: Long = 16L,
+            maxSize: Long = 2048L,
+        ): List<Pair<Long, Long>> {
+            val hits = exactHits[requested] ?: return emptyList()
+            return hits.filter { it.second in minSize..maxSize }.sortedBy { it.first }
+        }
+
+        fun findFirstPrefixSuffix(
+            prefix: String,
+            suffix: String,
+            minSize: Long = 16L,
+            maxSize: Long = 65536L,
+        ): Pair<Long, Long>? {
+            for ((name, vaddr, size) in wildcardEntries) {
+                if (size in minSize..maxSize && name.length < 256 &&
+                    name.startsWith(prefix) && name.endsWith(suffix)
+                ) {
+                    return vaddr to size
+                }
+            }
+            return null
+        }
+
+        fun findSpec(spec: String, maxSize: Long = 65536L): Pair<Long, Long>? {
+            if ('|' !in spec && '*' !in spec) {
+                return findSingle(spec, maxSize = maxSize)
+            }
+            for (alt in spec.split('|')) {
+                if ('*' !in alt) {
+                    findSingle(alt, maxSize = maxSize)?.let { return it }
+                } else {
+                    val star = alt.indexOf('*')
+                    val prefix = alt.substring(0, star)
+                    val suffix = alt.substring(star + 1)
+                    findFirstPrefixSuffix(prefix, suffix, maxSize = maxSize)?.let { return it }
+                }
+            }
+            return null
+        }
     }
 
-    private fun findFirstPrefixSuffixSymbol(
-        elf: Elf64,
-        sections: List<Elf64.Section>,
-        prefix: String,
-        suffix: String,
-        minSize: Long = 16L,
-        maxSize: Long = 65536L,
-    ): Pair<Long, Long>? {
+    private fun buildMiniElfIndex(data: ByteArray): MiniElfIndex {
+        val schema = queryIndexSchema
+        val elf = Elf64(data)
+        val sections = elf.sections()
+        val buf = elf.rawBuffer()
+        val exactHits = HashMap<String, MutableSet<Pair<Long, Long>>>(schema.exactNames.size * 2)
+        val wildcardEntries = ArrayList<Triple<String, Long, Long>>()
+        val minWPrefixLen = schema.wildcardPrefixes.minOfOrNull { it.length } ?: Int.MAX_VALUE
+
         for (table in sections) {
             if (table.type != 2L || table.link !in sections.indices ||
                 table.entrySize != 24L) continue
             val strings = sections[table.link]
             if (strings.type != 3L || table.size / 24L > 200_000L) continue
             val entries = (table.size / 24L).toInt()
+            if (table.offset < 0L || entries.toLong() * 24L > data.size.toLong() - table.offset) continue
+            if (strings.offset < 0L || strings.size < 0L ||
+                strings.offset > data.size.toLong() || strings.size > data.size.toLong() - strings.offset) continue
+
+            val strBase = strings.offset.toInt()
+            val strLimit = (strings.offset + strings.size).toInt()
+            val tblBase = table.offset.toInt()
             for (i in 0 until entries) {
-                val pos = table.offset + i * 24L
-                val strOff = elf.u32(pos)
-                val type = elf.u8(pos + 4) and 15
-                val shndx = elf.u16(pos + 6)
-                val vaddr = elf.u64(pos + 8)
-                val size = elf.u64(pos + 16)
+                val pos = tblBase + i * 24
+                val strOff = buf.getInt(pos).toLong() and 0xffffffffL
+                val type = buf.get(pos + 4).toInt() and 15
+                val shndx = buf.getShort(pos + 6).toInt() and 0xffff
+                val vaddr = buf.getLong(pos + 8)
+                val size = buf.getLong(pos + 16)
                 if (strOff == 0L || (type != 0 && type != 2) ||
                     shndx == 0 || vaddr < 0x4000L || vaddr % 4L != 0L ||
-                    size !in minSize..maxSize) continue
-                if (elf.matchesPrefixSuffix(strings, strOff, prefix, suffix)) {
-                    return vaddr to size
+                    size !in 8L..65536L) continue
+                if (strOff >= strings.size) continue
+
+                val s = strBase + strOff.toInt()
+                var p = s
+                var hash = 0
+                var ascii = true
+                while (p < strLimit) {
+                    val b = data[p].toInt() and 0xff
+                    if (b == 0) break
+                    if (b > 0x7f) ascii = false
+                    hash = 31 * hash + b
+                    p++
+                }
+                if (!ascii || p >= strLimit) continue
+                val len = p - s
+
+                var matchedName: String? = null
+                if (len in schema.minLen..schema.maxLen && schema.exactHashes.contains(hash)) {
+                    val candidate = String(data, s, len, Charsets.US_ASCII)
+                    if (schema.exactNames.contains(candidate)) {
+                        exactHits.getOrPut(candidate) { LinkedHashSet() }.add(vaddr to size)
+                        matchedName = candidate
+                    }
+                }
+                if (len in minWPrefixLen until 256) {
+                    for (prefix in schema.wildcardPrefixes) {
+                        if (len >= prefix.length && asciiStartsWith(data, s, prefix)) {
+                            val sym = matchedName ?: String(data, s, len, Charsets.US_ASCII)
+                            wildcardEntries.add(Triple(sym, vaddr, size))
+                            break
+                        }
+                    }
                 }
             }
         }
-        return null
+        return MiniElfIndex(exactHits, wildcardEntries)
     }
 
-    private fun fromMiniElfPadBypass(data: ByteArray): String {
-        val elf = Elf64(data)
-        val sections = elf.sections()
+    private fun asciiStartsWith(data: ByteArray, start: Int, prefix: String): Boolean {
+        for (i in prefix.indices) {
+            if ((data[start + i].toInt() and 0xff) != prefix[i].code) return false
+        }
+        return true
+    }
+
+    private fun fromIndexedSymbolSpecs(idx: MiniElfIndex, specs: List<Pair<String, Long>>): String {
+        val pairs = specs.mapNotNull { (name, minSize) ->
+            idx.findSingle(name, minSize = minSize, maxSize = 65536L)
+        }
+        return if (pairs.size == specs.size && pairs.map { it.first }.distinct().size == specs.size) {
+            pairs.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }
+        } else ""
+    }
+
+    private fun fromIndexedSymbolList(idx: MiniElfIndex, names: List<String>): String {
+        val pairs = names.mapNotNull { spec -> idx.findSpec(spec, maxSize = 65536L) }
+        return if (pairs.size == names.size && pairs.map { it.first }.distinct().size == names.size) {
+            pairs.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }
+        } else ""
+    }
+
+    private fun fromIndexedPadBypass(idx: MiniElfIndex): String {
         val entries = folderPadBypassTargets.mapNotNull { (name, minScan) ->
-            val pair = findSingleSymbol(elf, sections, name, maxSize = 65536L) ?: return@mapNotNull null
+            val pair = idx.findSingle(name, maxSize = 65536L) ?: return@mapNotNull null
             val scanSize = maxOf(pair.second, minScan).coerceAtMost(65536L)
             "0x" + pair.first.toString(16) + ":" + scanSize
         }
         return entries.joinToString(",")
     }
 
-    private fun findAllSymbols(
-        elf: Elf64,
-        sections: List<Elf64.Section>,
-        requested: String,
-        minSize: Long = 16L,
-        maxSize: Long = 2048L,
-    ): List<Pair<Long, Long>> {
-        val hits = mutableSetOf<Pair<Long, Long>>()
-        for (table in sections) {
-            if (table.type != 2L || table.link !in sections.indices ||
-                table.entrySize != 24L) continue
-            val strings = sections[table.link]
-            if (strings.type != 3L || table.size / 24L > 200_000L) continue
-            for (i in 0 until (table.size / 24L).toInt()) {
-                val pos = table.offset + i * 24L
-                val strOff = elf.u32(pos)
-                val type = elf.u8(pos + 4) and 15
-                val shndx = elf.u16(pos + 6)
-                val vaddr = elf.u64(pos + 8)
-                val size = elf.u64(pos + 16)
-                if (strOff == 0L || (type != 0 && type != 2) ||
-                    shndx == 0 || vaddr < 0x4000L || vaddr % 4L != 0L ||
-                    size !in minSize..maxSize) continue
-                if (elf.equalsString(strings, strOff, requested)) hits.add(vaddr to size)
-            }
-        }
-        return hits.sortedBy { it.first }
-    }
-
-    private fun fromMiniElfDockIconTargets(data: ByteArray): String {
-        val elf = Elf64(data)
-        val sections = elf.sections()
-        val scale = findSingleSymbol(elf, sections, "HotSeatsConstants2.mHotSeatsScale", minSize = 32L)
-            ?: return ""
-        val actW = findSingleSymbol(elf, sections, "HotseatLayerGetxControllerPadNew.getItemActualWidth", minSize = 64L)
-            ?: findSingleSymbol(elf, sections, "HotseatLayerGetxControllerPadNew._getItemActualWidth", minSize = 64L)
-        val actH = findSingleSymbol(elf, sections, "HotseatLayerGetxControllerPadNew.getItemActualHeight", minSize = 64L)
-            ?: findSingleSymbol(elf, sections, "HotseatLayerGetxControllerPadNew._getItemActualHeight", minSize = 64L)
-        val iconWs = findAllSymbols(elf, sections, "ShortCutCommonMixin.launcherIconWidth", minSize = 128L).take(2)
-        val iconHs = findAllSymbols(elf, sections, "ShortCutCommonMixin.launcherIconHeight", minSize = 128L).take(2)
+    private fun fromIndexedDockIconTargets(idx: MiniElfIndex): String {
+        val scale = idx.findSingle("HotSeatsConstants2.mHotSeatsScale", minSize = 32L) ?: return ""
+        val actW = idx.findSingle("HotseatLayerGetxControllerPadNew.getItemActualWidth", minSize = 64L)
+            ?: idx.findSingle("HotseatLayerGetxControllerPadNew._getItemActualWidth", minSize = 64L)
+        val actH = idx.findSingle("HotseatLayerGetxControllerPadNew.getItemActualHeight", minSize = 64L)
+            ?: idx.findSingle("HotseatLayerGetxControllerPadNew._getItemActualHeight", minSize = 64L)
+        val iconWs = idx.findAll("ShortCutCommonMixin.launcherIconWidth", minSize = 128L).take(2)
+        val iconHs = idx.findAll("ShortCutCommonMixin.launcherIconHeight", minSize = 128L).take(2)
         val out = buildList {
             add(scale)
             if (actW != null) add(actW)
@@ -610,47 +708,16 @@ internal object Os4GlassSymbols {
         return out.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }
     }
 
-    private fun findSingleSymbol(
-        elf: Elf64,
-        sections: List<Elf64.Section>,
-        requested: String,
-        minSize: Long = 16L,
-        maxSize: Long = 2048L,
-    ): Pair<Long, Long>? {
-        val hits = mutableSetOf<Pair<Long, Long>>()
-        for (table in sections) {
-            if (table.type != 2L || table.link !in sections.indices ||
-                table.entrySize != 24L) continue
-            val strings = sections[table.link]
-            if (strings.type != 3L || table.size / 24L > 200_000L) continue
-            for (i in 0 until (table.size / 24L).toInt()) {
-                val pos = table.offset + i * 24L
-                val strOff = elf.u32(pos)
-                val type = elf.u8(pos + 4) and 15
-                val shndx = elf.u16(pos + 6)
-                val vaddr = elf.u64(pos + 8)
-                val size = elf.u64(pos + 16)
-                if (strOff == 0L || (type != 0 && type != 2) ||
-                    shndx == 0 || vaddr < 0x4000L || vaddr % 4L != 0L ||
-                    size !in minSize..maxSize) continue
-                if (elf.equalsString(strings, strOff, requested)) hits.add(vaddr to size)
-            }
-        }
-        return hits.singleOrNull()
-    }
-
-    private fun fromMiniElfExtras(data: ByteArray): Triple<String, String, String> {
-        val elf = Elf64(data)
-        val sections = elf.sections()
-        val layoutPairs = layoutSymbolNames.mapNotNull { name -> findSingleSymbol(elf, sections, name) }
+    private fun fromIndexedExtras(idx: MiniElfIndex): Triple<String, String, String> {
+        val layoutPairs = layoutSymbolNames.mapNotNull { name -> idx.findSingle(name) }
         val layoutStr = if (layoutPairs.size == layoutSymbolNames.size &&
             layoutPairs.map { it.first }.distinct().size == layoutSymbolNames.size) {
             layoutPairs.joinToString(",") { pair -> "0x" + pair.first.toString(16) + ":" + pair.second }
         } else ""
-        val marginPair = findSingleSymbol(elf, sections, HOME_MARGIN_CURRENT_CONFIG)
+        val marginPair = idx.findSingle(HOME_MARGIN_CURRENT_CONFIG)
         val marginStr = marginPair?.let { pair -> "0x" + pair.first.toString(16) + ":" + pair.second } ?: ""
         val rvPairs = remoteViewsSymbolNames.mapNotNull { name ->
-            findSingleSymbol(elf, sections, name, maxSize = 65536L)
+            idx.findSingle(name, maxSize = 65536L)
         }
         val rvStr = if (rvPairs.size == remoteViewsSymbolNames.size &&
             rvPairs.map { it.first }.distinct().size == remoteViewsSymbolNames.size) {
@@ -659,39 +726,17 @@ internal object Os4GlassSymbols {
         return Triple(layoutStr, marginStr, rvStr)
     }
 
-    private fun fromMiniElfSingle(data: ByteArray, symbolName: String): String {
-        val elf = Elf64(data)
-        val sections = elf.sections()
-        val pair = findSingleSymbol(elf, sections, symbolName) ?: return ""
+    private fun fromIndexedSingle(idx: MiniElfIndex, symbolName: String): String {
+        val pair = idx.findSingle(symbolName) ?: return ""
         return "0x" + pair.first.toString(16) + ":" + pair.second
     }
 
     /** Isolated parser can be exercised against synthetic ELF in unit tests. */
-    fun fromMiniElf(data: ByteArray): String? {
-        val elf = Elf64(data)
-        val sections = elf.sections()
+    fun fromMiniElf(data: ByteArray): String? = fromIndexedGlass(buildMiniElfIndex(data))
+
+    private fun fromIndexedGlass(idx: MiniElfIndex): String? {
         val found = names.map { requested ->
-            val hits = mutableSetOf<Pair<Long, Long>>()
-            for (table in sections) {
-                if (table.type != 2L || table.link !in sections.indices ||
-                    table.entrySize != 24L) continue
-                val strings = sections[table.link]
-                if (strings.type != 3L || table.size / 24L > 200_000L) continue
-                for (i in 0 until (table.size / 24L).toInt()) {
-                    val pos = table.offset + i * 24L
-                    val strOff = elf.u32(pos)
-                    val type = elf.u8(pos + 4) and 15
-                    val shndx = elf.u16(pos + 6)
-                    val vaddr = elf.u64(pos + 8)
-                    val size = elf.u64(pos + 16)
-                    if (strOff == 0L || (type != 0 && type != 2) ||
-                        shndx == 0 || vaddr < 0x4000L || vaddr % 4L != 0L ||
-                        size !in 16L..2048L) continue
-                    if (elf.equalsString(strings, strOff, requested))
-                        hits.add(vaddr to size)
-                }
-            }
-            hits.singleOrNull() ?: return null
+            idx.findSingle(requested) ?: return null
         }
         if (found.map { pair -> pair.first }.distinct().size != 3) return null
         fun format(pairs: List<Pair<Long, Long>>) = pairs.joinToString(",") { pair ->
@@ -701,25 +746,7 @@ internal object Os4GlassSymbols {
         val probes = mutableListOf<Pair<Long, Long>>()
         var pipelineComplete = true
         for (requested in pipelineNames) {
-            val hits = mutableSetOf<Pair<Long, Long>>()
-            for (table in sections) {
-                if (table.type != 2L || table.link !in sections.indices ||
-                    table.entrySize != 24L) continue
-                val strings = sections[table.link]
-                if (strings.type != 3L || table.size / 24L > 200_000L) continue
-                for (i in 0 until (table.size / 24L).toInt()) {
-                    val pos = table.offset + i * 24L
-                    val strOff = elf.u32(pos)
-                    val kind = elf.u8(pos + 4) and 15
-                    val section = elf.u16(pos + 6)
-                    val value = elf.u64(pos + 8)
-                    val size = elf.u64(pos + 16)
-                    if (strOff == 0L || (kind != 0 && kind != 2) || section == 0 ||
-                        value < 0x4000 || value % 4 != 0L || size !in 16L..2048L) continue
-                    if (elf.equalsString(strings,strOff,requested)) hits.add(value to size)
-                }
-            }
-            val hit = hits.singleOrNull()
+            val hit = idx.findSingle(requested)
             if (hit == null) {
                 pipelineComplete = false
                 break
@@ -729,42 +756,17 @@ internal object Os4GlassSymbols {
         val pipelineTargets = pipelineComplete &&
             (found + probes).map { pair -> pair.first }.distinct().size == 7
         val pipeline = if (pipelineTargets) format(probes) else ""
-        val passBlurHits = mutableSetOf<Pair<Long, Long>>()
-        val recentsBlurHits = mutableSetOf<Pair<Long, Long>>()
-        val recentsHoldHits = mutableSetOf<Pair<Long, Long>>()
-        for (table in sections) {
-            if (table.type != 2L || table.link !in sections.indices ||
-                table.entrySize != 24L) continue
-            val strings = sections[table.link]
-            if (strings.type != 3L || table.size / 24L > 200_000L) continue
-            for (i in 0 until (table.size / 24L).toInt()) {
-                val pos = table.offset + i * 24L
-                val strOff = elf.u32(pos)
-                val type = elf.u8(pos + 4) and 15
-                val shndx = elf.u16(pos + 6)
-                val vaddr = elf.u64(pos + 8)
-                val size = elf.u64(pos + 16)
-                if (strOff == 0L || (type != 0 && type != 2) || shndx == 0 ||
-                    vaddr < 0x4000L || vaddr % 4L != 0L || size !in 16L..2048L) continue
-                if (elf.equalsString(strings, strOff, PASS_BLUR_SUPPORTED))
-                    passBlurHits.add(vaddr to size)
-                else if (elf.equalsString(strings, strOff, RECENTS_BLUR_RADIUS))
-                    recentsBlurHits.add(vaddr to size)
-                else if (elf.equalsString(strings, strOff, RECENTS_HOME_HOLD_PARAMS))
-                    recentsHoldHits.add(vaddr to size)
-            }
-        }
-        val passBlur = passBlurHits.singleOrNull()
+        val passBlur = idx.findSingle(PASS_BLUR_SUPPORTED)
         val passBlurTarget = passBlur?.takeIf { target ->
             found.none { pair -> pair.first == target.first } &&
                 probes.none { pair -> pair.first == target.first }
         }?.let { target -> format(listOf(target)) } ?: ""
-        val recentsBlur = recentsBlurHits.singleOrNull()?.takeIf { target ->
+        val recentsBlur = idx.findSingle(RECENTS_BLUR_RADIUS)?.takeIf { target ->
             found.none { pair -> pair.first == target.first } &&
                 probes.none { pair -> pair.first == target.first } &&
                 passBlur?.first != target.first
         }
-        val recentsHold = recentsHoldHits.singleOrNull()?.takeIf { target ->
+        val recentsHold = idx.findSingle(RECENTS_HOME_HOLD_PARAMS)?.takeIf { target ->
             found.none { pair -> pair.first == target.first } &&
                 probes.none { pair -> pair.first == target.first } &&
                 passBlur?.first != target.first &&
@@ -776,25 +778,7 @@ internal object Os4GlassSymbols {
         val renderGates = mutableListOf<Pair<Long, Long>>()
         var renderGatesComplete = true
         for (requested in renderGateNames) {
-            val hits = mutableSetOf<Pair<Long, Long>>()
-            for (table in sections) {
-                if (table.type != 2L || table.link !in sections.indices ||
-                    table.entrySize != 24L) continue
-                val strings = sections[table.link]
-                if (strings.type != 3L || table.size / 24L > 200_000L) continue
-                for (i in 0 until (table.size / 24L).toInt()) {
-                    val pos = table.offset + i * 24L
-                    val strOff = elf.u32(pos)
-                    val type = elf.u8(pos + 4) and 15
-                    val shndx = elf.u16(pos + 6)
-                    val vaddr = elf.u64(pos + 8)
-                    val size = elf.u64(pos + 16)
-                    if (strOff == 0L || (type != 0 && type != 2) || shndx == 0 ||
-                        vaddr < 0x4000L || vaddr % 4L != 0L || size !in 16L..2048L) continue
-                    if (elf.equalsString(strings, strOff, requested)) hits.add(vaddr to size)
-                }
-            }
-            val hit = hits.singleOrNull()
+            val hit = idx.findSingle(requested)
             if (hit == null) {
                 renderGatesComplete = false
                 break
@@ -814,6 +798,7 @@ internal object Os4GlassSymbols {
             val link: Int, val entrySize: Long,
         )
         private val b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        fun rawBuffer(): ByteBuffer = b
         init {
             require(data.size >= 64 && data[0] == 0x7f.toByte()
                 && data[1] == 69.toByte() && data[2] == 76.toByte()
@@ -847,33 +832,6 @@ internal object Os4GlassSymbols {
             if (s.offset < 0 || s.size < 0 || s.offset > data.size.toLong()
                 || s.size > data.size.toLong() - s.offset) return null
             return data.copyOfRange(s.offset.toInt(),(s.offset+s.size).toInt())
-        }
-        fun equalsString(s: Section, offset: Long, target: String): Boolean {
-            if (offset < 0 || offset >= s.size || s.offset < 0 ||
-                s.offset > data.size || s.size > data.size - s.offset ||
-                target.length.toLong() >= s.size - offset) return false
-            val start = s.offset + offset
-            for (i in target.indices)
-                if (data[(start+i).toInt()].toInt() != target[i].code) return false
-            return data[(start+target.length).toInt()] == 0.toByte()
-        }
-        fun matchesPrefixSuffix(s: Section, offset: Long, prefix: String, suffix: String): Boolean {
-            if (offset < 0 || offset >= s.size || s.offset < 0 ||
-                s.offset > data.size || s.size > data.size - s.offset) return false
-            val start = s.offset + offset
-            val limit = minOf(s.offset + s.size, data.size.toLong())
-            if (start + prefix.length.toLong() + suffix.length.toLong() >= limit) return false
-            for (i in prefix.indices)
-                if (data[(start + i).toInt()].toInt() != prefix[i].code) return false
-            var end = start + prefix.length.toLong()
-            while (end < limit && end - start < 256L && data[end.toInt()] != 0.toByte()) end++
-            if (end >= limit || data[end.toInt()] != 0.toByte()) return false
-            val len = (end - start).toInt()
-            if (len < prefix.length + suffix.length) return false
-            val sufStart = (end - suffix.length.toLong()).toInt()
-            for (i in suffix.indices)
-                if (data[sufStart + i].toInt() != suffix[i].code) return false
-            return true
         }
         fun sectionName(s: Section): String? {
             val strings = sections().getOrNull(u16(62)) ?: return null

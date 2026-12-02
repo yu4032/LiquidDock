@@ -275,9 +275,9 @@ static uintptr_t ld_resolve_sym_scan_or_aot(const ld_lib_info *lib, int sym_pres
         if (window > 0x2000u) window = 0x2000u;
         size_t pat_bytes = word_count * sizeof(uint32_t);
         if (ld_vaddr_to_runtime(lib, (uintptr_t)sym_vaddr, &sym_rt) && window >= pat_bytes) {
-            for (size_t off = 0; off + pat_bytes <= window; off += 4u) {
+            size_t scan_lim = ld_executable_extent(sym_rt, window);
+            for (size_t off = 0; off + pat_bytes <= scan_lim; off += 4u) {
                 uintptr_t cand = sym_rt + off;
-                if (!executable_range(cand, pat_bytes)) break;
                 if (ld_aot_match_words((const uint32_t *)cand, words, word_count)) {
                     ld_blog("%s resolved via symbol+0x%zx at %p (vaddr 0x%lx)",
                             tag ? tag : "target", off, (void *)cand, (unsigned long)(sym_vaddr + off));

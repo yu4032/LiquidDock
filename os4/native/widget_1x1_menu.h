@@ -76,6 +76,8 @@ static struct {
 } g_w1x1_enlarged[LD_W1X1_MAX_ENLARGED];
 static size_t g_w1x1_enlarged_count;
 static int g_w1x1_enlarged_loaded;
+static int g_w1x1_has_enlarged __attribute__((used));
+static int g_w1x1_maml_corner_gate __attribute__((used));
 
 /* Widget proportional 2x scaling targets matching Os4GlassSymbols.widgetScaleSymbolNames */
 enum {
@@ -151,7 +153,7 @@ static struct {
 static int g_w1x1_in_opt;
 static int g_w1x1_in_maml_scale;
 static int g_w1x1_in_maml_push;
-static int g_w1x1_halve_maml_update_scale;
+static int g_w1x1_halve_maml_update_scale __attribute__((used));
 
 /* Interceptor trampoline using a temporary C stack below Dart SP (x15),
  * never pushing onto hardware SP (CSP) which sits near the stack trim boundary.
@@ -281,6 +283,22 @@ __attribute__((naked, used)) static void name(void) { \
     ); \
 }
 
+#define LD_DART_INTERCEPTOR_GATED(name, gate_var, callback, original) \
+LD_DART_INTERCEPTOR(name##_inner, callback, original) \
+__attribute__((naked, used)) static void name(void) { \
+    __asm__ volatile( \
+        "adrp x16, " #gate_var "\n" \
+        "add  x16, x16, :lo12:" #gate_var "\n" \
+        "ldar w16, [x16]\n" \
+        "cbz  w16, 1f\n" \
+        "b    " #name "_inner\n" \
+        "1:\n" \
+        "adrp x16, " #original "\n" \
+        "ldr  x16, [x16, :lo12:" #original "]\n" \
+        "br   x16\n" \
+    ); \
+}
+
 /* Uses shared ld_dart_call_raw from dart_observer.h. */
 
 static inline uint32_t ld_dart_cid(uintptr_t obj)
@@ -320,12 +338,23 @@ static void ld_w1x1_save_enlarged(void)
     fclose(f);
 }
 
+static inline void ld_w1x1_update_enlarged_gate(void)
+{
+    int has = (g_w1x1_enlarged_count > 0) ? 1 : 0;
+    __atomic_store_n(&g_w1x1_has_enlarged, has, __ATOMIC_RELEASE);
+    int maml_gate = (has || g_home_options.prismal.widget_corner > 0.0) ? 1 : 0;
+    __atomic_store_n(&g_w1x1_maml_corner_gate, maml_gate, __ATOMIC_RELEASE);
+}
+
 static void ld_w1x1_load_enlarged(void)
 {
     if (g_w1x1_enlarged_loaded) return;
     g_w1x1_enlarged_loaded = 1;
     FILE *f = fopen(LD_ENLARGED_WIDGETS_FILE, "r");
-    if (!f) return;
+    if (!f) {
+        ld_w1x1_update_enlarged_gate();
+        return;
+    }
     char line[128];
     while (g_w1x1_enlarged_count < LD_W1X1_MAX_ENLARGED &&
            fgets(line, sizeof line, f)) {
@@ -342,6 +371,7 @@ static void ld_w1x1_load_enlarged(void)
         }
     }
     fclose(f);
+    ld_w1x1_update_enlarged_gate();
 }
 
 static int ld_w1x1_find_enlarged(uint64_t key, int64_t item_id, int32_t *ox, int32_t *oy)
@@ -395,6 +425,7 @@ static void ld_w1x1_add_enlarged(uint64_t key, int32_t ox, int32_t oy, int64_t i
         g_w1x1_enlarged[g_w1x1_enlarged_count].orig_y = oy;
         g_w1x1_enlarged[g_w1x1_enlarged_count].item_id = item_id > 0 ? item_id : 0;
         g_w1x1_enlarged_count++;
+        ld_w1x1_update_enlarged_gate();
         ld_w1x1_save_enlarged();
     }
 }
@@ -413,7 +444,10 @@ static void ld_w1x1_remove_enlarged(uint64_t key, int64_t item_id)
         }
         i++;
     }
-    if (removed) ld_w1x1_save_enlarged();
+    if (removed) {
+        ld_w1x1_update_enlarged_gate();
+        ld_w1x1_save_enlarged();
+    }
 }
 
 enum {
@@ -427,6 +461,7 @@ enum {
 static inline int ld_w1x1_is_enlarged_item(struct ld_dart_context *c, uintptr_t widget,
                                           int64_t *orig_sx_out, int64_t *orig_sy_out)
 {
+    if (!__atomic_load_n(&g_w1x1_has_enlarged, __ATOMIC_ACQUIRE)) return 0;
     if (!widget || !(widget & 1) || widget == c->x[22] || ld_dart_is_ro_addr(widget)) return 0;
     int64_t sx = ld_heap_i64(widget, g_ld_off.item_span_x);
     int64_t sy = ld_heap_i64(widget, g_ld_off.item_span_y);
@@ -1241,8 +1276,10 @@ static inline size_t ld_w1x1_tlab_avail(const struct ld_dart_context *c)
 static inline void ld_w1x1_prewarm_tlab(struct ld_dart_context *c, size_t min_bytes)
 {
     if (!g_w1x1_scale.ready || !g_w1x1_scale.alloc_double_slow) return;
+    size_t target = min_bytes < 1024u ? min_bytes : 1024u;
+    if (ld_w1x1_tlab_avail(c) >= target) return;
     uint64_t dummy_args[8] = { 0 };
-    for (int i = 0; i < 512 && ld_w1x1_tlab_avail(c) < min_bytes; i++) {
+    for (int i = 0; i < 64 && ld_w1x1_tlab_avail(c) < target; i++) {
         (void)ld_dart_call_raw(c, g_w1x1_scale.alloc_double_slow, dummy_args, 0);
     }
 }
@@ -1364,7 +1401,7 @@ __attribute__((used)) static int ld_w1x1_on_pad_wrap(struct ld_dart_context *c)
     c->x[0] = wrapped;
     return 1;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_pad_wrap, ld_w1x1_on_pad_wrap, g_orig_w1x1_pad_wrap)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_pad_wrap, g_w1x1_has_enlarged, ld_w1x1_on_pad_wrap, g_orig_w1x1_pad_wrap)
 
 __attribute__((used)) static int ld_w1x1_on_pad_obx(struct ld_dart_context *c)
 {
@@ -1376,7 +1413,7 @@ __attribute__((used)) static int ld_w1x1_on_pad_obx(struct ld_dart_context *c)
     }
     return 0;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_pad_obx, ld_w1x1_on_pad_obx, g_orig_w1x1_pad_obx)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_pad_obx, g_w1x1_has_enlarged, ld_w1x1_on_pad_obx, g_orig_w1x1_pad_obx)
 
 __attribute__((used)) static int ld_w1x1_on_phone_obx(struct ld_dart_context *c)
 {
@@ -1403,7 +1440,7 @@ __attribute__((used)) static int ld_w1x1_on_phone_obx(struct ld_dart_context *c)
     }
     return 0;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_phone_obx, ld_w1x1_on_phone_obx, g_orig_w1x1_phone_obx)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_phone_obx, g_w1x1_has_enlarged, ld_w1x1_on_phone_obx, g_orig_w1x1_phone_obx)
 
 __attribute__((used)) static int ld_w1x1_on_maml_obx(struct ld_dart_context *c)
 {
@@ -1435,7 +1472,7 @@ __attribute__((used)) static int ld_w1x1_on_maml_obx(struct ld_dart_context *c)
     }
     return 0;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_maml_obx, ld_w1x1_on_maml_obx, g_orig_w1x1_maml_obx)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_maml_obx, g_w1x1_has_enlarged, ld_w1x1_on_maml_obx, g_orig_w1x1_maml_obx)
 
 __attribute__((used)) static int ld_w1x1_on_wrap_stack_bg(struct ld_dart_context *c)
 {
@@ -1451,7 +1488,7 @@ __attribute__((used)) static int ld_w1x1_on_wrap_stack_bg(struct ld_dart_context
     }
     return 0;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_wrap_stack_bg, ld_w1x1_on_wrap_stack_bg, g_orig_w1x1_wrap_stack_bg)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_wrap_stack_bg, g_w1x1_has_enlarged, ld_w1x1_on_wrap_stack_bg, g_orig_w1x1_wrap_stack_bg)
 
 __attribute__((used)) static int ld_w1x1_on_get_default_options(struct ld_dart_context *c)
 {
@@ -1479,7 +1516,7 @@ __attribute__((used)) static int ld_w1x1_on_get_default_options(struct ld_dart_c
     c->x[0] = res;
     return 1;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_get_default_options, ld_w1x1_on_get_default_options, g_orig_w1x1_get_default_options)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_get_default_options, g_w1x1_has_enlarged, ld_w1x1_on_get_default_options, g_orig_w1x1_get_default_options)
 
 __attribute__((used)) static int ld_w1x1_on_maml_get_resize_scale(struct ld_dart_context *c)
 {
@@ -1503,7 +1540,7 @@ __attribute__((used)) static int ld_w1x1_on_maml_get_resize_scale(struct ld_dart
     memcpy(c->q[0], &scale, sizeof scale);
     return 1;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_maml_get_resize_scale, ld_w1x1_on_maml_get_resize_scale, g_orig_w1x1_maml_get_resize_scale)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_maml_get_resize_scale, g_w1x1_has_enlarged, ld_w1x1_on_maml_get_resize_scale, g_orig_w1x1_maml_get_resize_scale)
 
 __attribute__((used)) static int ld_w1x1_on_maml_push_update_scale(struct ld_dart_context *c)
 {
@@ -1543,7 +1580,7 @@ __attribute__((used)) static int ld_w1x1_on_maml_push_update_scale(struct ld_dar
     c->x[0] = c->x[22];
     return 1;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_maml_push_update_scale, ld_w1x1_on_maml_push_update_scale, g_orig_w1x1_maml_push_update_scale)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_maml_push_update_scale, g_w1x1_has_enlarged, ld_w1x1_on_maml_push_update_scale, g_orig_w1x1_maml_push_update_scale)
 
 __attribute__((used)) static int ld_w1x1_on_maml_update_scale(struct ld_dart_context *c)
 {
@@ -1565,7 +1602,7 @@ __attribute__((used)) static int ld_w1x1_on_maml_update_scale(struct ld_dart_con
     }
     return 0;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_maml_update_scale, ld_w1x1_on_maml_update_scale, g_orig_w1x1_maml_update_scale)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_maml_update_scale, g_w1x1_halve_maml_update_scale, ld_w1x1_on_maml_update_scale, g_orig_w1x1_maml_update_scale)
 
 static int g_w1x1_in_maml_corner_radius;
 
@@ -1596,11 +1633,13 @@ __attribute__((used)) static int ld_w1x1_on_maml_corner_radius(struct ld_dart_co
     memcpy(c->q[0], &r, sizeof r);
     return 1;
 }
-LD_DART_INTERCEPTOR(repl_w1x1_maml_corner_radius, ld_w1x1_on_maml_corner_radius, g_orig_w1x1_maml_corner_radius)
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_maml_corner_radius, g_w1x1_maml_corner_gate, ld_w1x1_on_maml_corner_radius, g_orig_w1x1_maml_corner_radius)
 
 static void ld_w1x1_scale_install(const struct native_api *api, const ld_lib_info *lib)
 {
     if (!api || !api->hook || !lib) return;
+    ld_w1x1_load_enlarged();
+    ld_w1x1_update_enlarged_gate();
     if (g_home_options.widget_scale_targets_present &&
         g_home_options.widget_scale_target_count > LD_WSCALE_MAML_CORNER_RADIUS &&
         !g_orig_w1x1_maml_corner_radius) {

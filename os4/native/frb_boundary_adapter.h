@@ -683,9 +683,9 @@ static void ld_frb_adapter_init(int (*hook_fn)(void *, void *, void **),
     uintptr_t p_disp = ld_frb_follow_b(p_sym);
     if (!executable_range(p_disp, 64u)) return;
 
-    uint8_t *mini_elf = NULL;
     size_t mini_len = 0;
-    if (!ld_rust_decompress_debugdata(rust, apk_substr, &mini_elf, &mini_len)) return;
+    const uint8_t *mini_elf = ld_rust_debugdata_cached(rust, apk_substr, &mini_len);
+    if (!mini_elf) return;
 
     ld_frb_target_desc_t targets[] = {
         {"launcher_model_start_load_impl", true, &g_frb_ids.start_load, 0, 0},
@@ -701,7 +701,6 @@ static void ld_frb_adapter_init(int (*hook_fn)(void *, void *, void **),
     size_t ntargets = sizeof(targets) / sizeof(targets[0]);
 
     bool sym_ok = ld_frb_match_debugdata_vaddrs(mini_elf, mini_len, targets, ntargets);
-    free(mini_elf);
     if (!sym_ok || !ld_frb_decode_primary_table(p_disp, rust_base, targets, ntargets)) {
         ld_blog("FRB adapter: table decode failed");
         return;
