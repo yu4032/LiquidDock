@@ -418,6 +418,9 @@ static inline double ld_ws_effective_dock_v_offset(void)
     return v;
 }
 
+static __thread int g_ws_hsc_mb_depth;
+static __thread int g_ws_hsc_mb_delegated;
+
 __attribute__((used)) static void ld_ws_post_margin_bottom(struct ld_ws_ctx *c)
 {
     double mb = 0.0;
@@ -445,6 +448,7 @@ __attribute__((used)) static void ld_ws_post_margin_bottom(struct ld_ws_ctx *c)
     if (v_off == 0.0) return;
     mb = -v_off;
     memcpy(&c->ret_d0, &mb, sizeof mb);
+    if (g_ws_hsc_mb_depth > 0) g_ws_hsc_mb_delegated = 1;
 }
 
 static volatile int g_ws_in_allapps_build __attribute__((used));
@@ -921,8 +925,22 @@ __attribute__((used)) static void ld_ws_post_allapps_ind(struct ld_ws_ctx *c)
     }
 }
 
+__attribute__((used)) static void ld_ws_pre_hotseat_bottom(struct ld_ws_ctx *c)
+{
+    (void)c;
+    g_ws_hsc_mb_depth++;
+    g_ws_hsc_mb_delegated = 0;
+}
+
 __attribute__((used)) static void ld_ws_post_hotseat_bottom(struct ld_ws_ctx *c)
 {
+    int delegated = g_ws_hsc_mb_delegated;
+    if (g_ws_hsc_mb_depth > 0) g_ws_hsc_mb_depth--;
+    g_ws_hsc_mb_delegated = 0;
+    /* HotSeatsConstants2.hotSeatsMarginBottom delegates to
+     * GridController.hotSeatsMarginBottom in laptop mode; avoid subtracting
+     * v_off twice, which shrinks updateInsets maxBottom below bounds.top. */
+    if (delegated) return;
     if (!__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) return;
     if (!g_home_options.ws.dock_custom) return;
     double v_off = ld_ws_effective_dock_v_offset();
@@ -939,7 +957,9 @@ __attribute__((used)) static void ld_ws_post_hotseat_bottom(struct ld_ws_ctx *c)
     memcpy(&c->ret_d0, &next, sizeof next);
 }
 
-LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_build_dock_layout, ld_ws_post_build_dock_layout, g_orig_ws_build_dock_layout)
+/* GlobalHotseatWindowManager._buildDockLayout reads 4 named inset stack args
+ * from x15; keep non-bridge so caller stack offsets stay unshifted. */
+LD_WS_POST_OBSERVER(repl_ws_build_dock_layout, ld_ws_post_build_dock_layout, g_orig_ws_build_dock_layout)
 /* LauncherIndicatorState._buildAllAppsIndicator reads incoming stack args; keep non-bridge. */
 LD_WS_POST_OBSERVER(repl_ws_allapps_ind,       ld_ws_post_allapps_ind,       g_orig_ws_allapps_ind)
 __attribute__((used)) static void ld_ws_post_cal_offset(struct ld_ws_ctx *c)
@@ -959,7 +979,7 @@ __attribute__((used)) static void ld_ws_post_cal_offset(struct ld_ws_ctx *c)
     memcpy(&c->ret_d0, &next, sizeof next);
 }
 
-LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_hotseat_bottom,    ld_ws_post_hotseat_bottom,    g_orig_ws_hotseat_bottom)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_ws_hotseat_bottom, ld_ws_pre_hotseat_bottom, ld_ws_post_hotseat_bottom, g_orig_ws_hotseat_bottom)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_cal_offset,        ld_ws_post_cal_offset,        g_orig_ws_cal_offset)
 
 static int ld_ws_allapps_state_semantics(uintptr_t fn, size_t size, int update_state)
