@@ -99,14 +99,8 @@ class SettingsGuiOrganizationContractTest {
             add(Page.SoftGlass)
             add(Page.SoftGlassComponents)
             add(Page.WidgetComponents)
-            add(Page.Grid)
-            add(Page.IconSize)
-            add(Page.GridBasics)
-            add(Page.GridLandscape)
-            add(Page.GridPortrait)
             add(Page.Dock)
             add(Page.DockGeometry)
-            add(Page.Divider)
             add(Page.Recents)
         }
         exposed.forEach { page ->

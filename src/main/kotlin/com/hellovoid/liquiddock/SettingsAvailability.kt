@@ -38,20 +38,16 @@ internal class SettingsAvailability(private val os4Launcher: Boolean) {
             Page.ThemePalette, Page.Data, Page.Logs, Page.About,
             Page.Liquid, Page.LiquidMaterial, Page.LiquidRefraction, Page.LiquidColor,
             Page.LiquidLighting, Page.LiquidShadow, Page.LiquidSampling, Page.GlassEdge,
-            Page.GlassComponents, Page.GlassMenus, Page.SidebarEdge,
-            Page.HandleMenuCustomization, Page.HandleMenuAll, Page.HandleMenuEdge,
+            Page.GlassComponents, Page.SidebarEdge,
             Page.ThirdPartyApps, Page.Gboard, Page.GboardAll, Page.GboardEdge,
             Page.SearchboxEdge, Page.SecurityCenterEdge,
-            Page.AnimationSystem, Page.Workstation,
+            Page.AnimationSystem,
         )
 
-        // Available for iterative GUI/port testing, but they are not claims of
-        // functional OS4 support. The native bootstrap currently installs no hooks.
-        // Keep the set narrow; enroll other pages as their implementation begins.
+        // Phone edition: hide Pad-only / non-phone-adapted features (custom grid layout,
+        // icon size, workstation mode, dock divider, and tablet top handle menu).
         private val OS4_TESTING_PAGES = setOf(
-            Page.Grid, Page.IconSize, Page.GridBasics, Page.GridLandscape, Page.GridPortrait,
             Page.Dock, Page.DockGeometry,
-            Page.Divider,
             Page.SoftGlass, Page.SoftGlassMaterial,
             Page.SoftGlassColor, Page.SoftGlassLighting,
             Page.SoftGlassComponents,
@@ -61,7 +57,6 @@ internal class SettingsAvailability(private val os4Launcher: Boolean) {
             Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
             Page.IconEdge,
             Page.Recents,
-            Page.WorkstationDock, Page.WorkstationDesktop, Page.WorkstationAppsLandscape, Page.WorkstationAppsPortrait,
         )
 
         /** Detect the AOT desktop independently of its release and SDK version. */

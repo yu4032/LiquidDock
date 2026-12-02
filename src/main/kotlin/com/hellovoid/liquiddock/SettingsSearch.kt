@@ -364,6 +364,8 @@ internal fun SettingsSearchScreen(
             ConfigSchema.Glass.SMALL_FOLDER_GLASS.name(),
             ConfigSchema.Glass.SMALL_FOLDER_SIZE_OFFSET.name(),
             ConfigSchema.Glass.LARGE_FOLDER_SIZE_OFFSET.name(),
+            wsAllAppsBlurSpec.key,
+            ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT.name(),
         )
     }
     val visibleCatalog = remember(catalog, availability) {

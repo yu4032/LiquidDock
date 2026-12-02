@@ -120,7 +120,6 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
         row(recentsBlurSpec),
         row(folderBlurSpec),
         row(allAppsBlurSpec),
-        row(wsAllAppsBlurSpec),
         row(shortcutBlurSpec),
     ))
     page(Page.AnimationSystem, "控制通知与控制中心顶部模糊及系统界面联动。", listOf(
