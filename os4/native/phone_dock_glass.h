@@ -14,7 +14,9 @@ static void *g_orig_pd_calc_pos_x = NULL;
 static uintptr_t g_pd_alloc_glass_fn = 0;
 static uintptr_t g_pd_alloc_double_fn = 0;
 static uintptr_t g_pd_alloc_pos_fn = 0;
+static uintptr_t g_pd_alloc_unlock_fn = 0;
 static uint64_t g_pd_double_hdr = 0;
+static uint32_t g_pd_unlock_cid = 0;
 static size_t g_pd_style_pp_off = 0;
 
 /* Dynamically decoded Dart field offsets (resolved from symbol-looked-up AOT functions). */
@@ -29,6 +31,14 @@ static size_t g_pd_pos_right_off = 0;
 static size_t g_pd_pos_bottom_off = 0;
 static size_t g_pd_pos_height_off = 0;
 
+static size_t g_pd_unlock_child_off = 0;
+static size_t g_pd_unlock_key_off = 0;
+static size_t g_pd_unlock_item_off = 0;
+static size_t g_pd_unlock_smi_off = 0;
+static size_t g_pd_unlock_neg_off = 0;
+static size_t g_pd_unlock_bool_off = 0;
+static size_t g_pd_unlock_extra_off = 0;
+
 static size_t g_pd_dock_offset_y_off = 0x2bu;
 
 static int g_pd_installed = 0;
@@ -42,6 +52,9 @@ struct ld_pd_pill_params {
     uintptr_t alloc_glass;
     uintptr_t alloc_double;
     uintptr_t alloc_pos;
+    uintptr_t alloc_unlock;
+    uint32_t unlock_item_cptr;
+    uint32_t unlock_extra_cptr;
 };
 
 struct ld_pd_pill_objs {
@@ -50,6 +63,7 @@ struct ld_pd_pill_objs {
     uintptr_t bottom_box;
     uintptr_t height_box;
     uintptr_t pos;
+    uintptr_t unlock;
 };
 
 static inline uintptr_t ld_pd_decode_bl(uintptr_t pc) {
@@ -240,6 +254,50 @@ static void ld_pd_decode_positioned(uintptr_t cnt_rt, size_t cnt_sz) {
     }
 }
 
+static void ld_pd_decode_unlock_anim(uintptr_t items_rt, size_t items_sz) {
+    if (!items_rt || items_sz < 128u || !executable_range(items_rt, items_sz)) return;
+    size_t count = items_sz / sizeof(uint32_t);
+    const uint32_t *w = (const uint32_t *)items_rt;
+    for (size_t i = 0; i + 18u < count; i++) {
+        if ((w[i] & 0xfc000000u) != 0x94000000u) continue;
+        if ((w[i + 1] & 0xffffffe0u) != 0xaa0003e0u) continue; /* mov xR, x0 */
+        uint32_t rn = w[i + 1] & 0x1fu;
+        int has_mov2 = 0, has_true = 0, has_neg1 = 0;
+        size_t w_offs[8];
+        size_t x_offs[4];
+        size_t nw = 0, nx = 0;
+        for (size_t k = 2; k < 18u; k++) {
+            uint32_t ins = w[i + k];
+            if (ins == 0xd2800040u) has_mov2 = 1;
+            if (ins == 0x910082c3u) has_true = 1;
+            if (ins == 0x92800004u) has_neg1 = 1;
+            uint32_t rt = 0, rrn = 0;
+            size_t off = 0;
+            if (ld_pd_decode_unscaled(ins, 0xb8000000u, &rt, &rrn, &off) && rrn == rn && nw < 8u) {
+                w_offs[nw++] = off;
+            } else if (ld_pd_decode_unscaled(ins, 0xf8000000u, &rt, &rrn, &off) && rrn == rn && nx < 4u) {
+                x_offs[nx++] = off;
+            }
+        }
+        if (!has_mov2 || !has_true || !has_neg1 || nw < 5u || nx < 2u) continue;
+        uintptr_t stub = ld_pd_decode_bl(items_rt + i * 4u);
+        if (!stub || !executable_range(stub, 12u)) continue;
+        const uint32_t *sw = (const uint32_t *)stub;
+        if ((sw[0] & 0xffe0001fu) != 0xd2800002u || (sw[1] & 0xffe0001fu) != 0xf2a00002u) continue;
+        uint32_t tag = ((sw[0] >> 5) & 0xffffu) | (((sw[1] >> 5) & 0xffffu) << 16);
+        g_pd_alloc_unlock_fn = stub;
+        g_pd_unlock_cid = (tag >> 12) & 0xfffffu;
+        g_pd_unlock_child_off = w_offs[0];
+        g_pd_unlock_key_off = w_offs[1];
+        g_pd_unlock_item_off = w_offs[2];
+        g_pd_unlock_bool_off = w_offs[3];
+        g_pd_unlock_extra_off = w_offs[4];
+        g_pd_unlock_smi_off = x_offs[0];
+        g_pd_unlock_neg_off = x_offs[1];
+        return;
+    }
+}
+
 static void ld_pd_decode_dock_offset_y(uintptr_t sr_rt, size_t sr_sz) {
     if (!sr_rt || sr_sz < 24u || !executable_range(sr_rt, sr_sz)) return;
     uintptr_t end = sr_rt + sr_sz - 12u;
@@ -379,6 +437,49 @@ __attribute__((used)) static int ld_pd_prepare_pill(
     out->alloc_glass = g_pd_alloc_glass_fn;
     out->alloc_double = g_pd_alloc_double_fn;
     out->alloc_pos = g_pd_alloc_pos_fn;
+    out->alloc_unlock = 0;
+    out->unlock_item_cptr = 0;
+    out->unlock_extra_cptr = 0;
+
+    /* Probe existing Hotseat item UnlockAnimWidget to inherit unlock animation metadata. */
+    if (g_pd_alloc_unlock_fn && g_pd_unlock_cid) {
+        uint32_t item_cptr = 0;
+        if (ld_read_heap(data + 0xfu + (size_t)(len - 1u) * 4u, &item_cptr, 4) &&
+            (item_cptr & 1u) != 0) {
+            uintptr_t wrap2 = ((uint64_t)heap_base << 32) | (uintptr_t)item_cptr;
+            static const size_t w2_offs[2] = { 0xbu, 0xfu };
+            for (size_t k = 0; k < 2; k++) {
+                uint32_t w1_c = 0, mc_c = 0, list_c = 0, arr_c = 0, list_len_smi = 0;
+                if (!ld_read_heap(wrap2 + w2_offs[k], &w1_c, 4) || (w1_c & 1u) == 0) continue;
+                uintptr_t wrap1 = ((uint64_t)heap_base << 32) | (uintptr_t)w1_c;
+                if (!ld_read_heap(wrap1 + 0xfu, &mc_c, 4) || (mc_c & 1u) == 0) continue;
+                uintptr_t mc = ((uint64_t)heap_base << 32) | (uintptr_t)mc_c;
+                if (!ld_read_heap(mc + 0xbu, &list_c, 4) || (list_c & 1u) == 0) continue;
+                uintptr_t ilist = ((uint64_t)heap_base << 32) | (uintptr_t)list_c;
+                if (!ld_read_heap(ilist + 0xbu, &list_len_smi, 4) || (list_len_smi & 1u) != 0) continue;
+                uint32_t ilen = list_len_smi >> 1;
+                if (ilen == 0 || ilen > 16u) continue;
+                if (!ld_read_heap(ilist + 0xfu, &arr_c, 4) || (arr_c & 1u) == 0) continue;
+                uintptr_t iarr = ((uint64_t)heap_base << 32) | (uintptr_t)arr_c;
+                uint32_t lid_c = 0, uw_c = 0;
+                if (!ld_read_heap(iarr + 0xfu + (size_t)(ilen / 2u) * 4u, &lid_c, 4) || (lid_c & 1u) == 0) continue;
+                uintptr_t lid = ((uint64_t)heap_base << 32) | (uintptr_t)lid_c;
+                if (!ld_read_heap(lid + 0xbu, &uw_c, 4) || (uw_c & 1u) == 0) continue;
+                uintptr_t uw = ((uint64_t)heap_base << 32) | (uintptr_t)uw_c;
+                uint64_t uhdr = 0;
+                if (!ld_read_heap(uw - 1u, &uhdr, 8)) continue;
+                if (((uint32_t)((uhdr >> 12) & 0xfffffu)) != g_pd_unlock_cid) continue;
+                uint32_t u_item = 0, u_extra = 0;
+                if (ld_read_heap(uw + g_pd_unlock_item_off, &u_item, 4) && (u_item & 1u) != 0 &&
+                    ld_read_heap(uw + g_pd_unlock_extra_off, &u_extra, 4)) {
+                    out->alloc_unlock = g_pd_alloc_unlock_fn;
+                    out->unlock_item_cptr = u_item;
+                    out->unlock_extra_cptr = u_extra;
+                    break;
+                }
+            }
+        }
+    }
     return 1;
 }
 
@@ -435,9 +536,25 @@ __attribute__((used)) static void ld_pd_wire_and_prepend(
     memcpy((void *)(o->glass + g_pd_glass_opacity_off), &opacity, 8);
     memcpy((void *)(o->glass + g_pd_glass_zero_off), &zero64, 8);
 
-    /* 3. Positioned(left: horiz, right: horiz, bottom: bottom, height: height, child: glass) */
+    /* 3. Optional UnlockAnimWidget wrapping glass so Dock follows Hotseat unlock animation */
     uint32_t null_cptr = (uint32_t)null_obj;
-    memcpy((void *)(o->pos + g_pd_pos_child_off), &glass_cptr, 4);
+    uint32_t pos_child_cptr = glass_cptr;
+    if ((o->unlock & 1u) != 0 && p->unlock_item_cptr && null_cptr) {
+        uint64_t smi1 = 2u;
+        int64_t neg1 = -1;
+        uint32_t true_cptr = (uint32_t)(null_obj + 0x20u);
+        memcpy((void *)(o->unlock + g_pd_unlock_child_off), &glass_cptr, 4);
+        memcpy((void *)(o->unlock + g_pd_unlock_key_off), &null_cptr, 4);
+        memcpy((void *)(o->unlock + g_pd_unlock_item_off), &p->unlock_item_cptr, 4);
+        memcpy((void *)(o->unlock + g_pd_unlock_smi_off), &smi1, 8);
+        memcpy((void *)(o->unlock + g_pd_unlock_neg_off), &neg1, 8);
+        memcpy((void *)(o->unlock + g_pd_unlock_bool_off), &true_cptr, 4);
+        memcpy((void *)(o->unlock + g_pd_unlock_extra_off), &p->unlock_extra_cptr, 4);
+        pos_child_cptr = (uint32_t)o->unlock;
+    }
+
+    /* 4. Positioned(left: horiz, right: horiz, bottom: bottom, height: height, child: unlock/glass) */
+    memcpy((void *)(o->pos + g_pd_pos_child_off), &pos_child_cptr, 4);
     if (null_cptr && g_pd_pos_child_off + 4u < g_pd_pos_left_off) {
         memcpy((void *)(o->pos + g_pd_pos_child_off + 4u), &null_cptr, 4);
     }
@@ -477,19 +594,20 @@ __attribute__((used)) static void ld_pd_wire_and_prepend(
 
     static unsigned logs = 0;
     if (__atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 4) {
-        ld_blog("phone_dock_glass: injected Positioned lr=%.1f h=%.1f r=%.1f mb=%.1f children=%u->%u",
-                p->horiz_inset, p->height, p->radius, p->bottom, len, len + 1u);
+        ld_blog("phone_dock_glass: injected Positioned lr=%.1f h=%.1f r=%.1f mb=%.1f unlock=%d children=%u->%u",
+                p->horiz_inset, p->height, p->radius, p->bottom,
+                (pos_child_cptr != glass_cptr) ? 1 : 0, len, len + 1u);
     }
 }
 
 __attribute__((naked)) static void repl_pd_hotseat_stack(void) {
     /* Stack layout on native sp (192 bytes = 0xc0):
-     *   [sp, #0x00..0x3f]: struct ld_pd_pill_params (64 bytes)
-     *     +0x28: alloc_glass, +0x30: alloc_double, +0x38: alloc_pos
-     *   [sp, #0x40..0x67]: struct ld_pd_pill_objs   (40 bytes)
-     *   [sp, #0x70]: saved x15 (Dart SP)
-     *   [sp, #0x78]: saved constraints
-     *   [sp, #0x80]: saved Stack (ret x0)
+     *   [sp, #0x00..0x4f]: struct ld_pd_pill_params (80 bytes)
+     *     +0x28: alloc_glass, +0x30: alloc_double, +0x38: alloc_pos, +0x40: alloc_unlock
+     *   [sp, #0x50..0x7f]: struct ld_pd_pill_objs   (48 bytes)
+     *   [sp, #0x80]: saved x15 (Dart SP)
+     *   [sp, #0x88]: saved constraints
+     *   [sp, #0x90]: saved Stack (ret x0)
      *   [sp, #0xa0]: saved x19, x20
      *   [sp, #0xb0]: saved x29, x30
      */
@@ -498,55 +616,64 @@ __attribute__((naked)) static void repl_pd_hotseat_stack(void) {
         "stp x29, x30, [sp, #0xb0]\n"
         "stp x19, x20, [sp, #0xa0]\n"
         "ldr x19, [x15, #0x0]\n"
-        "str x19, [sp, #0x78]\n"
+        "str x19, [sp, #0x88]\n"
         "adrp x16, g_orig_pd_hotseat_stack\n"
         "ldr x16, [x16, :lo12:g_orig_pd_hotseat_stack]\n"
         "blr x16\n"
-        "str x0, [sp, #0x80]\n"
-        "str x15, [sp, #0x70]\n"
-        "ldr x1, [sp, #0x78]\n"
+        "str x0, [sp, #0x90]\n"
+        "str x15, [sp, #0x80]\n"
+        "ldr x1, [sp, #0x88]\n"
         "mov x2, x26\n"
         "mov x3, x27\n"
         "mov x4, x28\n"
         "mov x5, sp\n"
         "bl ld_pd_prepare_pill\n"
         "cbz w0, 1f\n"
-        "ldr x15, [sp, #0x70]\n"
+        "ldr x15, [sp, #0x80]\n"
         "mov x1, x22\n"
         "ldr x16, [sp, #0x28]\n" /* alloc_glass */
         "blr x16\n"
-        "str x0, [sp, #0x40]\n"
+        "str x0, [sp, #0x50]\n"
         "ldr x16, [sp, #0x30]\n" /* alloc_double (optional) */
         "cbz x16, 2f\n"
         "blr x16\n"
-        "str x0, [sp, #0x48]\n"
-        "ldr x16, [sp, #0x30]\n"
-        "blr x16\n"
-        "str x0, [sp, #0x50]\n"
-        "ldr x16, [sp, #0x30]\n"
-        "blr x16\n"
         "str x0, [sp, #0x58]\n"
+        "ldr x16, [sp, #0x30]\n"
+        "blr x16\n"
+        "str x0, [sp, #0x60]\n"
+        "ldr x16, [sp, #0x30]\n"
+        "blr x16\n"
+        "str x0, [sp, #0x68]\n"
         "b 3f\n"
         "2:\n"
-        "str xzr, [sp, #0x48]\n"
-        "str xzr, [sp, #0x50]\n"
         "str xzr, [sp, #0x58]\n"
+        "str xzr, [sp, #0x60]\n"
+        "str xzr, [sp, #0x68]\n"
         "3:\n"
         "mov x1, x22\n"
         "ldr x16, [sp, #0x38]\n" /* alloc_pos */
         "blr x16\n"
-        "str x0, [sp, #0x60]\n"
-        "str x15, [sp, #0x70]\n"
-        "ldr x0, [sp, #0x80]\n"
+        "str x0, [sp, #0x70]\n"
+        "ldr x16, [sp, #0x40]\n" /* alloc_unlock (optional) */
+        "cbz x16, 4f\n"
+        "mov x1, x22\n"
+        "blr x16\n"
+        "str x0, [sp, #0x78]\n"
+        "b 5f\n"
+        "4:\n"
+        "str xzr, [sp, #0x78]\n"
+        "5:\n"
+        "str x15, [sp, #0x80]\n"
+        "ldr x0, [sp, #0x90]\n"
         "mov x1, x28\n"
-        "add x2, sp, #0x40\n"
+        "add x2, sp, #0x50\n"
         "mov x3, sp\n"
         "mov x4, x26\n"
         "mov x5, x22\n"
         "bl ld_pd_wire_and_prepend\n"
         "1:\n"
-        "ldr x15, [sp, #0x70]\n"
-        "ldr x0, [sp, #0x80]\n"
+        "ldr x15, [sp, #0x80]\n"
+        "ldr x0, [sp, #0x90]\n"
         "ldp x19, x20, [sp, #0xa0]\n"
         "ldp x29, x30, [sp, #0xb0]\n"
         "add sp, sp, #0xc0\n"
@@ -606,6 +733,7 @@ static void ld_install_phone_dock_glass(const struct native_api *api, const ld_l
     uintptr_t calc_pos_x_rt = ld_pd_decode_calc_pos_x(bg_layout_rt, g_home_options.phone_dock_size[1]);
     ld_pd_decode_strategy(strat_rt, g_home_options.phone_dock_size[2]);
     ld_pd_decode_positioned(content_rt, g_home_options.phone_dock_size[3]);
+    ld_pd_decode_unlock_anim(items_rt, g_home_options.phone_dock_size[0]);
     if (g_home_options.phone_dock_targets_present >= 5) {
         uintptr_t sr_rt = 0;
         if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.phone_dock_vaddr[4], &sr_rt)) {
