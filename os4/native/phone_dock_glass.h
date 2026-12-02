@@ -14,6 +14,7 @@ static void *g_orig_pd_calc_pos_x = NULL;
 static uintptr_t g_pd_alloc_glass_fn = 0;
 static uintptr_t g_pd_alloc_double_fn = 0;
 static uintptr_t g_pd_alloc_pos_fn = 0;
+static uint64_t g_pd_double_hdr = 0;
 static size_t g_pd_style_pp_off = 0;
 
 /* Dynamically decoded Dart field offsets (resolved from symbol-looked-up AOT functions). */
@@ -180,43 +181,62 @@ static void ld_pd_decode_strategy(uintptr_t strat_rt, size_t strat_sz) {
 
 static void ld_pd_decode_positioned(uintptr_t cnt_rt, size_t cnt_sz) {
     if (!cnt_rt || cnt_sz < 64u || !executable_range(cnt_rt, cnt_sz)) return;
-    uintptr_t end = cnt_rt + cnt_sz - 36u;
-    for (uintptr_t a = cnt_rt; a < end; a += 4u) {
-        uintptr_t t = ld_pd_decode_bl(a);
-        if (!t) continue;
-        /* Match Positioned allocation in _DockLightContentState._buildContent dynamically:
-         *   bl <AllocPositioned>
-         *   mov xRn, x0
-         *   ldr xRv, [x27, #imm]
-         *   stur xRn, [x29, #-imm]
-         *   stur wRv, [xRn, #pos_left_off]
-         *   stur wRv, [xRn, #pos_right_off]
-         *   stur wRv, [xRn, #pos_bottom_off]
-         *   ldur xRc, [x29, #-imm]
-         *   stur wRc, [xRn, #pos_child_off]
-         */
-        uint32_t i1 = *(const uint32_t *)(a + 4u);
-        if ((i1 & 0xffffffe0u) != 0xaa0003e0u) continue; /* mov xRn, x0 */
-        uint32_t rn = i1 & 0x1fu;
-        uint32_t i4 = *(const uint32_t *)(a + 16u);
-        uint32_t i5 = *(const uint32_t *)(a + 20u);
-        uint32_t i6 = *(const uint32_t *)(a + 24u);
-        uint32_t i8 = *(const uint32_t *)(a + 32u);
-        uint32_t l_rt = 0, l_rn = 0, r_rt = 0, r_rn = 0, b_rt = 0, b_rn = 0, c_rn = 0;
-        size_t l_off = 0, r_off = 0, b_off = 0, c_off = 0;
-        if (!ld_pd_decode_unscaled(i4, 0xb8000000u, &l_rt, &l_rn, &l_off) || l_rn != rn) continue;
-        if (!ld_pd_decode_unscaled(i5, 0xb8000000u, &r_rt, &r_rn, &r_off) || r_rn != rn || r_rt != l_rt) continue;
-        if (!ld_pd_decode_unscaled(i6, 0xb8000000u, &b_rt, &b_rn, &b_off) || b_rn != rn || b_rt != l_rt) continue;
-        if (!ld_pd_decode_unscaled(i8, 0xb8000000u, NULL, &c_rn, &c_off) || c_rn != rn) continue;
-        /* Positioned fields: left, top(+4), right(+8), bottom(+12), width(+16), height(+20). */
-        if (r_off != l_off + 8u || b_off != r_off + 4u || c_off >= l_off) continue;
-        g_pd_alloc_pos_fn = t;
-        g_pd_pos_child_off = c_off;
-        g_pd_pos_left_off = l_off;
-        g_pd_pos_right_off = r_off;
-        g_pd_pos_bottom_off = b_off;
-        g_pd_pos_height_off = b_off + 8u;
-        return;
+    uintptr_t end_pos = cnt_rt + cnt_sz - 36u;
+    for (uintptr_t a = cnt_rt; a < end_pos; a += 4u) {
+        if (!g_pd_alloc_pos_fn) {
+            uintptr_t t = ld_pd_decode_bl(a);
+            if (t) {
+                /* Match Positioned allocation in _DockLightContentState._buildContent dynamically */
+                uint32_t i1 = *(const uint32_t *)(a + 4u);
+                if ((i1 & 0xffffffe0u) == 0xaa0003e0u) { /* mov xRn, x0 */
+                    uint32_t rn = i1 & 0x1fu;
+                    uint32_t i4 = *(const uint32_t *)(a + 16u);
+                    uint32_t i5 = *(const uint32_t *)(a + 20u);
+                    uint32_t i6 = *(const uint32_t *)(a + 24u);
+                    uint32_t i8 = *(const uint32_t *)(a + 32u);
+                    uint32_t l_rt = 0, l_rn = 0, r_rt = 0, r_rn = 0, b_rt = 0, b_rn = 0, c_rn = 0;
+                    size_t l_off = 0, r_off = 0, b_off = 0, c_off = 0;
+                    if (ld_pd_decode_unscaled(i4, 0xb8000000u, &l_rt, &l_rn, &l_off) && l_rn == rn &&
+                        ld_pd_decode_unscaled(i5, 0xb8000000u, &r_rt, &r_rn, &r_off) && r_rn == rn && r_rt == l_rt &&
+                        ld_pd_decode_unscaled(i6, 0xb8000000u, &b_rt, &b_rn, &b_off) && b_rn == rn && b_rt == l_rt &&
+                        ld_pd_decode_unscaled(i8, 0xb8000000u, NULL, &c_rn, &c_off) && c_rn == rn &&
+                        r_off == l_off + 8u && b_off == r_off + 4u && c_off < l_off) {
+                        g_pd_alloc_pos_fn = t;
+                        g_pd_pos_child_off = c_off;
+                        g_pd_pos_left_off = l_off;
+                        g_pd_pos_right_off = r_off;
+                        g_pd_pos_bottom_off = b_off;
+                        g_pd_pos_height_off = b_off + 8u;
+                    }
+                }
+            }
+        }
+        if (!g_pd_double_hdr) {
+            /* Match inlined Double TLAB fast-path:
+             *   sub  xO, xO, #0xf
+             *   movz xH, #lo
+             *   movk xH, #hi, lsl #16
+             *   stur xH, [xO, #-1]
+             *   stur dD, [xO, #7]
+             */
+            uint32_t w0 = *(const uint32_t *)a;
+            uint32_t w1 = *(const uint32_t *)(a + 4u);
+            uint32_t w2 = *(const uint32_t *)(a + 8u);
+            uint32_t w3 = *(const uint32_t *)(a + 12u);
+            uint32_t w4 = *(const uint32_t *)(a + 16u);
+            if ((w0 & 0xfffffc00u) == 0xd1003c00u && (w1 & 0xffe00000u) == 0xd2800000u) {
+                uint32_t xo = w0 & 0x1fu;
+                uint32_t xh = w1 & 0x1fu;
+                if ((w2 & 0xffe0001fu) == (0xf2a00000u | xh) &&
+                    w3 == (0xf81ff000u | (xo << 5) | xh) &&
+                    (w4 & 0xffffffe0u) == (0xfc007000u | (xo << 5))) {
+                    uint64_t lo = (uint64_t)((w1 >> 5) & 0xffffu);
+                    uint64_t hi = (uint64_t)((w2 >> 5) & 0xffffu);
+                    g_pd_double_hdr = (hi << 16) | lo;
+                }
+            }
+        }
+        if (g_pd_alloc_pos_fn && g_pd_double_hdr) return;
     }
 }
 
@@ -362,14 +382,41 @@ __attribute__((used)) static int ld_pd_prepare_pill(
     return 1;
 }
 
+static inline uintptr_t ld_pd_alloc_double_tlab(uintptr_t thread, double val) {
+    if (!thread || !g_pd_double_hdr) return 0;
+    uintptr_t top = 0, end = 0;
+    if (!ld_read_heap(thread + 0x60u, &top, 8) ||
+        !ld_read_heap(thread + 0x68u, &end, 8) ||
+        end <= top || (end - top) < 16u) {
+        return 0;
+    }
+    uintptr_t next_top = top + 16u;
+    memcpy((void *)(thread + 0x60u), &next_top, 8);
+    uintptr_t obj = top + 1u;
+    memcpy((void *)(obj - 1u), &g_pd_double_hdr, 8);
+    memcpy((void *)(obj + 7u), &val, 8);
+    return obj;
+}
+
 __attribute__((used)) static void ld_pd_wire_and_prepend(
     uintptr_t stack, uintptr_t heap_base,
-    const struct ld_pd_pill_objs *o, const struct ld_pd_pill_params *p)
+    struct ld_pd_pill_objs *o, const struct ld_pd_pill_params *p,
+    uintptr_t thread)
 {
     if (!o || !p) return;
-    if ((o->glass & 1u) == 0 || (o->horiz_box & 1u) == 0 ||
-        (o->bottom_box & 1u) == 0 || (o->height_box & 1u) == 0 ||
-        (o->pos & 1u) == 0) {
+    if ((o->glass & 1u) == 0 || (o->pos & 1u) == 0) {
+        return;
+    }
+    if ((o->horiz_box & 1u) == 0) {
+        o->horiz_box = ld_pd_alloc_double_tlab(thread, p->horiz_inset);
+        o->bottom_box = ld_pd_alloc_double_tlab(thread, p->bottom);
+        o->height_box = ld_pd_alloc_double_tlab(thread, p->height);
+    } else {
+        memcpy((void *)(o->horiz_box + 0x7u), &p->horiz_inset, 8);
+        memcpy((void *)(o->bottom_box + 0x7u), &p->bottom, 8);
+        memcpy((void *)(o->height_box + 0x7u), &p->height, 8);
+    }
+    if ((o->horiz_box & 1u) == 0 || (o->bottom_box & 1u) == 0 || (o->height_box & 1u) == 0) {
         return;
     }
 
@@ -387,11 +434,6 @@ __attribute__((used)) static void ld_pd_wire_and_prepend(
     memcpy((void *)(o->glass + g_pd_glass_style_off), &style_cptr, 4);
     memcpy((void *)(o->glass + g_pd_glass_opacity_off), &opacity, 8);
     memcpy((void *)(o->glass + g_pd_glass_zero_off), &zero64, 8);
-
-    /* 2. BoxedDouble horiz_inset, bottom, height */
-    memcpy((void *)(o->horiz_box + 0x7u), &p->horiz_inset, 8);
-    memcpy((void *)(o->bottom_box + 0x7u), &p->bottom, 8);
-    memcpy((void *)(o->height_box + 0x7u), &p->height, 8);
 
     /* 3. Positioned(left: horiz, right: horiz, bottom: bottom, height: height, child: glass) */
     memcpy((void *)(o->pos + g_pd_pos_child_off), &glass_cptr, 4);
@@ -463,15 +505,22 @@ __attribute__((naked)) static void repl_pd_hotseat_stack(void) {
         "ldr x16, [sp, #0x28]\n" /* alloc_glass */
         "blr x16\n"
         "str x0, [sp, #0x40]\n"
-        "ldr x16, [sp, #0x30]\n" /* alloc_double (horiz) */
+        "ldr x16, [sp, #0x30]\n" /* alloc_double (optional) */
+        "cbz x16, 2f\n"
         "blr x16\n"
         "str x0, [sp, #0x48]\n"
-        "ldr x16, [sp, #0x30]\n" /* alloc_double (bottom) */
+        "ldr x16, [sp, #0x30]\n"
         "blr x16\n"
         "str x0, [sp, #0x50]\n"
-        "ldr x16, [sp, #0x30]\n" /* alloc_double (height) */
+        "ldr x16, [sp, #0x30]\n"
         "blr x16\n"
         "str x0, [sp, #0x58]\n"
+        "b 3f\n"
+        "2:\n"
+        "str xzr, [sp, #0x48]\n"
+        "str xzr, [sp, #0x50]\n"
+        "str xzr, [sp, #0x58]\n"
+        "3:\n"
         "ldr x16, [sp, #0x38]\n" /* alloc_pos */
         "blr x16\n"
         "str x0, [sp, #0x60]\n"
@@ -480,6 +529,7 @@ __attribute__((naked)) static void repl_pd_hotseat_stack(void) {
         "mov x1, x28\n"
         "add x2, sp, #0x40\n"
         "mov x3, sp\n"
+        "mov x4, x26\n"
         "bl ld_pd_wire_and_prepend\n"
         "1:\n"
         "ldr x15, [sp, #0x70]\n"
@@ -552,7 +602,7 @@ static void ld_install_phone_dock_glass(const struct native_api *api, const ld_l
 
     int r_stack = -1, r_pos = -1;
     if (g_home_options.phone_dock_glass && stack_closure && g_pd_alloc_glass_fn &&
-        g_pd_alloc_double_fn && g_pd_alloc_pos_fn && g_pd_style_pp_off &&
+        (g_pd_alloc_double_fn || g_pd_double_hdr) && g_pd_alloc_pos_fn && g_pd_style_pp_off &&
         g_pd_glass_radius_off && g_pd_glass_style_off && g_pd_glass_opacity_off && g_pd_glass_zero_off &&
         g_pd_pos_child_off && g_pd_pos_left_off && g_pd_pos_right_off && g_pd_pos_bottom_off && g_pd_pos_height_off &&
         executable_range(stack_closure, 16)) {
@@ -565,10 +615,11 @@ static void ld_install_phone_dock_glass(const struct native_api *api, const ld_l
     }
 
     g_pd_installed = (r_stack == 0 || r_pos == 0) ? 1 : 0;
-    ld_blog("phone_dock_glass: installed=%d closure=%p pos_x=%p glass=%p pos=%p style_pp=0x%zx "
+    ld_blog("phone_dock_glass: installed=%d closure=%p pos_x=%p glass=%p pos=%p dbl=%p/0x%llx style_pp=0x%zx "
             "g_off=(0x%zx,0x%zx,0x%zx,0x%zx) p_off=(0x%zx,0x%zx,0x%zx,0x%zx,0x%zx) oy_off=0x%zx r=(%d,%d)",
             g_pd_installed, (void *)stack_closure, (void *)calc_pos_x_rt,
             (void *)g_pd_alloc_glass_fn, (void *)g_pd_alloc_pos_fn,
+            (void *)g_pd_alloc_double_fn, (unsigned long long)g_pd_double_hdr,
             g_pd_style_pp_off,
             g_pd_glass_radius_off, g_pd_glass_style_off, g_pd_glass_opacity_off, g_pd_glass_zero_off,
             g_pd_pos_child_off, g_pd_pos_left_off, g_pd_pos_right_off, g_pd_pos_bottom_off, g_pd_pos_height_off,
