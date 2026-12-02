@@ -401,7 +401,7 @@ static inline uintptr_t ld_pd_alloc_double_tlab(uintptr_t thread, double val) {
 __attribute__((used)) static void ld_pd_wire_and_prepend(
     uintptr_t stack, uintptr_t heap_base,
     struct ld_pd_pill_objs *o, const struct ld_pd_pill_params *p,
-    uintptr_t thread)
+    uintptr_t thread, uintptr_t null_obj)
 {
     if (!o || !p) return;
     if ((o->glass & 1u) == 0 || (o->pos & 1u) == 0) {
@@ -436,10 +436,20 @@ __attribute__((used)) static void ld_pd_wire_and_prepend(
     memcpy((void *)(o->glass + g_pd_glass_zero_off), &zero64, 8);
 
     /* 3. Positioned(left: horiz, right: horiz, bottom: bottom, height: height, child: glass) */
+    uint32_t null_cptr = (uint32_t)null_obj;
     memcpy((void *)(o->pos + g_pd_pos_child_off), &glass_cptr, 4);
+    if (null_cptr && g_pd_pos_child_off + 4u < g_pd_pos_left_off) {
+        memcpy((void *)(o->pos + g_pd_pos_child_off + 4u), &null_cptr, 4);
+    }
     memcpy((void *)(o->pos + g_pd_pos_left_off), &horiz_cptr, 4);
+    if (null_cptr && g_pd_pos_left_off + 4u < g_pd_pos_right_off) {
+        memcpy((void *)(o->pos + g_pd_pos_left_off + 4u), &null_cptr, 4);
+    }
     memcpy((void *)(o->pos + g_pd_pos_right_off), &horiz_cptr, 4);
     memcpy((void *)(o->pos + g_pd_pos_bottom_off), &bottom_cptr, 4);
+    if (null_cptr && g_pd_pos_bottom_off + 4u < g_pd_pos_height_off) {
+        memcpy((void *)(o->pos + g_pd_pos_bottom_off + 4u), &null_cptr, 4);
+    }
     memcpy((void *)(o->pos + g_pd_pos_height_off), &height_cptr, 4);
 
     /* 4. Prepend Positioned to Stack.children */
@@ -502,6 +512,7 @@ __attribute__((naked)) static void repl_pd_hotseat_stack(void) {
         "bl ld_pd_prepare_pill\n"
         "cbz w0, 1f\n"
         "ldr x15, [sp, #0x70]\n"
+        "mov x1, x22\n"
         "ldr x16, [sp, #0x28]\n" /* alloc_glass */
         "blr x16\n"
         "str x0, [sp, #0x40]\n"
@@ -521,6 +532,7 @@ __attribute__((naked)) static void repl_pd_hotseat_stack(void) {
         "str xzr, [sp, #0x50]\n"
         "str xzr, [sp, #0x58]\n"
         "3:\n"
+        "mov x1, x22\n"
         "ldr x16, [sp, #0x38]\n" /* alloc_pos */
         "blr x16\n"
         "str x0, [sp, #0x60]\n"
@@ -530,6 +542,7 @@ __attribute__((naked)) static void repl_pd_hotseat_stack(void) {
         "add x2, sp, #0x40\n"
         "mov x3, sp\n"
         "mov x4, x26\n"
+        "mov x5, x22\n"
         "bl ld_pd_wire_and_prepend\n"
         "1:\n"
         "ldr x15, [sp, #0x70]\n"
