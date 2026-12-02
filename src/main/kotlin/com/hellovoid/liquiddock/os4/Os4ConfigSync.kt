@@ -124,10 +124,11 @@ object Os4ConfigSync {
         val launcherChanged = currentStamp != null && currentStamp != prevStamp
         val launcherSwitched = prevStamp != null && launcherChanged
         val previousWidgetGlass = Os4WidgetMaterials.lastReloadRequestedGlass(context)
-        if (reason == "install" || launcherChanged) {
+        val forceWidgetRefresh = launcherChanged || reason == "manual_restart" || reason == "install"
+        if (forceWidgetRefresh) {
             Os4WidgetMaterials.scan(context)
         }
-        var widgetPublished = Os4WidgetMaterials.publish(context, prefs)
+        var widgetPublished = Os4WidgetMaterials.publish(context, prefs, force = forceWidgetRefresh)
         if (!widgetPublished) {
             Log.w(TAG, "[$reason] MAML widget override publish returned false; scanning inventory...")
             Os4WidgetMaterials.scan(context)
@@ -155,7 +156,11 @@ object Os4ConfigSync {
                 val passBlur = parts.getOrElse(2) { "" }
                 val renderGates = parts.getOrElse(3) { "" }
                 val recentsBlur = parts.getOrElse(4) { "" }
+                val launcherApkPath = runCatching {
+                    context.packageManager.getApplicationInfo("com.miui.home", 0).sourceDir.orEmpty()
+                }.getOrDefault("")
                 val lines = buildString {
+                    if (launcherApkPath.isNotEmpty()) append("launcher_apk_path=").append(launcherApkPath).append('\n')
                     if (gates.isNotEmpty()) append("glass_targets=").append(gates).append('\n')
                     if (probes.isNotEmpty()) append("glass_observers=").append(probes).append('\n')
                     if (passBlur.isNotEmpty()) append("passblur_target=").append(passBlur).append('\n')
@@ -167,8 +172,14 @@ object Os4ConfigSync {
                     if (resolvedTargets.homeMarginTarget.isNotEmpty()) {
                         append("home_margin_target=").append(resolvedTargets.homeMarginTarget).append('\n')
                     }
+                    if (resolvedTargets.mirrorDockVisibleTarget.isNotEmpty()) {
+                        append("mirror_dock_visible_target=").append(resolvedTargets.mirrorDockVisibleTarget).append('\n')
+                    }
                     if (resolvedTargets.rvTargets.isNotEmpty()) {
                         append("rv_targets=").append(resolvedTargets.rvTargets).append('\n')
+                    }
+                    if (resolvedTargets.rvExtraTargets.isNotEmpty()) {
+                        append("rv_extra_targets=").append(resolvedTargets.rvExtraTargets).append('\n')
                     }
                     if (resolvedTargets.folderTarget.isNotEmpty()) {
                         append("folder_target=").append(resolvedTargets.folderTarget).append('\n')
@@ -181,6 +192,9 @@ object Os4ConfigSync {
                     }
                     if (resolvedTargets.widgetResizeTargets.isNotEmpty()) {
                         append("widget_resize_targets=").append(resolvedTargets.widgetResizeTargets).append('\n')
+                    }
+                    if (resolvedTargets.widgetScaleTargets.isNotEmpty()) {
+                        append("widget_scale_targets=").append(resolvedTargets.widgetScaleTargets).append('\n')
                     }
                     if (resolvedTargets.folderGridTargets.isNotEmpty()) {
                         append("folder_grid_targets=").append(resolvedTargets.folderGridTargets).append('\n')
@@ -251,6 +265,15 @@ object Os4ConfigSync {
                     if (resolvedTargets.folderLayoutSyncTargets.isNotEmpty()) {
                         append("folder_layout_sync_targets=").append(resolvedTargets.folderLayoutSyncTargets).append('\n')
                     }
+                    if (resolvedTargets.folderOpenFixTargets.isNotEmpty()) {
+                        append("folder_open_fix_targets=").append(resolvedTargets.folderOpenFixTargets).append('\n')
+                    }
+                    if (resolvedTargets.dockIconSizeTarget.isNotEmpty()) {
+                        append("dock_icon_size_target=").append(resolvedTargets.dockIconSizeTarget).append('\n')
+                    }
+                    if (resolvedTargets.folderPreviewDimTargets.isNotEmpty()) {
+                        append("folder_preview_dim_targets=").append(resolvedTargets.folderPreviewDimTargets).append('\n')
+                    }
                     if (resolvedTargets.widgetCornerTarget.isNotEmpty()) {
                         append("widget_corner_target=").append(resolvedTargets.widgetCornerTarget).append('\n')
                     }
@@ -262,6 +285,9 @@ object Os4ConfigSync {
                     }
                     if (resolvedTargets.wsAllAppsBlurTarget.isNotEmpty()) {
                         append("ws_allapps_blur_target=").append(resolvedTargets.wsAllAppsBlurTarget).append('\n')
+                    }
+                    if (resolvedTargets.folderTitleAnimTargets.isNotEmpty()) {
+                        append("folder_title_anim_targets=").append(resolvedTargets.folderTitleAnimTargets).append('\n')
                     }
                     if (resolvedTargets.phoneDockTargets.isNotEmpty()) {
                         append("phone_dock_targets=").append(resolvedTargets.phoneDockTargets).append('\n')

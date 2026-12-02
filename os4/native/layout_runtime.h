@@ -73,10 +73,14 @@ static void ld_layout_write_items(const uintptr_t *cells, const uintptr_t *model
 {
     for (size_t i = 0; i < n; i++) {
         int64_t x = items[i].x, y = items[i].y;
-        memcpy((void *)(cells[i] + 0xb), &x, 8);
-        memcpy((void *)(cells[i] + 0x13), &y, 8);
-        memcpy((void *)(models[i] + 0x37), &x, 8);
-        memcpy((void *)(models[i] + 0x3f), &y, 8);
+        if (!ld_dart_is_ro_addr(cells[i])) {
+            memcpy((void *)(cells[i] + 0xb), &x, 8);
+            memcpy((void *)(cells[i] + 0x13), &y, 8);
+        }
+        if (!ld_dart_is_ro_addr(models[i])) {
+            memcpy((void *)(models[i] + g_ld_off.item_cell_x), &x, 8);
+            memcpy((void *)(models[i] + g_ld_off.item_cell_y), &y, 8);
+        }
     }
 }
 
@@ -88,8 +92,8 @@ static int ld_layout_write_verified(const uintptr_t *cells, const uintptr_t *mod
     for (size_t i = 0; i < n; i++) {
         if (ld_heap_i64(cells[i], 0xb) != want[i].x ||
             ld_heap_i64(cells[i], 0x13) != want[i].y ||
-            ld_heap_i64(models[i], 0x37) != want[i].x ||
-            ld_heap_i64(models[i], 0x3f) != want[i].y) return 0;
+            ld_heap_i64(models[i], g_ld_off.item_cell_x) != want[i].x ||
+            ld_heap_i64(models[i], g_ld_off.item_cell_y) != want[i].y) return 0;
     }
     return 1;
 }
@@ -100,7 +104,7 @@ __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context 
     int raw_dir=ld_grid_direction(c,c->x[2]);
     /* layout_memory slots: 0=landscape(g_grid_cols x g_grid_rows), 1=portrait; ld_grid_direction is 1=landscape, 0=portrait. */
     int direction=(raw_dir==0 || raw_dir==1)?(1-raw_dir):-1;
-    int livecols=(int)ld_heap_i64(c->x[2],0x1b),liverows=(int)ld_heap_i64(c->x[2],0x23);
+    int livecols=(int)ld_heap_i64(c->x[2],g_ld_off.gc_cols),liverows=(int)ld_heap_i64(c->x[2],g_ld_off.gc_rows);
     if(g_grid_cols>0 && g_grid_rows>0 && g_grid_cols!=g_grid_rows) {
         if(livecols==g_grid_cols && liverows==g_grid_rows) direction=0;
         else if(livecols==g_grid_rows && liverows==g_grid_cols) direction=1;
@@ -126,8 +130,8 @@ __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context 
     }
     int init_state = __atomic_load_n(&g_initial_restore, __ATOMIC_ACQUIRE);
     int initial = init_state==1 && direction==g_initial_direction
-            && ld_heap_i64(c->x[2],0x1b)==g_initial_columns
-            && ld_heap_i64(c->x[2],0x23)==g_initial_rows;
+            && ld_heap_i64(c->x[2],g_ld_off.gc_cols)==g_initial_columns
+            && ld_heap_i64(c->x[2],g_ld_off.gc_rows)==g_initial_rows;
     if (g_layout_hooks_ready && init_state == 1 && !initial && livecols > 0 && liverows > 0 &&
         (livecols != g_initial_columns || liverows != g_initial_rows || direction != g_initial_direction)) {
         __atomic_store_n(&g_initial_restore, 0, __ATOMIC_RELEASE);
@@ -142,29 +146,22 @@ __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context 
          * publish the fully loaded layout through the vendor's save callbacks. */
         int64_t oldcols=stale_old ? prev_cols
             : (square ? (g_grid_cols<LD_LAYOUT_MAX_DIM ? g_grid_cols+1 : g_grid_cols-1)
-                      : ld_heap_i64(c->x[2],0x23));
-        int64_t oldrows=stale_old ? prev_rows : (square?g_grid_rows:ld_heap_i64(c->x[2],0x1b));
-        memcpy((void *)(receiver+7),&oldcols,8); memcpy((void *)(receiver+15),&oldrows,8);
+                      : ld_heap_i64(c->x[2],g_ld_off.gc_rows));
+        int64_t oldrows=stale_old ? prev_rows : (square?g_grid_rows:ld_heap_i64(c->x[2],g_ld_off.gc_cols));
+        if (!ld_dart_is_ro_addr(receiver)) {
+            memcpy((void *)(receiver+7),&oldcols,8); memcpy((void *)(receiver+15),&oldrows,8);
+        }
         if(initial) __atomic_store_n(&g_initial_restore, 2, __ATOMIC_RELEASE);
         ld_blog("vendor layout transaction requested direction=%d initial=%d stale_old=%d",direction,initial,stale_old);
     }
-    ld_blog("orientation fields old=%lld,%lld new=%lld,%lld late=%x,%x sentinel=%llx",
-            (long long)ld_heap_i64(receiver, 7), (long long)ld_heap_i64(receiver, 15),
-            (long long)ld_heap_i64(c->x[2], 27), (long long)ld_heap_i64(c->x[2], 35),
-            ld_heap_u32(receiver, 27), ld_heap_u32(receiver, 31),
-            (unsigned long long)ld_heap_i64(c->x[27], 0x40));
 }
 __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
 {
     g_restore_ready=0;
     if(!g_layout_hooks_ready || !g_page_fields.layout) return;
-    ld_blog("process-screen args=%llx,%llx,%lld,%llx,%lld",
-            (unsigned long long)c->x[1], (unsigned long long)c->x[2],
-            (long long)c->x[3], (unsigned long long)c->x[4], (long long)c->x[5]);
     uintptr_t list = ld_heap_pointer(c, c->x[2], g_page_fields.rx_value);
     int n = (int32_t)ld_heap_u32(list, 0xb) >> 1;
     uintptr_t data = ld_heap_pointer(c, list, 0xf);
-    ld_blog("process-screen list=%llx n=%d data=%llx", (unsigned long long)list, n, (unsigned long long)data);
     struct ld_layout_item *source=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *source);
     struct ld_layout_item *target=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *target);
     uintptr_t *cells=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *cells), *models=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *models);
@@ -175,7 +172,7 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
         uintptr_t screen = ld_heap_pointer(c, data, 0xf + i * 4);
         uintptr_t layout = ld_heap_pointer(c, screen, g_page_fields.layout);
         uintptr_t items = ld_heap_pointer(c, layout, g_page_fields.items);
-        if (!items || (ld_heap_u32(items, (size_t)-1) >> 12 & 0xfffff) != 0x5c) goto done;
+        if (!items || (ld_heap_u32(items, (size_t)-1) >> 12 & 0xfffff) != LD_CID_GROWABLE_LIST) goto done;
         int size=(int32_t)ld_heap_u32(items,0xb)>>1;
         uintptr_t array=ld_heap_pointer(c,items,0xf);
         if(!layout || !array || size<0 || count+(size_t)size>LD_LAYOUT_MAX_ITEMS) goto done;
@@ -186,9 +183,9 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
             if(cont!=-100 && cont!=-104) goto done;
             if(!list_cont) list_cont=cont;
             else if(cont!=list_cont) goto done;
-            source[count]=(struct ld_layout_item){ld_heap_i64(model,7),ld_heap_i64(model,0x2f),
+            source[count]=(struct ld_layout_item){ld_heap_i64(model,g_ld_off.item_id),ld_heap_i64(model,g_ld_off.item_screen),
                 (int)ld_heap_i64(cell,0xb),(int)ld_heap_i64(cell,0x13),
-                (int)ld_heap_i64(model,0x1f),(int)ld_heap_i64(model,0x27)};
+                (int)ld_heap_i64(model,g_ld_off.item_span_x),(int)ld_heap_i64(model,g_ld_off.item_span_y)};
             cells[count]=cell; models[count]=model; count++;
         }
     }
@@ -199,17 +196,22 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     if(!count) goto done;
     if(is_ws_allapps) {
         int source_grid_changed = cols != oldcols || rows != oldrows;
-        int valid_source = source_grid_changed && ld_layout_valid(source,count,oldcols,oldrows);
-        int live_positions = source_grid_changed && !valid_source &&
-                             ld_layout_valid(source,count,cols,rows);
-        if (live_positions) {
-            /* After a restart the database can already contain live-grid
-             * positions even though the controller still reports the old grid. */
-            memcpy(target,source,count*sizeof *target);
+        int target_valid = ld_layout_valid(source, count, cols, rows);
+        int valid_source = source_grid_changed && ld_layout_valid(source, count, oldcols, oldrows);
+        /* Leave an already-valid steady-state grid alone. Otherwise:
+         * - If the grid changed and source fits oldcols x oldrows, reflow in reading order.
+         * - Else if source already fits the live cols x rows, retain it as-is.
+         * - Else (e.g. stale stock 4x6/6x4 oldcols, same-grid OOB, or mixed coords),
+         *   reflow per-page into cols x rows instead of falling through to stock
+         *   process_mid which would evict y >= rows rows to other pages. */
+        int retain_live = source_grid_changed && !valid_source && target_valid;
+        int need_reflow = valid_source || !target_valid;
+        if (retain_live) {
+            memcpy(target, source, count * sizeof *target);
         }
-        if (live_positions || (valid_source &&
-            ld_layout_reflow_allapps(source,count,cols,rows,target) &&
-            ld_layout_valid(target,count,cols,rows))) {
+        if (retain_live || (need_reflow &&
+            ld_layout_reflow_allapps(source, count, cols, rows, target) &&
+            ld_layout_valid(target, count, cols, rows))) {
             /* Rebuilding screens can briefly expose non-cell objects. Model
              * subclasses may differ, but their position fields are shared. */
             unsigned cell_cid = ld_layout_object_cid(cells[0]);
@@ -221,16 +223,16 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
             int changed = 0;
             for (size_t i = 0; i < count; i++)
                 changed |= target[i].x != source[i].x || target[i].y != source[i].y;
-            if (targets_are_cells && (changed || live_positions)) {
+            if (targets_are_cells && (changed || retain_live)) {
                 /* With already-live cells, confirm both coordinate owners
                  * agree before bypassing the stock old-grid transform. */
-                if (changed) ld_layout_write_items(cells,models,target,count);
-                if (ld_layout_write_verified(cells,models,target,count)) {
+                if (changed) ld_layout_write_items(cells, models, target, count);
+                if (ld_layout_write_verified(cells, models, target, count)) {
                     g_restore_ready = 1;
                     ld_blog("allapps %s %zu items from %dx%d to %dx%d (verified)",
-                            live_positions ? "retained" : "reflowed",count,oldcols,oldrows,cols,rows);
+                            retain_live ? "retained" : "reflowed", count, oldcols, oldrows, cols, rows);
                 } else if (changed) {
-                    ld_layout_write_items(cells,models,source,count);
+                    ld_layout_write_items(cells, models, source, count);
                     ld_blog("allapps transform rolled back: readback mismatch");
                 } else {
                     ld_blog("allapps live cell/model coordinates disagree at startup");
@@ -239,7 +241,7 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
         }
         if (!g_restore_ready)
             ld_blog("allapps mid path kept: %zu items live %dx%d config %dx%d source_valid=%d live_positions=%d",
-                    count,cols,rows,oldcols,oldrows,valid_source,live_positions);
+                    count, cols, rows, oldcols, oldrows, valid_source, retain_live);
         goto done;
     }
     int direction=square?g_rotation_direction:(cols==g_grid_cols && rows==g_grid_rows?0:1);
@@ -267,9 +269,15 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     if(!ld_layout_load(layout_file,memory) || memory->columns!=g_grid_cols || memory->rows!=g_grid_rows)
         memset(memory,0,sizeof *memory);
     memory->columns=g_grid_cols; memory->rows=g_grid_rows;
-    if(!initial && ld_layout_valid(source,count,square?g_grid_cols:oldcols,square?g_grid_rows:oldrows)) {
-        memcpy(memory->items[1-direction],source,count*sizeof *source);
-        memory->count[1-direction]=(uint32_t)count;
+    int other=1-direction;
+    int other_cols=other?g_grid_rows:g_grid_cols;
+    int other_rows=other?g_grid_cols:g_grid_rows;
+    /* A stock-to-custom resize is not an orientation switch. Square-grid
+     * transactions intentionally synthesize old dimensions. */
+    if(!initial && (square || (oldcols==other_cols && oldrows==other_rows))
+            && ld_layout_valid(source,count,other_cols,other_rows)) {
+        memcpy(memory->items[other],source,count*sizeof *source);
+        memory->count[other]=(uint32_t)count;
     }
     if(!ld_layout_plan(source,count,cols,rows,memory->items[direction],memory->count[direction],target)) {
         pthread_mutex_unlock(&g_layout_io_lock);
@@ -288,8 +296,12 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     if(!saved) goto done;
     for(size_t i=0;i<count;i++) {
         int64_t x=target[i].x,y=target[i].y;
-        memcpy((void *)(cells[i]+0xb),&x,8); memcpy((void *)(cells[i]+0x13),&y,8);
-        memcpy((void *)(models[i]+0x37),&x,8); memcpy((void *)(models[i]+0x3f),&y,8);
+        if (!ld_dart_is_ro_addr(cells[i])) {
+            memcpy((void *)(cells[i]+0xb),&x,8); memcpy((void *)(cells[i]+0x13),&y,8);
+        }
+        if (!ld_dart_is_ro_addr(models[i])) {
+            memcpy((void *)(models[i]+0x37),&x,8); memcpy((void *)(models[i]+0x3f),&y,8);
+        }
     }
     g_restore_ready=1;
     if(initial) {

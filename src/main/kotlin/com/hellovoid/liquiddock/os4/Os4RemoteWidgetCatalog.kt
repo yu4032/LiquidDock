@@ -5,17 +5,35 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.hellovoid.liquiddock.WidgetComponentStore
+import com.hellovoid.liquiddock.WidgetComponentWhiteningPolicy
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
-/** Scans and deploys RemoteViews component hiding rules for OS4 Launcher's Dart AppWidgetHost. */
+/** Scans and deploys RemoteViews component hiding & whitening rules for OS4 Launcher's Dart AppWidgetHost. */
 object Os4RemoteWidgetCatalog {
     private const val TAG = "LiquidDock-OS4Remote"
     private const val PREFS = "os4_remote_widgets"
     private const val ID_MAP_KEY = "id_map_v1"
     const val OWNER_PREFIX = "os4rv:"
 
-    data class ObservedView(val appWidgetId: Int, val viewId: Int, val hasBg: Boolean)
+    private const val KIND_VIEW = 0
+    private const val KIND_TEXT = 1
+    private const val KIND_IMAGE = 2
+
+    private const val FLAG_CLEAR_BG = 1
+    private const val FLAG_HIDE_VIEW = 2
+    private const val FLAG_WHITEN = 4
+
+    data class ObservedView(
+        val appWidgetId: Int,
+        val viewId: Int,
+        val hasBg: Boolean,
+        val kind: Int = KIND_VIEW,
+        val depth: Int = -1,
+        val lpW: Double = 0.0,
+        val lpH: Double = 0.0,
+        val elev: Double = 0.0,
+    )
 
     @JvmStatic
     fun scan(context: Context): Set<String> {
@@ -27,7 +45,7 @@ object Os4RemoteWidgetCatalog {
             dumpsys appwidget 2>/dev/null | grep -E "id=|host=|provider=" || true
         """.trimIndent()) ?: return emptySet()
 
-        val views = ArrayList<ObservedView>()
+        val mergedViews = LinkedHashMap<Pair<Int, Int>, ObservedView>()
         val idToProvider = LinkedHashMap<Int, ComponentName>()
         var section = ""
         var curId = -1
@@ -43,7 +61,29 @@ object Os4RemoteWidgetCatalog {
                     val wid = p[0].toIntOrNull() ?: continue
                     val vid = p[1].toIntOrNull() ?: continue
                     val hasBg = p[2] == "1"
-                    if (wid > 0 && vid != 0) views += ObservedView(wid, vid, hasBg)
+                    val kind = p.getOrNull(3)?.trim()?.toIntOrNull() ?: KIND_VIEW
+                    val depth = p.getOrNull(4)?.trim()?.toIntOrNull() ?: -1
+                    val lpW = p.getOrNull(5)?.trim()?.toDoubleOrNull() ?: 0.0
+                    val lpH = p.getOrNull(6)?.trim()?.toDoubleOrNull() ?: 0.0
+                    val elev = p.getOrNull(7)?.trim()?.toDoubleOrNull() ?: 0.0
+                    if (wid > 0 && vid != 0) {
+                        val key = wid to vid
+                        val prev = mergedViews[key]
+                        mergedViews[key] = if (prev == null) {
+                            ObservedView(wid, vid, hasBg, kind, depth, lpW, lpH, elev)
+                        } else {
+                            ObservedView(
+                                wid,
+                                vid,
+                                prev.hasBg || hasBg,
+                                maxOf(prev.kind, kind),
+                                if (prev.depth >= 0) prev.depth else depth,
+                                if (prev.lpW != 0.0) prev.lpW else lpW,
+                                if (prev.lpH != 0.0) prev.lpH else lpH,
+                                if (prev.elev != 0.0) prev.elev else elev,
+                            )
+                        }
+                    }
                 }
             } else if (section == "widgets") {
                 val t = line.trim()
@@ -72,10 +112,46 @@ object Os4RemoteWidgetCatalog {
         val providerLabelCache = HashMap<ComponentName, String>()
         val pkgProviderCount = idToProvider.values.groupBy { it.packageName }.mapValues { it.value.distinct().size }
         val catalog = LinkedHashSet<String>()
-        for (v in views) {
+        val viewsByWidget = mergedViews.values.groupBy { it.appWidgetId }
+        val refSizeByWidget = HashMap<Int, Pair<Double, Double>>()
+        for ((wid, list) in viewsByWidget) {
+            val root = list.minByOrNull { if (it.depth >= 0) it.depth else Int.MAX_VALUE }
+            val maxW = list.mapNotNull { it.lpW.takeIf { w -> w > 0.0 } }.maxOrNull() ?: 0.0
+            val maxH = list.mapNotNull { it.lpH.takeIf { h -> h > 0.0 } }.maxOrNull() ?: 0.0
+            val refW = if (root != null && root.lpW > 0.0) root.lpW else maxW
+            val refH = if (root != null && root.lpH > 0.0) root.lpH else maxH
+            refSizeByWidget[wid] = refW to refH
+        }
+        val ordinalByWidget = HashMap<Int, Int>()
+        for (v in mergedViews.values) {
             val cn = idToProvider[v.appWidgetId] ?: continue
             val pkg = cn.packageName
             val owner = "$OWNER_PREFIX${cn.flattenToShortString()}"
+            val renderOrdinal = ordinalByWidget[v.appWidgetId] ?: 0
+            ordinalByWidget[v.appWidgetId] = renderOrdinal + 1
+            val (refW, refH) = refSizeByWidget[v.appWidgetId] ?: (0.0 to 0.0)
+            val wFrac = when {
+                v.lpW == -1.0 -> 1.0f
+                v.lpW > 0.0 && refW > 0.0 -> (v.lpW / refW).toFloat().coerceIn(0f, 1f)
+                v.lpW == 0.0 -> if (v.hasBg) 0.5f else 0.25f
+                v.depth == 0 -> 1.0f
+                v.lpW == -2.0 -> if (v.hasBg) 0.5f else 0.3f
+                else -> Float.NaN
+            }
+            val hFrac = when {
+                v.lpH == -1.0 -> 1.0f
+                v.lpH > 0.0 && refH > 0.0 -> (v.lpH / refH).toFloat().coerceIn(0f, 1f)
+                v.lpH == 0.0 -> if (v.hasBg) 0.45f else 0.25f
+                v.depth == 0 -> 1.0f
+                v.lpH == -2.0 -> if (v.hasBg) 0.45f else 0.3f
+                else -> Float.NaN
+            }
+            val areaRatio = if (!wFrac.isNaN() && !hFrac.isNaN()) {
+                (wFrac * hFrac).coerceIn(0.01f, 1.0f)
+            } else {
+                Float.NaN
+            }
+            val effectiveZ = v.elev.toFloat()
             val appLabel = appLabelCache.getOrPut(pkg) {
                 runCatching {
                     val ai = pm.getApplicationInfo(pkg, 0)
@@ -95,22 +171,69 @@ object Os4RemoteWidgetCatalog {
             val res = resCache.getOrPut(pkg) {
                 runCatching { pm.getResourcesForApplication(pkg) }.getOrNull()
             }
-            val resName = if (res != null) {
+            val resName = if (v.viewId < 0) {
+                val ord = (-v.viewId) % 1000
+                when (v.kind) {
+                    KIND_TEXT -> "text_$ord"
+                    KIND_IMAGE -> "image_$ord"
+                    else -> if (v.hasBg) "bg_$ord" else "view_$ord"
+                }
+            } else if (res != null) {
                 runCatching { res.getResourceEntryName(v.viewId) }.getOrDefault("0x${Integer.toHexString(v.viewId)}")
             } else {
                 "0x${Integer.toHexString(v.viewId)}"
             }
-            val type = if (v.hasBg) WidgetComponentStore.TYPE_BACKGROUND else WidgetComponentStore.TYPE_OTHER
-            val desc = WidgetComponentStore.remoteDescriptor(
-                owner,
-                WidgetComponentStore.ACTION_CLEAR_BACKGROUND,
-                resName,
-                "FlutterView",
-                v.viewId.toString(),
-                type,
-                ownerLabel,
-            ) ?: continue
-            catalog += desc.encodeCatalog()
+            val className = when (v.kind) {
+                KIND_TEXT -> "FlutterTextView"
+                KIND_IMAGE -> "FlutterImageView"
+                else -> "FlutterView"
+            }
+            if (v.hasBg) {
+                WidgetComponentStore.remoteDescriptor(
+                    owner,
+                    WidgetComponentStore.ACTION_CLEAR_BACKGROUND,
+                    resName,
+                    className,
+                    v.viewId.toString(),
+                    WidgetComponentStore.TYPE_BACKGROUND,
+                    ownerLabel,
+                )?.withDiscoveryMetadata(renderOrdinal, v.depth, areaRatio, effectiveZ)
+                    ?.let { catalog += it.encodeCatalog() }
+            }
+            when (v.kind) {
+                KIND_TEXT -> WidgetComponentStore.remoteDescriptor(
+                    owner,
+                    WidgetComponentStore.ACTION_HIDE_VIEW,
+                    resName,
+                    "FlutterTextView",
+                    v.viewId.toString(),
+                    WidgetComponentStore.TYPE_TEXT,
+                    ownerLabel,
+                )?.withDiscoveryMetadata(renderOrdinal, v.depth, areaRatio, effectiveZ)
+                    ?.let { catalog += it.encodeCatalog() }
+                KIND_IMAGE -> WidgetComponentStore.remoteDescriptor(
+                    owner,
+                    WidgetComponentStore.ACTION_CLEAR_IMAGE,
+                    resName,
+                    "FlutterImageView",
+                    v.viewId.toString(),
+                    WidgetComponentStore.TYPE_IMAGE,
+                    ownerLabel,
+                )?.withDiscoveryMetadata(renderOrdinal, v.depth, areaRatio, effectiveZ)
+                    ?.let { catalog += it.encodeCatalog() }
+                else -> if (!v.hasBg) {
+                    WidgetComponentStore.remoteDescriptor(
+                        owner,
+                        WidgetComponentStore.ACTION_HIDE_VIEW,
+                        resName,
+                        "FlutterView",
+                        v.viewId.toString(),
+                        WidgetComponentStore.TYPE_OTHER,
+                        ownerLabel,
+                    )?.withDiscoveryMetadata(renderOrdinal, v.depth, areaRatio, effectiveZ)
+                        ?.let { catalog += it.encodeCatalog() }
+                }
+            }
         }
         return catalog
     }
@@ -122,6 +245,11 @@ object Os4RemoteWidgetCatalog {
             (preferences.all[WidgetComponentStore.SELECTION_KEY] as? Set<*>)
                 ?.filterIsInstance<String>()?.toSet().orEmpty()
         } catch (_: Throwable) { emptySet() }
+        val whiteRaw = try {
+            (preferences.all[WidgetComponentStore.WHITE_SELECTION_KEY] as? Set<*>)
+                ?.filterIsInstance<String>()?.toSet().orEmpty()
+        } catch (_: Throwable) { emptySet() }
+        val white = WidgetComponentWhiteningPolicy.withoutHiddenNodes(whiteRaw, selected)
 
         val mapRaw = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ID_MAP_KEY, "").orEmpty()
         val providerToIds = LinkedHashMap<String, MutableList<Int>>()
@@ -135,12 +263,14 @@ object Os4RemoteWidgetCatalog {
             pkgToIds.getOrPut(cn.packageName) { ArrayList() } += wid
         }
 
-        val lines = LinkedHashSet<String>()
-        for (encoded in selected) {
-            val d = WidgetComponentStore.parseSelector(encoded) ?: continue
-            if (!d.isRemoteViews || !d.owner.startsWith(OWNER_PREFIX)) continue
+        val ruleFlags = LinkedHashMap<Pair<Int, Int>, Int>()
+        fun addRule(encoded: String, flagProvider: (WidgetComponentStore.Descriptor) -> Int) {
+            val d = WidgetComponentStore.parseSelector(encoded) ?: return
+            if (!d.isRemoteViews || !d.owner.startsWith(OWNER_PREFIX)) return
             val ownerKey = d.owner.removePrefix(OWNER_PREFIX)
-            val viewId = d.hierarchyPath.toIntOrNull() ?: continue
+            val viewId = d.hierarchyPath.toIntOrNull() ?: return
+            val flag = flagProvider(d)
+            if (flag == 0) return
             val targetIds = if (ownerKey.contains('/')) {
                 val normalized = ComponentName.unflattenFromString(ownerKey)?.flattenToShortString() ?: ownerKey
                 providerToIds[normalized].orEmpty()
@@ -148,12 +278,34 @@ object Os4RemoteWidgetCatalog {
                 pkgToIds[ownerKey].orEmpty()
             }
             for (wid in targetIds) {
-                lines += "$wid\t$viewId"
+                val key = wid to viewId
+                ruleFlags[key] = (ruleFlags[key] ?: 0) or flag
             }
         }
+
+        for (encoded in selected) {
+            addRule(encoded) { d ->
+                when (d.action) {
+                    WidgetComponentStore.ACTION_CLEAR_BACKGROUND -> FLAG_CLEAR_BG
+                    WidgetComponentStore.ACTION_HIDE_VIEW,
+                    WidgetComponentStore.ACTION_CLEAR_IMAGE -> FLAG_HIDE_VIEW
+                    else -> FLAG_HIDE_VIEW
+                }
+            }
+        }
+        for (encoded in white) {
+            addRule(encoded) { d ->
+                if (d.action == WidgetComponentStore.ACTION_HIDE_VIEW ||
+                    d.action == WidgetComponentStore.ACTION_CLEAR_IMAGE) {
+                    FLAG_WHITEN
+                } else 0
+            }
+        }
+
+        val lines = ruleFlags.entries.map { (k, flags) -> "${k.first}\t${k.second}\t$flags" }
         val body = lines.joinToString("\n") + if (lines.isEmpty()) "" else "\n"
         val ok = writeLauncherFile(body)
-        if (!ok) Log.w(TAG, "Failed to deploy OS4 RemoteViews hidden rules")
+        if (!ok) Log.w(TAG, "Failed to deploy OS4 RemoteViews rules")
         return ok
     }
 

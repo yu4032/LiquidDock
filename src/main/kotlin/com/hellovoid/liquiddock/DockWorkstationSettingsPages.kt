@@ -81,6 +81,16 @@ internal fun DockPage(
                 )
             }
         }
+        if (availability.isOs4Launcher()) item {
+            SettingsCard {
+                BooleanSetting(
+                    prefs, ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT,
+                    "隐藏手机互联图标",
+                    "仅限制 Dock 的设备互联入口；重启桌面生效（实验性）",
+                    masterEnabled,
+                )
+            }
+        }
         dockEntries.filter { availability.allows(it.page) }.forEach { entry ->
             item {
                 ModernFeatureCard(

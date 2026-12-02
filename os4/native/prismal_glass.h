@@ -163,12 +163,33 @@ static uint64_t g_prismal_vk_device;
 static pthread_mutex_t g_prismal_conf_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct ld_prismal_options g_prismal_live_opts;
 static struct ld_prismal_options g_prismal_opts_slots[2];
+static struct ld_prismal_options g_prismal_scope_slots[2][LD_GLASS_SCOPE_COUNT];
+struct ld_prismal_baked_ubo {
+    float scale[2];              /* 0x08..0x0f */
+    uint8_t blk1[16];            /* 0x1c..0x2b: refraction_inset, smin, falloff, ior */
+    uint8_t blk2[76];            /* 0x30..0x7b: lightPrimary .. dome */
+    uint8_t blk3[20];            /* 0x98..0xab: fresnel, r0, lxy, parallax */
+    uint8_t tail_norm[144];      /* 0xb0..0x13f (small_icon == 0) */
+    uint8_t tail_icon[144];      /* 0xb0..0x13f (small_icon == 1) */
+    float lens_raw;
+    uint32_t flags_base;         /* bit0 contCorners | bit1 useBlur | bit2 showNormals */
+    float target_corner_px[8];   /* indexed by enum ld_glass_kind */
+    int small_folder_corner_active;
+    float small_folder_corner_px;
+    int icon_return_fade;
+};
+static struct ld_prismal_baked_ubo g_prismal_baked_slots[2][LD_GLASS_SCOPE_COUNT];
 static volatile unsigned g_prismal_opts_slot;
 static volatile uint32_t g_prismal_blur_px_bits;
+static volatile uint32_t g_prismal_scope_blur_px_bits[LD_GLASS_SCOPE_COUNT];
 static volatile int g_prismal_in_motion __attribute__((used));
 static int g_prismal_opts_initialized;
+static __thread int g_tls_render_scope;
+static __thread int g_tls_render_kind;
+static __thread int g_tls_render_kind_known;
 
 static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns);
+static void ld_prismal_maybe_reload_ns(int64_t now_ns);
 
 static void ld_prismal_update_motion(void *pass)
 {
@@ -181,6 +202,7 @@ static void ld_prismal_update_motion(void *pass)
     struct timespec now = {0, 0};
     clock_gettime(CLOCK_MONOTONIC, &now);
     int64_t now_ns = (int64_t)now.tv_sec * 1000000000LL + (int64_t)now.tv_nsec;
+    ld_prismal_maybe_reload_ns(now_ns);
     int64_t dt_ns = now_ns - last_frame_ns;
     if (last_frame_ns == 0) {
         last_frame_ns = now_ns;
@@ -396,50 +418,257 @@ static float ld_prismal_get_density(void)
     return d;
 }
 
-static void ld_prismal_publish_opts_locked(const struct ld_prismal_options *src)
+static inline void ld_write_f32(uint8_t *base, size_t off, float v) {
+    memcpy(base + off, &v, 4);
+}
+static inline void ld_write_u32(uint8_t *base, size_t off, uint32_t v) {
+    memcpy(base + off, &v, 4);
+}
+static inline void ld_write_vec2(uint8_t *base, size_t off, float x, float y) {
+    ld_write_f32(base, off, x);
+    ld_write_f32(base, off + 4u, y);
+}
+static inline void ld_write_vec3(uint8_t *base, size_t off, float x, float y, float z) {
+    ld_write_f32(base, off, x);
+    ld_write_f32(base, off + 4u, y);
+    ld_write_f32(base, off + 8u, z);
+}
+static inline void ld_write_vec4(uint8_t *base, size_t off, float x, float y, float z, float w) {
+    ld_write_f32(base, off, x);
+    ld_write_f32(base, off + 4u, y);
+    ld_write_f32(base, off + 8u, z);
+    ld_write_f32(base, off + 12u, w);
+}
+
+static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
+                                const struct ld_prismal_options *opt,
+                                float density)
+{
+    memset(out, 0, sizeof *out);
+    float d = density > 0.1f ? density : 2.75f;
+    float ior = ld_clampf((float)opt->ior, 1.0f, 3.0f);
+    float dome = ld_clampf((float)opt->dome, 0.0f, 2.0f);
+    float htw_px = fmaxf(1.0f, (float)opt->htw * d);
+    float refraction_height = htw_px * (1.0f + 0.55f * dome);
+    float rel_bend = ld_clampf((1.0f - 1.0f / fmaxf(1.0f, ior)) / (1.0f - 1.0f / 1.55f), 0.0f, 1.5f);
+    out->lens_raw = refraction_height * 2.0f * (float)opt->displacement_scale * (float)opt->lens_refraction * rel_bend;
+    float lens_depth = opt->depth_effect > 0.0 ? ld_clampf((float)opt->depth_effect, 0.0f, 1.0f) : 0.0f;
+
+    float lx = (float)opt->light_dir_x;
+    float ly = (float)opt->light_dir_y;
+    float l1_len = sqrtf(lx * lx + ly * ly + 1.45f * 1.45f);
+    if (l1_len < 1e-6f) l1_len = 1.0f;
+
+    float lx2 = lx + 1e-5f, ly2 = ly + 1e-5f;
+    float l2_len = sqrtf(lx2 * lx2 + ly2 * ly2);
+    float lxy_x = l2_len > 0.0f ? (lx2 / l2_len) : 0.0f;
+    float lxy_y = l2_len > 0.0f ? (ly2 / l2_len) : 0.0f;
+
+    float l3_len = sqrtf(lxy_x * lxy_x + lxy_y * lxy_y + 1.0f);
+    if (l3_len < 1e-6f) l3_len = 1.0f;
+
+    float ratio = (1.0f - ior) / (1.0f + ior);
+    float r0 = ratio * ratio;
+
+    float shadow_t = ld_clampf((float)opt->shadow_softness / 20.0f, 0.0f, 1.0f);
+    float shadow_ext = 0.15f + (0.60f - 0.15f) * shadow_t;
+    float blur_px = fmaxf(0.0f, (float)opt->blur * d);
+
+    out->flags_base = (opt->continuous_corners ? 1u : 0u)
+                    | ((blur_px >= 0.5f) ? 2u : 0u)
+                    | (opt->show_normals ? 4u : 0u);
+    out->scale[0] = (float)opt->backdrop_scale_x;
+    out->scale[1] = (float)opt->backdrop_scale_y;
+
+    /* blk1 covers 0x1c..0x2b (16 bytes) */
+    ld_write_f32(out->blk1, 0x00u, fmaxf(0.0f, (float)opt->refraction_inset));
+    ld_write_f32(out->blk1, 0x04u, fmaxf(0.0f, (float)opt->smin_smoothing));
+    ld_write_f32(out->blk1, 0x08u, fmaxf(0.05f, (float)opt->edge_falloff));
+    ld_write_f32(out->blk1, 0x0cu, ior);
+
+    /* blk2 covers 0x30..0x7b (76 bytes) */
+    ld_write_vec3(out->blk2, 0x00u, lx / l1_len, ly / l1_len, 1.45f / l1_len);
+    ld_write_f32(out->blk2, 0x0cu, fmaxf(0.0f, (float)opt->thickness * d));
+    ld_write_f32(out->blk2, 0x10u, (float)opt->normal_strength);
+    ld_write_f32(out->blk2, 0x14u, (float)opt->displacement_scale);
+    ld_write_f32(out->blk2, 0x18u, htw_px);
+    ld_write_f32(out->blk2, 0x1cu, 0.0f); /* 0x4c lens_px overwritten per draw */
+    ld_write_f32(out->blk2, 0x20u, lens_depth);
+    ld_write_f32(out->blk2, 0x24u, fmaxf(0.0f, (float)opt->chromatic));
+    ld_write_f32(out->blk2, 0x28u, (float)opt->dispersion_r);
+    ld_write_f32(out->blk2, 0x2cu, (float)opt->dispersion_b);
+    ld_write_vec4(out->blk2, 0x30u,
+                  (float)opt->tint_r / 255.0f,
+                  (float)opt->tint_g / 255.0f,
+                  (float)opt->tint_b / 255.0f,
+                  (float)opt->tint_a / 255.0f);
+    ld_write_f32(out->blk2, 0x40u, (float)opt->vibrancy);
+    ld_write_f32(out->blk2, 0x44u, (float)opt->brightness);
+    ld_write_f32(out->blk2, 0x48u, dome);
+
+    /* blk3 covers 0x98..0xab (20 bytes) */
+    ld_write_f32(out->blk3, 0x00u, (float)opt->fresnel_reflect);
+    ld_write_f32(out->blk3, 0x04u, r0);
+    ld_write_vec2(out->blk3, 0x08u, lxy_x, lxy_y);
+    ld_write_f32(out->blk3, 0x10u, (float)opt->parallax_scale);
+
+    /* tail_norm covers 0xb0..0x13f (144 bytes) */
+    uint8_t *tn = out->tail_norm;
+    ld_write_vec3(tn, 0x00u, lxy_x / l3_len, lxy_y / l3_len, 1.0f / l3_len);
+    ld_write_f32(tn, 0x0cu, fmaxf(0.0f, (float)opt->caustics));
+    ld_write_vec4(tn, 0x10u,
+                  (float)opt->os4_edge_width_px,
+                  (float)opt->os4_reflect_offset_px,
+                  (float)opt->os4_reflection_strength,
+                  (float)opt->os4_reflection_lighten);
+    ld_write_vec4(tn, 0x20u,
+                  (float)opt->os4_directional_angle_range,
+                  (float)opt->os4_directional_intensity,
+                  (float)opt->os4_directional_opposite_intensity,
+                  (float)opt->highlight_width);
+    ld_write_vec4(tn, 0x30u,
+                  (float)opt->base_r / 255.0f,
+                  (float)opt->base_g / 255.0f,
+                  (float)opt->base_b / 255.0f,
+                  (float)opt->base_a / 255.0f);
+    ld_write_vec4(tn, 0x40u,
+                  (float)opt->shadow_r / 255.0f,
+                  (float)opt->shadow_g / 255.0f,
+                  (float)opt->shadow_b / 255.0f,
+                  (float)opt->shadow_a / 255.0f);
+    ld_write_vec4(tn, 0x50u, shadow_ext,
+                  ld_clampf((float)opt->transmittance, 0.0f, 1.0f),
+                  fmaxf(0.0f, (float)opt->lens_refraction), 0.0f);
+
+    float backlit_ext = ld_clampf((float)opt->backlit_extent, 0.0f, 1.0f);
+    float backlit_soft = ld_clampf((float)opt->backlit_softness, 0.05f, 2.0f);
+    float side_start = (backlit_ext <= 0.0f) ? 2.0f : ld_clampf(0.65f - 0.55f * backlit_ext, 0.10f, 0.65f);
+    float side_span = ld_clampf(0.19f + 0.60f * fminf(1.0f, backlit_soft * 0.5f), 0.12f, 0.78f);
+
+    memcpy(out->tail_icon, tn, sizeof out->tail_icon);
+
+    /* Non-small-icon tail */
+    ld_write_vec4(tn, 0x60u,
+                  (float)opt->backlit_width * d,
+                  opt->backlit_enabled ? (float)opt->backlit_strength : 0.0f,
+                  side_start, side_span);
+    ld_write_vec4(tn, 0x70u,
+                  (float)opt->outer_shadow_r / 255.0f,
+                  (float)opt->outer_shadow_g / 255.0f,
+                  (float)opt->outer_shadow_b / 255.0f,
+                  opt->outer_shadow_enabled ? (float)opt->outer_shadow_a / 255.0f : 0.0f);
+    ld_write_vec4(tn, 0x80u,
+                  opt->outer_shadow_enabled ? (float)opt->outer_shadow_radius * d : 0.0f,
+                  (float)opt->outer_shadow_offset_y * d,
+                  ld_clampf((float)opt->outer_shadow_light_follow, 0.0f, 1.0f),
+                  0.0f);
+
+    /* Small-icon tail */
+    uint8_t *ti = out->tail_icon;
+    int icon_backlit_on = (opt->icon_backlit_enabled >= 0)
+        ? opt->icon_backlit_enabled : opt->backlit_enabled;
+    ld_write_vec4(ti, 0x60u,
+                  (float)opt->backlit_width * d,
+                  icon_backlit_on ? (float)opt->backlit_strength : 0.0f,
+                  side_start, side_span);
+    ld_write_vec4(ti, 0x70u,
+                  (float)opt->outer_shadow_r / 255.0f,
+                  (float)opt->outer_shadow_g / 255.0f,
+                  (float)opt->outer_shadow_b / 255.0f,
+                  0.0f);
+    ld_write_vec4(ti, 0x80u,
+                  0.0f,
+                  (float)opt->outer_shadow_offset_y * d,
+                  ld_clampf((float)opt->outer_shadow_light_follow, 0.0f, 1.0f),
+                  0.0f);
+
+#ifdef LD_GLASS_SUPERELLIPSE_H
+    double lf_2x1 = opt->large_folder_2x1_corner > 0.0
+        ? opt->large_folder_2x1_corner : opt->large_folder_corner;
+    if (lf_2x1 > 0.0) out->target_corner_px[LD_GLASS_KIND_LARGE_FOLDER_2X1] = (float)lf_2x1 * d;
+    if (opt->large_folder_corner > 0.0) out->target_corner_px[LD_GLASS_KIND_LARGE_FOLDER] = (float)opt->large_folder_corner * d;
+    if (opt->widget_corner > 0.0) out->target_corner_px[LD_GLASS_KIND_WIDGET] = (float)opt->widget_corner * d;
+    if (opt->small_folder_corner > 0.0) {
+        out->small_folder_corner_active = 1;
+        out->small_folder_corner_px = (float)opt->small_folder_corner * d;
+    }
+#endif
+    out->icon_return_fade = opt->icon_return_fade ? 1 : 0;
+}
+
+static void ld_prismal_publish_opts_locked(const struct ld_prismal_options *src,
+                                           const struct ld_prismal_options *scopes)
 {
     g_prismal_live_opts = *src;
     unsigned next = (__atomic_load_n(&g_prismal_opts_slot, __ATOMIC_RELAXED) ^ 1u) & 1u;
     g_prismal_opts_slots[next] = *src;
+    float d = ld_prismal_get_density();
+    for (int s = 0; s < LD_GLASS_SCOPE_COUNT; ++s) {
+        g_prismal_scope_slots[next][s] = (scopes != NULL) ? scopes[s] : *src;
+        ld_prismal_bake_ubo(&g_prismal_baked_slots[next][s], &g_prismal_scope_slots[next][s], d);
+        float sb = fmaxf(0.0f, (float)g_prismal_scope_slots[next][s].blur * d);
+        uint32_t sbits = 0;
+        memcpy(&sbits, &sb, sizeof sbits);
+        __atomic_store_n(&g_prismal_scope_blur_px_bits[s], sbits, __ATOMIC_RELEASE);
+    }
     __atomic_store_n(&g_prismal_opts_slot, next, __ATOMIC_RELEASE);
-    float blur_px = fmaxf(0.0f, (float)src->blur * ld_prismal_get_density());
+    float blur_px = fmaxf(0.0f, (float)src->blur * d);
     uint32_t bits = 0;
     memcpy(&bits, &blur_px, sizeof bits);
     __atomic_store_n(&g_prismal_blur_px_bits, bits, __ATOMIC_RELEASE);
     __atomic_store_n(&g_prismal_opts_initialized, 1, __ATOMIC_RELEASE);
 }
 
-static const struct ld_prismal_options *ld_prismal_read_opts(void)
+static inline void ld_prismal_publish_scoped_opts(const struct ld_prismal_options *global,
+                                                  const struct ld_prismal_options *scopes)
+{
+    if (!global) return;
+    pthread_mutex_lock(&g_prismal_conf_lock);
+    ld_prismal_publish_opts_locked(global, scopes);
+    pthread_mutex_unlock(&g_prismal_conf_lock);
+}
+
+static const struct ld_prismal_options *ld_prismal_read_scope_opts(int scope)
 {
     if (!__atomic_load_n(&g_prismal_opts_initialized, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&g_prismal_conf_lock);
         if (!g_prismal_opts_initialized) {
             struct ld_prismal_options def;
             ld_prismal_options_defaults(&def);
-            ld_prismal_publish_opts_locked(&def);
+            ld_prismal_publish_opts_locked(&def, NULL);
         }
         pthread_mutex_unlock(&g_prismal_conf_lock);
     }
+    if (scope < 0 || scope >= LD_GLASS_SCOPE_COUNT) scope = LD_GLASS_SCOPE_GLOBAL;
     unsigned slot = __atomic_load_n(&g_prismal_opts_slot, __ATOMIC_ACQUIRE) & 1u;
-    return &g_prismal_opts_slots[slot];
+    return &g_prismal_scope_slots[slot][scope];
 }
 
-static void ld_prismal_maybe_reload(void)
+static const struct ld_prismal_baked_ubo *ld_prismal_read_scope_baked(int scope)
 {
-    static __thread unsigned tick;
-    if ((tick++ & 63u) != 0u) return;
+    if (!__atomic_load_n(&g_prismal_opts_initialized, __ATOMIC_ACQUIRE)) {
+        (void)ld_prismal_read_scope_opts(scope);
+    }
+    if (scope < 0 || scope >= LD_GLASS_SCOPE_COUNT) scope = LD_GLASS_SCOPE_GLOBAL;
+    unsigned slot = __atomic_load_n(&g_prismal_opts_slot, __ATOMIC_ACQUIRE) & 1u;
+    return &g_prismal_baked_slots[slot][scope];
+}
 
+static inline const struct ld_prismal_options *ld_prismal_read_opts(void)
+{
+    return ld_prismal_read_scope_opts(LD_GLASS_SCOPE_GLOBAL);
+}
+
+static void ld_prismal_maybe_reload_ns(int64_t now_ns)
+{
     static pthread_mutex_t reload_lock = PTHREAD_MUTEX_INITIALIZER;
     static int64_t last_check_ns;
     static time_t last_mtime;
     static long last_mtimensec;
     static off_t last_size;
 
-    struct timespec now = {0, 0};
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    int64_t now_ns = (int64_t)now.tv_sec * 1000000000LL + (int64_t)now.tv_nsec;
     int64_t prev_ns = __atomic_load_n(&last_check_ns, __ATOMIC_RELAXED);
-    if (prev_ns != 0 && (now_ns - prev_ns) < 250000000LL) return;
+    if (prev_ns != 0 && (now_ns - prev_ns) < 500000000LL) return;
 
     if (pthread_mutex_trylock(&reload_lock) != 0) return;
     __atomic_store_n(&last_check_ns, now_ns, __ATOMIC_RELAXED);
@@ -457,7 +686,7 @@ static void ld_prismal_maybe_reload(void)
         struct ld_grid_conf conf;
         if (ld_grid_conf_parse_file(path, &conf)) {
             pthread_mutex_lock(&g_prismal_conf_lock);
-            ld_prismal_publish_opts_locked(&conf.prismal);
+            ld_prismal_publish_opts_locked(&conf.prismal, conf.prismal_scopes);
             pthread_mutex_unlock(&g_prismal_conf_lock);
             __atomic_store_n(&g_prismal_no_downsample,
                              conf.prismal.disable_stationary_downsample ? 1 : 0,
@@ -502,13 +731,39 @@ static void ld_prismal_maybe_reload(void)
     pthread_mutex_unlock(&reload_lock);
 }
 
-static inline float ld_prismal_current_blur_px(void)
+static inline float ld_prismal_current_blur_px_for_scope(int scope)
 {
-    uint32_t bits = __atomic_load_n(&g_prismal_blur_px_bits, __ATOMIC_RELAXED);
+    if (scope < 0 || scope >= LD_GLASS_SCOPE_COUNT) scope = LD_GLASS_SCOPE_GLOBAL;
+    uint32_t bits = __atomic_load_n(&g_prismal_scope_blur_px_bits[scope], __ATOMIC_RELAXED);
     float v = 0.0f;
     memcpy(&v, &bits, sizeof v);
     return v;
 }
+
+static inline float ld_prismal_current_blur_px(void)
+{
+    return ld_prismal_current_blur_px_for_scope(LD_GLASS_SCOPE_GLOBAL);
+}
+
+#ifdef LD_GLASS_SUPERELLIPSE_H
+static inline int ld_prismal_scope_for_kind(enum ld_glass_kind kind)
+{
+    switch (kind) {
+    case LD_GLASS_KIND_DOCK:
+        return LD_GLASS_SCOPE_DOCK;
+    case LD_GLASS_KIND_SMALL_ICON:
+        return LD_GLASS_SCOPE_ICON;
+    case LD_GLASS_KIND_LARGE_FOLDER:
+    case LD_GLASS_KIND_LARGE_FOLDER_2X1:
+        return LD_GLASS_SCOPE_LARGE_FOLDER;
+    case LD_GLASS_KIND_WIDGET:
+    case LD_GLASS_KIND_CIRCULAR:
+        return LD_GLASS_SCOPE_WIDGET;
+    default:
+        return LD_GLASS_SCOPE_GLOBAL;
+    }
+}
+#endif
 
 static inline void ld_sp_add_shared(uint8_t *ctrl)
 {
@@ -529,30 +784,10 @@ static inline void ld_sp_release_shared(uint8_t *ctrl)
     }
 }
 
-static inline void ld_write_f32(uint8_t *base, size_t off, float v) {
-    memcpy(base + off, &v, 4);
-}
-static inline void ld_write_u32(uint8_t *base, size_t off, uint32_t v) {
-    memcpy(base + off, &v, 4);
-}
-static inline void ld_write_vec2(uint8_t *base, size_t off, float x, float y) {
-    ld_write_f32(base, off, x);
-    ld_write_f32(base, off + 4u, y);
-}
-static inline void ld_write_vec3(uint8_t *base, size_t off, float x, float y, float z) {
-    ld_write_f32(base, off, x);
-    ld_write_f32(base, off + 4u, y);
-    ld_write_f32(base, off + 8u, z);
-}
-static inline void ld_write_vec4(uint8_t *base, size_t off, float x, float y, float z, float w) {
-    ld_write_f32(base, off, x);
-    ld_write_f32(base, off + 4u, y);
-    ld_write_f32(base, off + 8u, z);
-    ld_write_f32(base, off + 12u, w);
-}
-
-static void ld_prismal_fill_ubo(uint8_t *ubo, const struct ld_prismal_options *opt,
-                                float density, int has_sharp_tex)
+static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_baked_ubo *b,
+                                      float density, int has_sharp_tex,
+                                      int known_kind, int has_known_kind,
+                                      int is_small_icon)
 {
     float gx = 0.0f, gy = 0.0f, gz = 0.0f, orig_edge_px = 18.0f;
     memcpy(&gx, ubo + 0x10u, 4);
@@ -567,124 +802,45 @@ static void ld_prismal_fill_ubo(uint8_t *ubo, const struct ld_prismal_options *o
     float eff_gy = fmaxf(gy - 2.0f * pad_px, 2.0f);
     float min_glass_dim = (eff_gx > 1.0f && eff_gy > 1.0f) ? fminf(eff_gx, eff_gy) : 100.0f;
     float max_glass_dim = (eff_gx > 1.0f && eff_gy > 1.0f) ? fmaxf(eff_gx, eff_gy) : 100.0f;
-    int is_dock = 0;
-    int is_widget_tls = 0;
 #ifdef LD_GLASS_SUPERELLIPSE_H
-    is_dock = g_ld_gse_tls_is_dock;
-    is_widget_tls = g_ld_gse_tls_is_widget;
+    enum ld_glass_kind kind = has_known_kind ? (enum ld_glass_kind)known_kind : g_ld_gse_tls_kind;
+    if (!has_known_kind && !g_ld_gse_tls_kind_known && kind == LD_GLASS_KIND_NONE) {
+        kind = ld_gse_classify_rect(eff_gx / d, eff_gy / d, gz / d, gz / d, 0,
+                                    g_ld_gse_widget_corner);
+    }
+    float target_corner_px = 0.0f;
+    if ((int)kind >= 0 && (int)kind < 8) {
+        target_corner_px = b->target_corner_px[(int)kind];
+    }
+    if (kind == LD_GLASS_KIND_SMALL_ICON && b->small_folder_corner_active &&
+        min_glass_dim >= 80.0f && max_glass_dim <= 340.0f && fabsf(eff_gx - eff_gy) < 12.0f) {
+        target_corner_px = b->small_folder_corner_px;
+    }
+    if (target_corner_px > 0.0f) {
+        float cr_px = fminf(target_corner_px, min_glass_dim * 0.5f);
+        ld_write_f32(ubo, 0x18u, cr_px);
+    }
+#else
+    (void)known_kind;
+    (void)has_known_kind;
+    (void)min_glass_dim;
+    (void)max_glass_dim;
+    (void)d;
 #endif
-    /* Preserve stock full-circle / capsule widgets (e.g. 2x2 circular clock widget) and Dock. */
-    int is_circular = (gz >= min_glass_dim * 0.45f);
-    if (!is_circular && !is_dock) {
-    if (is_widget_tls) {
-        if (opt->widget_corner > 0.0) {
-            float cr_px = fminf((float)opt->widget_corner * d, min_glass_dim * 0.5f);
-            ld_write_f32(ubo, 0x18u, cr_px);
-        }
-    } else if (min_glass_dim >= 360.0f && max_glass_dim <= 2000.0f && (max_glass_dim / fmaxf(min_glass_dim, 1.0f)) <= 3.2f) {
-        int is_2x2_folder_size = (fabsf(eff_gx - eff_gy) < 12.0f && fabsf(eff_gx - 169.7f * d) < 22.0f * d);
-        int is_pre_overridden_widget = (opt->widget_corner > 0.0 && !is_2x2_folder_size &&
-                                        fabsf(gz - (float)opt->widget_corner * d) < 1.5f * d);
-        int is_large_folder = !is_pre_overridden_widget &&
-                              ((gz > 15.2f * d) || is_2x2_folder_size);
-        if (is_large_folder) {
-            if (opt->large_folder_corner > 0.0) {
-                float cr_px = fminf((float)opt->large_folder_corner * d, min_glass_dim * 0.5f);
-                ld_write_f32(ubo, 0x18u, cr_px);
-            }
-        } else if (opt->widget_corner > 0.0) {
-            float cr_px = fminf((float)opt->widget_corner * d, min_glass_dim * 0.5f);
-            ld_write_f32(ubo, 0x18u, cr_px);
-        }
-    } else if (min_glass_dim >= 68.0f * d && max_glass_dim >= 115.0f * d && max_glass_dim <= 2000.0f &&
-               (max_glass_dim / fmaxf(min_glass_dim, 1.0f)) <= 3.2f &&
-               gz <= 15.2f * d) {
-        /* 2x1 widgets and scaled-down 2x2 widgets during animations (scale < 1.0). */
-        if (opt->widget_corner > 0.0) {
-            float cr_px = fminf((float)opt->widget_corner * d, min_glass_dim * 0.5f);
-            ld_write_f32(ubo, 0x18u, cr_px);
-        }
-    } else if (min_glass_dim >= 45.0f * d && min_glass_dim < 120.0f * d &&
-               max_glass_dim >= 120.0f * d && max_glass_dim <= 360.0f * d &&
-               (max_glass_dim / fmaxf(min_glass_dim, 1.0f)) <= 4.0f &&
-               gz > 15.2f * d) {
-        /* 2x1 / 1x2 / 3x1 窄条大文件夹（排除 Dock 条） */
-        double c21 = opt->large_folder_2x1_corner > 0.0
-            ? opt->large_folder_2x1_corner : opt->large_folder_corner;
-        if (c21 > 0.0) {
-            float cr_px = fminf((float)c21 * d, min_glass_dim * 0.5f);
-            ld_write_f32(ubo, 0x18u, cr_px);
-        }
-    } else if (min_glass_dim >= 80.0f && max_glass_dim <= 340.0f && fabsf(eff_gx - eff_gy) < 12.0f) {
-        if (opt->small_folder_corner > 0.0) {
-            float cr_px = fminf((float)opt->small_folder_corner * d, min_glass_dim * 0.5f);
-            ld_write_f32(ubo, 0x18u, cr_px);
-        }
-    }
-    }
     (void)gz;
 
-    float ior = ld_clampf((float)opt->ior, 1.0f, 3.0f);
-    float dome = ld_clampf((float)opt->dome, 0.0f, 2.0f);
-    float htw_px = fmaxf(1.0f, (float)opt->htw * d);
-    float refraction_height = htw_px * (1.0f + 0.55f * dome);
-    float rel_bend = ld_clampf((1.0f - 1.0f / fmaxf(1.0f, ior)) / (1.0f - 1.0f / 1.55f), 0.0f, 1.5f);
-    float lens_raw = refraction_height * 2.0f * (float)opt->displacement_scale * (float)opt->lens_refraction * rel_bend;
-    float lens_px = ld_clampf(lens_raw, 0.0f, fmaxf(4.0f, min_glass_dim * 0.85f));
-    float lens_depth = opt->depth_effect > 0.0 ? ld_clampf((float)opt->depth_effect, 0.0f, 1.0f) : 0.0f;
-
-    /* PrismalOs4InvariantShader.compute */
-    float lx = (float)opt->light_dir_x;
-    float ly = (float)opt->light_dir_y;
-    float l1_len = sqrtf(lx * lx + ly * ly + 1.45f * 1.45f);
-    if (l1_len < 1e-6f) l1_len = 1.0f;
-
-    float lx2 = lx + 1e-5f, ly2 = ly + 1e-5f;
-    float l2_len = sqrtf(lx2 * lx2 + ly2 * ly2);
-    float lxy_x = l2_len > 0.0f ? (lx2 / l2_len) : 0.0f;
-    float lxy_y = l2_len > 0.0f ? (ly2 / l2_len) : 0.0f;
-
-    float l3_len = sqrtf(lxy_x * lxy_x + lxy_y * lxy_y + 1.0f);
-    if (l3_len < 1e-6f) l3_len = 1.0f;
-
-    float ratio = (1.0f - ior) / (1.0f + ior);
-    float r0 = ratio * ratio;
-
-    float shadow_t = ld_clampf((float)opt->shadow_softness / 20.0f, 0.0f, 1.0f);
-    float shadow_ext = 0.15f + (0.60f - 0.15f) * shadow_t;
-
-    float blur_px = fmaxf(0.0f, (float)opt->blur * d);
-    uint32_t flags = (opt->continuous_corners ? 1u : 0u)
-                   | ((blur_px >= 0.5f) ? 2u : 0u)
-                   | (opt->show_normals ? 4u : 0u)
+    float lens_px = ld_clampf(b->lens_raw, 0.0f, fmaxf(4.0f, min_glass_dim * 0.85f));
+    uint32_t flags = b->flags_base
                    | (has_sharp_tex ? 8u : 0u)
                    | ((__atomic_load_n(&g_prismal_motion_downsample, __ATOMIC_RELAXED) &&
                        __atomic_load_n(&g_prismal_in_motion, __ATOMIC_RELAXED)) ? 16u : 0u);
 
-    ld_write_vec2(ubo, 0x08u, (float)opt->backdrop_scale_x, (float)opt->backdrop_scale_y);
-    ld_write_f32(ubo, 0x1cu, fmaxf(0.0f, (float)opt->refraction_inset));
-    ld_write_f32(ubo, 0x20u, fmaxf(0.0f, (float)opt->smin_smoothing));
-    ld_write_f32(ubo, 0x24u, fmaxf(0.05f, (float)opt->edge_falloff));
-    ld_write_f32(ubo, 0x28u, ior);
-    ld_write_vec3(ubo, 0x30u, lx / l1_len, ly / l1_len, 1.45f / l1_len);
-    ld_write_f32(ubo, 0x3cu, fmaxf(0.0f, (float)opt->thickness * d));
-    ld_write_f32(ubo, 0x40u, (float)opt->normal_strength);
-    ld_write_f32(ubo, 0x44u, (float)opt->displacement_scale);
-    ld_write_f32(ubo, 0x48u, htw_px);
+    memcpy(ubo + 0x08u, b->scale, sizeof b->scale);
+    memcpy(ubo + 0x1cu, b->blk1, sizeof b->blk1);
+    memcpy(ubo + 0x30u, b->blk2, sizeof b->blk2);
     ld_write_f32(ubo, 0x4cu, lens_px);
-    ld_write_f32(ubo, 0x50u, lens_depth);
-    ld_write_f32(ubo, 0x54u, fmaxf(0.0f, (float)opt->chromatic));
-    ld_write_f32(ubo, 0x58u, (float)opt->dispersion_r);
-    ld_write_f32(ubo, 0x5cu, (float)opt->dispersion_b);
-    ld_write_vec4(ubo, 0x60u,
-                  (float)opt->tint_r / 255.0f,
-                  (float)opt->tint_g / 255.0f,
-                  (float)opt->tint_b / 255.0f,
-                  (float)opt->tint_a / 255.0f);
-    ld_write_f32(ubo, 0x70u, (float)opt->vibrancy);
-    ld_write_f32(ubo, 0x74u, (float)opt->brightness);
-    ld_write_f32(ubo, 0x78u, dome);
-    if (g_tls_is_small_icon && opt->icon_return_fade) {
+
+    if (is_small_icon && b->icon_return_fade) {
         float fade_a = ld_prismal_icon_return_fade(
             g_tls_ubo_orig_ox + g_tls_entity_tx,
             g_tls_ubo_orig_oy + g_tls_entity_ty);
@@ -696,56 +852,18 @@ static void ld_prismal_fill_ubo(uint8_t *ubo, const struct ld_prismal_options *o
         }
     }
     ld_write_u32(ubo, 0x94u, flags);
-    ld_write_f32(ubo, 0x98u, (float)opt->fresnel_reflect);
-    ld_write_f32(ubo, 0x9cu, r0);
-    ld_write_vec2(ubo, 0xa0u, lxy_x, lxy_y);
-    ld_write_vec2(ubo, 0xa8u, (float)opt->parallax_scale, orig_edge_px);
-    ld_write_vec3(ubo, 0xb0u, lxy_x / l3_len, lxy_y / l3_len, 1.0f / l3_len);
-    ld_write_f32(ubo, 0xbcu, fmaxf(0.0f, (float)opt->caustics));
-    ld_write_vec4(ubo, 0xc0u,
-                  (float)opt->os4_edge_width_px,
-                  (float)opt->os4_reflect_offset_px,
-                  (float)opt->os4_reflection_strength,
-                  (float)opt->os4_reflection_lighten);
-    ld_write_vec4(ubo, 0xd0u,
-                  (float)opt->os4_directional_angle_range,
-                  (float)opt->os4_directional_intensity,
-                  (float)opt->os4_directional_opposite_intensity,
-                  (float)opt->highlight_width);
-    ld_write_vec4(ubo, 0xe0u,
-                  (float)opt->base_r / 255.0f,
-                  (float)opt->base_g / 255.0f,
-                  (float)opt->base_b / 255.0f,
-                  (float)opt->base_a / 255.0f);
-    ld_write_vec4(ubo, 0xf0u,
-                  (float)opt->shadow_r / 255.0f,
-                  (float)opt->shadow_g / 255.0f,
-                  (float)opt->shadow_b / 255.0f,
-                  (float)opt->shadow_a / 255.0f);
-    ld_write_vec4(ubo, 0x100u, shadow_ext,
-                  ld_clampf((float)opt->transmittance, 0.0f, 1.0f),
-                  fmaxf(0.0f, (float)opt->lens_refraction), 0.0f);
-    float backlit_ext = ld_clampf((float)opt->backlit_extent, 0.0f, 1.0f);
-    float backlit_soft = ld_clampf((float)opt->backlit_softness, 0.05f, 2.0f);
-    float side_start = (backlit_ext <= 0.0f) ? 2.0f : ld_clampf(0.65f - 0.55f * backlit_ext, 0.10f, 0.65f);
-    float side_span = ld_clampf(0.19f + 0.60f * fminf(1.0f, backlit_soft * 0.5f), 0.12f, 0.78f);
-    int backlit_on = (g_tls_is_small_icon && opt->icon_backlit_enabled >= 0)
-        ? opt->icon_backlit_enabled : opt->backlit_enabled;
-    ld_write_vec4(ubo, 0x110u,
-                  (float)opt->backlit_width * d,
-                  backlit_on ? (float)opt->backlit_strength : 0.0f,
-                  side_start, side_span);
-    int allow_outer_shadow = opt->outer_shadow_enabled && !g_tls_is_small_icon;
-    ld_write_vec4(ubo, 0x120u,
-                  (float)opt->outer_shadow_r / 255.0f,
-                  (float)opt->outer_shadow_g / 255.0f,
-                  (float)opt->outer_shadow_b / 255.0f,
-                  allow_outer_shadow ? (float)opt->outer_shadow_a / 255.0f : 0.0f);
-    ld_write_vec4(ubo, 0x130u,
-                  allow_outer_shadow ? (float)opt->outer_shadow_radius * d : 0.0f,
-                  (float)opt->outer_shadow_offset_y * d,
-                  ld_clampf((float)opt->outer_shadow_light_follow, 0.0f, 1.0f),
-                  pad_px);
+    memcpy(ubo + 0x98u, b->blk3, sizeof b->blk3);
+    ld_write_f32(ubo, 0xacu, orig_edge_px);
+    memcpy(ubo + 0xb0u, is_small_icon ? b->tail_icon : b->tail_norm, 144u);
+    ld_write_f32(ubo, 0x13cu, pad_px);
+}
+
+__attribute__((used)) static void ld_prismal_fill_ubo(uint8_t *ubo, const struct ld_prismal_options *opt,
+                                float density, int has_sharp_tex)
+{
+    struct ld_prismal_baked_ubo b;
+    ld_prismal_bake_ubo(&b, opt, density);
+    ld_prismal_fill_ubo_baked(ubo, &b, density, has_sharp_tex, 0, 0, g_tls_is_small_icon);
 }
 
 __attribute__((used)) static int ld_should_elide_icon_savelayer(
@@ -935,12 +1053,18 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     float prev_pad_px = g_tls_expand_pad_px;
     float prev_tx = g_tls_entity_tx, prev_ty = g_tls_entity_ty;
     int prev_small = g_tls_is_small_icon;
+    int prev_scope = g_tls_render_scope;
+    int prev_kind = g_tls_render_kind;
+    int prev_kind_known = g_tls_render_kind_known;
     g_tls_glass_contents = (uintptr_t)self;
     g_tls_bound_sharp_tex = 0;
     g_tls_expand_pad_px = 0.0f;
     g_tls_entity_tx = 0.0f;
     g_tls_entity_ty = 0.0f;
     g_tls_is_small_icon = 0;
+    g_tls_render_scope = LD_GLASS_SCOPE_GLOBAL;
+    g_tls_render_kind = 0;
+    g_tls_render_kind_known = 0;
 
     int expanded_rect = 0, expanded_alt = 0, expanded_geo = 0;
     float orig_rect[4] = {0, 0, 0, 0};
@@ -948,14 +1072,48 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     float orig_geo[2] = {0, 0};
     if (self && __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)) {
         ld_prismal_update_motion(pass);
-        ld_prismal_maybe_reload();
-        const struct ld_prismal_options *opts = ld_prismal_read_opts();
         float d = ld_prismal_get_density();
+        memcpy(orig_rect, (const uint8_t *)self + 0x28u, sizeof orig_rect);
+        memcpy(orig_alt, (const uint8_t *)self + 0x1d8u, sizeof orig_alt);
         memcpy(orig_geo, (const uint8_t *)self + 0x1c8u, sizeof orig_geo);
+        int use_alt = (isfinite(orig_alt[2]) && isfinite(orig_alt[3]) &&
+                       orig_alt[2] > 8.0f && orig_alt[3] > 8.0f &&
+                       orig_alt[2] < 4000.0f && orig_alt[3] < 4000.0f);
         g_tls_is_small_icon = (isfinite(orig_geo[0]) && isfinite(orig_geo[1]) &&
                                orig_geo[0] > 8.0f && orig_geo[1] > 8.0f &&
                                fmaxf(orig_geo[0], orig_geo[1]) < 115.0f * d &&
                                fabsf(orig_geo[0] - orig_geo[1]) < 16.0f * d);
+#ifdef LD_GLASS_SUPERELLIPSE_H
+        {
+            enum ld_glass_kind rkind = g_ld_gse_tls_kind;
+            int rkind_known = (g_ld_gse_tls_kind_known || rkind != LD_GLASS_KIND_NONE);
+            if (!rkind_known && isfinite(orig_geo[0]) && isfinite(orig_geo[1]) &&
+                orig_geo[0] > 8.0f && orig_geo[1] > 8.0f) {
+                float cw = use_alt ? orig_alt[2] : (orig_rect[2] - orig_rect[0]);
+                float qscale = (isfinite(cw) && cw > 8.0f) ? (orig_geo[0] / cw) : d;
+                if (!(qscale > 0.25f && qscale < 8.0f)) qscale = d;
+                float s = qscale / d;
+                float r_dp[4] = {
+                    (use_alt ? orig_alt[0] : orig_rect[0]) * s,
+                    (use_alt ? orig_alt[1] : orig_rect[1]) * s,
+                    (use_alt ? (orig_alt[0] + orig_alt[2]) : orig_rect[2]) * s,
+                    (use_alt ? (orig_alt[1] + orig_alt[3]) : orig_rect[3]) * s,
+                };
+                float w_dp = 0.0f, h_dp = 0.0f;
+                int is_dock = ld_gse_rect_is_dock(r_dp, &w_dp, &h_dp);
+                float cr_px = 0.0f;
+                memcpy(&cr_px, (const uint8_t *)self + 0x188u, sizeof cr_px);
+                float cr_dp = isfinite(cr_px) ? (cr_px / d) : 0.0f;
+                rkind = ld_gse_classify_rect(orig_geo[0] / d, orig_geo[1] / d, cr_dp, cr_dp,
+                                             is_dock, g_ld_gse_widget_corner);
+                rkind_known = 1;
+            }
+            g_tls_render_kind = (int)rkind;
+            g_tls_render_kind_known = rkind_known;
+            g_tls_render_scope = ld_prismal_scope_for_kind(rkind);
+        }
+#endif
+        const struct ld_prismal_options *opts = ld_prismal_read_scope_opts(g_tls_render_scope);
         if (entity) {
             float m[16];
             memcpy(m, entity, sizeof m);
@@ -974,8 +1132,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                 g_tls_icon_scale = 1.0f;
             }
             if (g_tls_is_small_icon) {
-                float alt_w = 0.0f;
-                memcpy(&alt_w, (const uint8_t *)self + 0x1e0u, sizeof alt_w);
+                float alt_w = orig_alt[2];
                 if (isfinite(alt_w) && alt_w > 10.0f && alt_w < 200.0f) {
                     float geo_sc = orig_geo[0] / (alt_w * d);
                     if (isfinite(geo_sc) && geo_sc > 0.1f && geo_sc < g_tls_icon_scale) {
@@ -1002,9 +1159,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
             g_home_options.ws.dock_custom && g_home_options.ws.taskbar_mode &&
             isfinite(orig_geo[0]) && isfinite(orig_geo[1]) &&
             orig_geo[1] >= 24.0f * d && orig_geo[1] <= 240.0f * d) {
-            float r_chk[4];
-            memcpy(r_chk, (const uint8_t *)self + 0x28u, sizeof r_chk);
-            float rect_max = fmaxf(fabsf(r_chk[2] - r_chk[0]), fabsf(r_chk[3] - r_chk[1]));
+            float rect_max = fmaxf(fabsf(orig_rect[2] - orig_rect[0]), fabsf(orig_rect[3] - orig_rect[1]));
             double dw = ld_ws_device_width();
             float vp_w = (dw > 100.0) ? (float)(dw * d) : 0.0f;
             if (isfinite(rect_max) && rect_max > vp_w && rect_max < 8192.0f) vp_w = rect_max;
@@ -1021,12 +1176,6 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
         }
 #endif
         if (pad_dp > 0.0f || taskbar_lr_ov_dp > 0.0f || taskbar_b_ov_dp > 0.0f) {
-            memcpy(orig_rect, (const uint8_t *)self + 0x28u, sizeof orig_rect);
-            memcpy(orig_alt, (const uint8_t *)self + 0x1d8u, sizeof orig_alt);
-            memcpy(orig_geo, (const uint8_t *)self + 0x1c8u, sizeof orig_geo);
-            int use_alt = (isfinite(orig_alt[2]) && isfinite(orig_alt[3]) &&
-                           orig_alt[2] > 8.0f && orig_alt[3] > 8.0f &&
-                           orig_alt[2] < 4000.0f && orig_alt[3] < 4000.0f);
             float w = use_alt ? orig_alt[2] : (orig_rect[2] - orig_rect[0]);
             float h = use_alt ? orig_alt[3] : (orig_rect[3] - orig_rect[1]);
             if (isfinite(w) && isfinite(h) && w > 8.0f && h > 8.0f && w < 4000.0f && h < 4000.0f &&
@@ -1097,6 +1246,9 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     if (expanded_alt)  memcpy((uint8_t *)self + 0x1d8u, orig_alt, sizeof orig_alt);
     if (expanded_rect) memcpy((uint8_t *)self + 0x28u, orig_rect, sizeof orig_rect);
     if (expanded_geo)  memcpy((uint8_t *)self + 0x1c8u, orig_geo, sizeof orig_geo);
+    g_tls_render_kind_known = prev_kind_known;
+    g_tls_render_kind = prev_kind;
+    g_tls_render_scope = prev_scope;
     g_tls_is_small_icon = prev_small;
     g_tls_entity_tx = prev_tx;
     g_tls_entity_ty = prev_ty;
@@ -1135,8 +1287,32 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
             uint8_t *mapped = g_fn_devbuf_get_contents(dev_buf);
             if (mapped) {
                 uint8_t *ubo = mapped + offset;
-                const struct ld_prismal_options *opts = ld_prismal_read_opts();
                 float density = ld_prismal_get_density();
+                int scope = g_tls_render_scope;
+                int known_kind = g_tls_render_kind;
+                int has_known_kind = g_tls_render_kind_known;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+                if (!has_known_kind) {
+                    enum ld_glass_kind k = g_ld_gse_tls_kind;
+                    int k_known = (g_ld_gse_tls_kind_known || k != LD_GLASS_KIND_NONE);
+                    if (!k_known) {
+                        float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+                        memcpy(&gx, ubo + 0x10u, 4);
+                        memcpy(&gy, ubo + 0x14u, 4);
+                        memcpy(&gz, ubo + 0x18u, 4);
+                        float pad_px = g_tls_expand_pad_px > 0.0f ? g_tls_expand_pad_px : 0.0f;
+                        float eff_gx = fmaxf(gx - 2.0f * pad_px, 2.0f);
+                        float eff_gy = fmaxf(gy - 2.0f * pad_px, 2.0f);
+                        k = ld_gse_classify_rect(eff_gx / density, eff_gy / density,
+                                                 gz / density, gz / density, 0,
+                                                 g_ld_gse_widget_corner);
+                    }
+                    known_kind = (int)k;
+                    has_known_kind = 1;
+                    scope = ld_prismal_scope_for_kind(k);
+                }
+#endif
+                const struct ld_prismal_baked_ubo *baked = ld_prismal_read_scope_baked(scope);
                 int sharp = g_tls_bound_sharp_tex;
 
                 float orig_ox = 0.0f, orig_oy = 0.0f;
@@ -1147,6 +1323,7 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
 
                 static volatile unsigned logged;
                 if (__atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) == 0) {
+                    const struct ld_prismal_options *opts = ld_prismal_read_scope_opts(scope);
                     float gx = 0.0f, gy = 0.0f, gz = 0.0f, ix = 0.0f, iy = 0.0f, sx = 0.0f, sy = 0.0f;
                     uint32_t um = 0;
                     int32_t cs = 0;
@@ -1158,14 +1335,14 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
                             gx, gy, gz, ix, iy, sx, sy, um, cs, density, sharp, opts->blur);
                 }
 
-                ld_prismal_fill_ubo(ubo, opts, density, sharp);
-                if (g_fn_devbuf_flush) {
-                    ld_opt_range_t range = { offset, length, 1u, {0} };
-                    g_fn_devbuf_flush(dev_buf, &range);
+                ld_prismal_fill_ubo_baked(ubo, baked, density, sharp, known_kind, has_known_kind, g_tls_is_small_icon);
+                    if (g_fn_devbuf_flush) {
+                        ld_opt_range_t range = { offset, length, 1u, {0} };
+                        g_fn_devbuf_flush(dev_buf, &range);
+                    }
                 }
             }
         }
-    }
     return g_orig_bind_ubo(binder, buffer_view);
 }
 
@@ -1321,7 +1498,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     }
     if (initial_opts && initial_opts->ior >= 1.0) {
         pthread_mutex_lock(&g_prismal_conf_lock);
-        ld_prismal_publish_opts_locked(initial_opts);
+        ld_prismal_publish_opts_locked(initial_opts, NULL);
         pthread_mutex_unlock(&g_prismal_conf_lock);
         __atomic_store_n(&g_prismal_no_downsample,
                          initial_opts->disable_stationary_downsample ? 1 : 0,

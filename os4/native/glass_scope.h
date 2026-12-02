@@ -265,7 +265,7 @@ static void ld_glass_scope_install(
     int bfg_ok = g_orig_build_folder_glass != NULL;
     int fl_ok = g_orig_folder_light_gate != NULL;
     int active = v7_ok + bf_ok + bfg_ok + fl_ok;
-    int expected_ok = build_folder_glass ? 4 : 3;
+    int expected_ok = (build_folder_glass || bfg_ok) ? 4 : 3;
     g_glass_scope_installed = (active >= expected_ok);
     ld_blog("OS4 glass scope hooks installed=%d/%d (v7=%d bf=%d bfg=%d fl=%d)",
             active, expected_ok, v7_ok, bf_ok, bfg_ok, fl_ok);

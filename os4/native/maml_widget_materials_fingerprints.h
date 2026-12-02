@@ -1,6 +1,6 @@
 #ifndef LD_MAML_WIDGET_MATERIALS_FINGERPRINTS_H
 #define LD_MAML_WIDGET_MATERIALS_FINGERPRINTS_H
-/* Legacy fixed-offset fallback fingerprints; dynamic ELF symbol resolution is preferred. */
+/* [LEGACY-COMPAT] 旧版固定偏移回退指纹；新版优先走动态 ELF dynsym 解析。 */
 #define LD_MAML_SDK_PATH "/system_ext/lib64/librust_maml_sdk.so"
 #define LD_MAML_SDK_SHA "a428c5665f2e735c2cf8b8dad9154908972bbd722ffd4c6f515fc40554c66747"
 #define LD_MAML_INIT_OFFSET 0x324b40u

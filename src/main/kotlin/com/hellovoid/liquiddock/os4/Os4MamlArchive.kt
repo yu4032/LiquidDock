@@ -108,6 +108,7 @@ internal object Os4MamlArchive {
         output: FileLike,
         selectedPaths: Set<String>,
         addGlass: Boolean,
+        whitePaths: Set<String> = emptySet(),
     ): Boolean {
         require(source.length <= MAX_ARCHIVE_BYTES) { "MAML ZIP exceeds 128 MiB" }
         ZipFile(source.file).use { archive ->
@@ -138,8 +139,11 @@ internal object Os4MamlArchive {
             val document = parseManifest(
                 archive.getInputStream(manifestEntry).use { it.readBounded(MAX_MANIFEST_BYTES) },
             )
-            var changed = applySelections(document.documentElement, selectedPaths)
+            var changed = applySelections(document.documentElement, selectedPaths, whitePaths)
             if (addGlass) changed = ensureGlass(document) || changed
+            if (addGlass || selectedPaths.isNotEmpty() || whitePaths.isNotEmpty()) {
+                changed = clearFullSizeBackgroundCornerRadius(document.documentElement) || changed
+            }
             if (!changed) return false
             val manifestBytes = serializeManifest(document)
 
@@ -184,6 +188,31 @@ internal object Os4MamlArchive {
     }
 
     fun isRenderedTag(tag: String): Boolean = tag in renderedTags
+
+    private fun clearFullSizeBackgroundCornerRadius(root: Element): Boolean {
+        var changed = false
+        val rects = root.getElementsByTagName("Rectangle")
+        for (i in 0 until rects.length) {
+            val el = rects.item(i) as? Element ?: continue
+            val cr = el.getAttribute("cornerRadius").trim()
+            if (cr.isEmpty() || cr == "0" || cr == "0.0") continue
+            val x = el.getAttribute("x").trim()
+            val y = el.getAttribute("y").trim()
+            if (x.isNotEmpty() && x != "0" && x != "0.0") continue
+            if (y.isNotEmpty() && y != "0" && y != "0.0") continue
+            val w = (el.getAttribute("w").ifBlank { el.getAttribute("width") }).lowercase()
+            val h = (el.getAttribute("h").ifBlank { el.getAttribute("height") }).lowercase()
+            val fullW = w.contains("#widget_width") || w.contains("#view_width") ||
+                w.contains("#viewwidth") || w.contains("#screen_width")
+            val fullH = h.contains("#widget_height") || h.contains("#view_height") ||
+                h.contains("#viewheight") || h.contains("#screen_height")
+            if (fullW && fullH) {
+                el.setAttribute("cornerRadius", "0")
+                changed = true
+            }
+        }
+        return changed
+    }
 
     fun extractDescriptionTitle(bytes: ByteArray): String = runCatching {
         if (bytes.isEmpty() || bytes.size > MAX_MANIFEST_BYTES) return@runCatching ""
@@ -266,7 +295,7 @@ internal object Os4MamlArchive {
         }
     }
 
-    private fun applySelections(root: Element, selectedPaths: Set<String>): Boolean {
+    private fun applySelections(root: Element, selectedPaths: Set<String>, whitePaths: Set<String>): Boolean {
         var changed = false
         fun visit(parent: Element, path: String) {
             val children = parent.childNodes
@@ -279,9 +308,25 @@ internal object Os4MamlArchive {
                 index++
                 val tag = elementTag(element)
                 if (tag in logicTags || !isRenderedTag(tag)) continue
-                if (childPath in selectedPaths && element.getAttribute("visibility") != "0") {
-                    element.setAttribute("visibility", "0")
-                    changed = true
+                if (childPath in selectedPaths) {
+                    if (element.getAttribute("visibility") != "0") {
+                        element.setAttribute("visibility", "0")
+                        changed = true
+                    }
+                } else if (childPath in whitePaths) {
+                    // MAML text color and image tint are independent of the
+                    // glass material and preserve the source alpha/geometry.
+                    val attrs = when (tag) {
+                        "Text", "DateTime" -> mapOf("color" to "#FFFFFFFF")
+                        "Image" -> mapOf("tint" to "#FFFFFFFF", "tintmode" to "src_in")
+                        else -> emptyMap()
+                    }
+                    for ((key, value) in attrs) {
+                        if (element.getAttribute(key) != value) {
+                            element.setAttribute(key, value)
+                            changed = true
+                        }
+                    }
                 }
                 visit(element, childPath)
             }

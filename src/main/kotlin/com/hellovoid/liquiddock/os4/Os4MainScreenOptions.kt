@@ -115,6 +115,15 @@ data class Os4MainScreenOptions(
     val widget1x1To2x2Enabled: Boolean = false,
     val preventWidgetStretchEnabled: Boolean = false,
     val iconSizePercent: Int = 100,
+    val dockIconSizePercent: Int = 100,
+    val wsIconSizePercent: Int = 100,
+    val wsDockIconSizePercent: Int = 100,
+    val folderIconSize2x2: Int = 100,
+    val folderIconSize2x2Grid9: Int = 100,
+    val folderIconSize1x2: Int = 100,
+    val folderIconSize2x1: Int = 100,
+    val folderIconSize4x2: Int = 100,
+    val folderIconSize4x2SixByThree: Int = 100,
     val landscape: Os4GridOffsets = Os4GridOffsets(),
     val portrait: Os4GridOffsets = Os4GridOffsets(),
     val dock: Os4DockOptions = Os4DockOptions(),
@@ -123,6 +132,7 @@ data class Os4MainScreenOptions(
     val softGlassEnabled: Boolean = false,
     val phoneDockGlass: Boolean = false,
     val prismalOverrides: Map<String, Double> = emptyMap(),
+    val prismalScopeOverrides: Map<String, Map<String, Double>> = emptyMap(),
     val glassNativeOverrides: Map<String, Double> = emptyMap(),
     val glassDockOverrides: Map<String, Double> = emptyMap(),
     val glassIconOverrides: Map<String, Double> = emptyMap(),
@@ -136,6 +146,7 @@ data class Os4MainScreenOptions(
     val glassLargeFolder2x1Corner: Double = 0.0,
     val glassLargeFolderNativeOutline: Boolean = true,
     val widgetOverrides: Boolean = false,
+    val hideMirrorShortcut: Boolean = false,
     val hookSafetyEnabled: Boolean = false,
     val debugLogging: Boolean = false,
     val glassIconSize: Double = 0.0,
@@ -272,6 +283,19 @@ data class Os4MainScreenOptions(
                 add(spec.configKey.name())
                 if (spec.isDp) add("${spec.configKey.name()}_tenths")
             }
+            listOf(
+                com.hellovoid.liquiddock.ScopedGlassOptics.DOCK,
+                com.hellovoid.liquiddock.ScopedGlassOptics.ICON,
+                com.hellovoid.liquiddock.ScopedGlassOptics.WIDGET,
+                com.hellovoid.liquiddock.ScopedGlassOptics.LARGE_FOLDER,
+            ).forEach { scope ->
+                com.hellovoid.liquiddock.ScopedGlassOptics.keysForScope(scope).forEach { key ->
+                    val k = com.hellovoid.liquiddock.ScopedGlassOptics.key(scope, key)
+                    add(k)
+                    if (key.storageMode() == ConfigKey.StorageMode.DP_TENTHS) add("${k}_tenths")
+                }
+                add(com.hellovoid.liquiddock.ScopedGlassOptics.normalsKey(scope))
+            }
             add(GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.BACKLIT_ENABLED))
             add(GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.OUTER_SHADOW_ENABLED))
             add(ConfigSchema.Glass.OS4_NATIVE_OVERRIDES.name())
@@ -295,6 +319,8 @@ data class Os4MainScreenOptions(
                 ConfigSchema.Glass.LARGE_FOLDER_2X1_CORNER_RADIUS,
             ).forEach { add(it.name()); add("${it.name()}_tenths") }
             add(WidgetComponentStore.SELECTION_KEY)
+            add(WidgetComponentStore.WHITE_SELECTION_KEY)
+            add(ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT.name())
             add(ConfigSchema.Dock.ENABLED.name())
             dockKeys.forEach { add(it.name()); add("${it.name()}_tenths") }
             add(ConfigSchema.Divider.ENABLED.name())
@@ -376,35 +402,47 @@ data class Os4MainScreenOptions(
                 val dividerEnabled = boolean(ConfigSchema.Divider.ENABLED)
                 val glassEnabled = boolean(ConfigSchema.Glass.ENABLED)
                 val softGlassEnabled = boolean(ConfigSchema.Glass.SOFT_GLASS_ENABLED)
-                val prismalOverrides = if (glassEnabled) {
-                    buildMap {
-                        for (spec in prismalSpecs) {
-                            val name = spec.configKey.name()
-                            val tenthsName = "${name}_tenths"
-                            if (spec.isBool) {
-                                if (values.containsKey(name)) {
-                                    @Suppress("UNCHECKED_CAST")
-                                    val bKey = spec.configKey as ConfigKey<Boolean>
-                                    put(spec.confKey, if (boolean(bKey)) 1.0 else 0.0)
-                                }
-                            } else if (spec.isDp) {
-                                if (values.containsKey(name) || values.containsKey(tenthsName)) {
-                                    @Suppress("UNCHECKED_CAST")
-                                    val iKey = spec.configKey as ConfigKey<Int>
-                                    val v = dp(iKey)
-                                    require(v.isFinite() && v in spec.min..spec.max)
-                                    put(spec.confKey, v)
-                                }
-                            } else {
-                                if (values.containsKey(name)) {
-                                    @Suppress("UNCHECKED_CAST")
-                                    val iKey = spec.configKey as ConfigKey<Int>
-                                    val v = integer(iKey).toDouble() / spec.divisor
-                                    require(v.isFinite() && v in spec.min..spec.max)
-                                    put(spec.confKey, v)
-                                }
+                fun collectPrismalMap(scope: String?): Map<String, Double> = buildMap {
+                    val scopedSet = scope?.let { com.hellovoid.liquiddock.ScopedGlassOptics.keysForScope(it).toSet() }
+                    for (spec in prismalSpecs) {
+                        if (scope != null && spec.configKey !in scopedSet!! &&
+                            spec.configKey != ConfigSchema.Glass.PRISMAL_SHOW_NORMALS) continue
+                        val name = if (scope == null) {
+                            spec.configKey.name()
+                        } else if (spec.configKey == ConfigSchema.Glass.PRISMAL_SHOW_NORMALS) {
+                            com.hellovoid.liquiddock.ScopedGlassOptics.normalsKey(scope)
+                        } else {
+                            @Suppress("UNCHECKED_CAST")
+                            com.hellovoid.liquiddock.ScopedGlassOptics.key(scope, spec.configKey as ConfigKey<Int>)
+                        }
+                        val tenthsName = "${name}_tenths"
+                        if (spec.isBool) {
+                            if (values.containsKey(name)) {
+                                val bVal = values[name] as? Boolean ?: continue
+                                put(spec.confKey, if (bVal) 1.0 else 0.0)
+                            }
+                        } else if (spec.isDp) {
+                            if (values.containsKey(name) || values.containsKey(tenthsName)) {
+                                @Suppress("UNCHECKED_CAST")
+                                val iKey = spec.configKey as ConfigKey<Int>
+                                val raw = (values[name] as? Number)?.toInt() ?: iKey.uiDefault()
+                                val tenths = (values[tenthsName] as? Number)?.toInt()
+                                val v = if (tenths != null) tenths / 10.0 else raw.toDouble()
+                                require(v.isFinite() && v in spec.min..spec.max)
+                                put(spec.confKey, v)
+                            }
+                        } else {
+                            if (values.containsKey(name)) {
+                                @Suppress("UNCHECKED_CAST")
+                                val iKey = spec.configKey as ConfigKey<Int>
+                                val raw = (values[name] as? Number)?.toInt() ?: iKey.uiDefault()
+                                val v = raw.toDouble() / spec.divisor
+                                require(v.isFinite() && v in spec.min..spec.max)
+                                put(spec.confKey, v)
                             }
                         }
+                    }
+                    if (scope == null) {
                         val iconBacklitKey = GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.BACKLIT_ENABLED)
                         (values[iconBacklitKey] as? Boolean)?.let {
                             put("prismal_icon_backlit_enabled", if (it) 1.0 else 0.0)
@@ -414,13 +452,24 @@ data class Os4MainScreenOptions(
                             put("prismal_icon_outer_shadow_enabled", if (it) 1.0 else 0.0)
                         }
                     }
+                }
+                val prismalOverrides = if (glassEnabled) collectPrismalMap(null) else emptyMap()
+                val prismalScopeOverrides = if (glassEnabled) {
+                    listOf(
+                        com.hellovoid.liquiddock.ScopedGlassOptics.DOCK,
+                        com.hellovoid.liquiddock.ScopedGlassOptics.ICON,
+                        com.hellovoid.liquiddock.ScopedGlassOptics.WIDGET,
+                        com.hellovoid.liquiddock.ScopedGlassOptics.LARGE_FOLDER,
+                    ).associateWith { collectPrismalMap(it) }.filterValues { it.isNotEmpty() }
                 } else emptyMap()
                 val anyGlass = glassEnabled || softGlassEnabled
                 val glassIcons = anyGlass && boolean(ConfigSchema.Glass.ICON_GLASS)
                 val glassWidgets = anyGlass && boolean(ConfigSchema.Glass.WIDGET_GLASS)
                 val glassLargeFolder = !anyGlass || boolean(ConfigSchema.Glass.LARGE_FOLDER_GLASS)
                 val glassLargeFolderNativeOutline = boolean(ConfigSchema.Glass.LARGE_FOLDER_NATIVE_OUTLINE)
-                val widgetOverrides = selectedOs4MamlWidget(values[WidgetComponentStore.SELECTION_KEY])
+                val widgetOverrides = selectedOs4MamlWidget(values[WidgetComponentStore.SELECTION_KEY]) ||
+                    selectedOs4MamlWidget(values[WidgetComponentStore.WHITE_SELECTION_KEY])
+                val hideMirrorShortcut = boolean(ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT)
                 val applySoftOverrides = softGlassEnabled && !glassEnabled
                 val nativeGlassOverrides = if (applySoftOverrides) {
                     Os4NativeGlassOptions.parse(string(ConfigSchema.Glass.OS4_NATIVE_OVERRIDES))
@@ -455,7 +504,7 @@ data class Os4MainScreenOptions(
                 val wsAllAppsBlurPercent = integer(ConfigSchema.Workstation.WS_ALL_APPS_BLUR_PERCENT)
                 val workstationEnabled = boolean(ConfigSchema.Workstation.DOCK_CUSTOMIZATION)
                 if (!grid && !icons && !bigFolder && !folderGrid && !dockEnabled && !dividerEnabled && !anyGlass &&
-                    !widgetOverrides && !preventWidgetStretch && recentsBlurPercent == 100 &&
+                    !widgetOverrides && !hideMirrorShortcut && !preventWidgetStretch && recentsBlurPercent == 100 &&
                     folderBlurPercent == 100 && shortcutBlurPercent == 100 &&
                     allAppsBlurPercent == 100 && wsAllAppsBlurPercent == 100 && !workstationEnabled) ""
                 else {
@@ -485,6 +534,15 @@ data class Os4MainScreenOptions(
                             widget1x1To2x2Enabled = widget1x1To2x2,
                             preventWidgetStretchEnabled = preventWidgetStretch,
                             iconSizePercent = if (icons) integer(ConfigSchema.Grid.ICON_SIZE_PERCENT) else 100,
+                            dockIconSizePercent = if (icons) integer(ConfigSchema.Grid.DOCK_ICON_SIZE_PERCENT) else 100,
+                            wsIconSizePercent = if (icons) integer(ConfigSchema.Grid.WS_ICON_SIZE_PERCENT) else 100,
+                            wsDockIconSizePercent = if (icons) integer(ConfigSchema.Grid.WS_DOCK_ICON_SIZE_PERCENT) else 100,
+                            folderIconSize2x2 = if (icons) integer(ConfigSchema.Grid.FOLDER_ICON_SIZE_2X2) else 100,
+                            folderIconSize2x2Grid9 = if (icons) integer(ConfigSchema.Grid.FOLDER_ICON_SIZE_2X2_9) else 100,
+                            folderIconSize1x2 = if (icons) integer(ConfigSchema.Grid.FOLDER_ICON_SIZE_1X2) else 100,
+                            folderIconSize2x1 = if (icons) integer(ConfigSchema.Grid.FOLDER_ICON_SIZE_2X1) else 100,
+                            folderIconSize4x2 = if (icons) integer(ConfigSchema.Grid.FOLDER_ICON_SIZE_4X2) else 100,
+                            folderIconSize4x2SixByThree = if (icons) integer(ConfigSchema.Grid.FOLDER_ICON_SIZE_4X2_6X3) else 100,
                             landscape = if (grid) offsets(0) else Os4GridOffsets(),
                             portrait = if (grid) offsets(5) else Os4GridOffsets(),
                             dock = if (dockEnabled) dockOptions() else Os4DockOptions(),
@@ -502,6 +560,7 @@ data class Os4MainScreenOptions(
                             softGlassEnabled = softGlassEnabled,
                             phoneDockGlass = boolean(ConfigSchema.Glass.PHONE_DOCK_GLASS),
                             prismalOverrides = prismalOverrides,
+                            prismalScopeOverrides = prismalScopeOverrides,
                             glassNativeOverrides = nativeGlassOverrides,
                             glassDockOverrides = dockGlassOverrides,
                             glassIconOverrides = iconGlassOverrides,
@@ -519,6 +578,7 @@ data class Os4MainScreenOptions(
                             } else 0.0,
                             glassLargeFolderNativeOutline = glassLargeFolderNativeOutline,
                             widgetOverrides = widgetOverrides,
+                            hideMirrorShortcut = hideMirrorShortcut,
                             hookSafetyEnabled = boolean(ConfigSchema.Grid.NATIVE_HOOK_SAFETY),
                             debugLogging = boolean(ConfigSchema.Debug.LOGGING),
                             glassIconSize = if (glassIcons) dp(ConfigSchema.Glass.ICON_SIZE_OFFSET) else 0.0,
@@ -572,8 +632,10 @@ data class Os4MainScreenOptions(
             (value as? Set<*>)?.any { encoded ->
                 if (encoded !is String) return@any false
                 val parts = encoded.split('\t')
-                parts.size >= 2 && parts[0] == WidgetComponentStore.MAML_V2 &&
-                    parts[1].startsWith("os4:")
+                parts.size >= 2 && (
+                    (parts[0] == WidgetComponentStore.MAML_V2 && parts[1].startsWith("os4:")) ||
+                        (parts[0] == WidgetComponentStore.REMOTE_V2 && parts[1].startsWith(Os4RemoteWidgetCatalog.OWNER_PREFIX))
+                    )
             } == true
     }
 }

@@ -8,6 +8,7 @@
  *   3. Enforces uniqueness (match_count == 1) and AArch64 boundary/semantic checks
  */
 
+#include <pthread.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -209,6 +210,67 @@ static bool ld_rust_decompress_debugdata(const ld_lib_info *lib,
     return decomp_ok;
 }
 
+struct ld_dbg_cache_entry {
+    uint64_t entry_off;
+    char lib_name[64];
+    uint8_t *elf;
+    size_t len;
+};
+
+static pthread_mutex_t g_ld_dbg_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct ld_dbg_cache_entry g_ld_dbg_cache[2];
+
+static void ld_rust_release_debugdata_cache(void)
+{
+    pthread_mutex_lock(&g_ld_dbg_cache_lock);
+    for (size_t i = 0; i < 2u; i++) {
+        free(g_ld_dbg_cache[i].elf);
+        g_ld_dbg_cache[i].elf = NULL;
+        g_ld_dbg_cache[i].len = 0;
+        g_ld_dbg_cache[i].entry_off = 0;
+        g_ld_dbg_cache[i].lib_name[0] = '\0';
+    }
+    pthread_mutex_unlock(&g_ld_dbg_cache_lock);
+}
+
+static const uint8_t *ld_rust_debugdata_cached(const ld_lib_info *lib,
+                                               const char *apk_substr,
+                                               size_t *out_len)
+{
+    if (!lib || !apk_substr || !out_len) return NULL;
+    *out_len = 0;
+    const char *lname = lib->apk_path[0] ? lib->apk_path : apk_substr;
+    pthread_mutex_lock(&g_ld_dbg_cache_lock);
+    for (size_t i = 0; i < 2u; i++) {
+        if (g_ld_dbg_cache[i].elf &&
+            g_ld_dbg_cache[i].entry_off == (uint64_t)lib->entry_off &&
+            strncmp(g_ld_dbg_cache[i].lib_name, lname, sizeof g_ld_dbg_cache[i].lib_name - 1u) == 0) {
+            *out_len = g_ld_dbg_cache[i].len;
+            pthread_mutex_unlock(&g_ld_dbg_cache_lock);
+            return g_ld_dbg_cache[i].elf;
+        }
+    }
+    pthread_mutex_unlock(&g_ld_dbg_cache_lock);
+
+    uint8_t *elf = NULL;
+    size_t len = 0;
+    if (!ld_rust_decompress_debugdata(lib, apk_substr, &elf, &len)) return NULL;
+
+    pthread_mutex_lock(&g_ld_dbg_cache_lock);
+    size_t slot = 0;
+    for (size_t i = 0; i < 2u; i++) {
+        if (!g_ld_dbg_cache[i].elf) { slot = i; break; }
+    }
+    free(g_ld_dbg_cache[slot].elf);
+    g_ld_dbg_cache[slot].entry_off = (uint64_t)lib->entry_off;
+    snprintf(g_ld_dbg_cache[slot].lib_name, sizeof g_ld_dbg_cache[slot].lib_name, "%s", lname);
+    g_ld_dbg_cache[slot].elf = elf;
+    g_ld_dbg_cache[slot].len = len;
+    *out_len = len;
+    pthread_mutex_unlock(&g_ld_dbg_cache_lock);
+    return elf;
+}
+
 /* Name-only lookup from libapp.so's compressed mini-ELF; the resolved
  * address MUST be checked against mapped executable code before hooking. */
 static bool ld_resolve_launcher_symbol(const ld_lib_info *lib,
@@ -217,15 +279,13 @@ static bool ld_resolve_launcher_symbol(const ld_lib_info *lib,
 {
     if (!lib || !apk_substr || !name || !out) return false;
     memset(out, 0, sizeof *out);
-    uint8_t *elf = NULL;
     size_t elf_len = 0;
-    if (!ld_rust_decompress_debugdata(lib, apk_substr, &elf, &elf_len))
-        return false;
+    const uint8_t *elf = ld_rust_debugdata_cached(lib, apk_substr, &elf_len);
+    if (!elf) return false;
     uintptr_t vaddr = 0;
     size_t size = 0;
     bool found = ld_elf64_find_named_sym_in_mem(elf, elf_len,
                                                 name, &vaddr, &size);
-    free(elf);
     if (!found) return false;
     uintptr_t runtime = 0;
     if (!ld_vaddr_to_runtime(lib, vaddr, &runtime)) return false;
@@ -243,15 +303,14 @@ static bool ld_resolve_rust_symbol(const ld_lib_info *lib,
     if (!lib || !apk_substr || !path_suffix || !out) return false;
     memset(out, 0, sizeof(*out));
 
-    uint8_t *mini_elf = NULL;
     size_t mini_len = 0;
-    if (!ld_rust_decompress_debugdata(lib, apk_substr, &mini_elf, &mini_len)) return false;
+    const uint8_t *mini_elf = ld_rust_debugdata_cached(lib, apk_substr, &mini_len);
+    if (!mini_elf) return false;
 
     uintptr_t vaddr = 0;
     size_t sym_size = 0, matches = 0;
     bool found = ld_elf64_find_sym_in_mem(mini_elf, mini_len, path_suffix,
                                           &vaddr, &sym_size, &matches);
-    free(mini_elf);
     if (!found) {
         ld_blog("Rust symbol resolver: path=%s matches=%zu", path_suffix, matches);
         return false;

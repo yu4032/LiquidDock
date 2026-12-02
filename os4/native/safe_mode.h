@@ -8,9 +8,11 @@
  */
 #ifndef LD_SAFE_MODE_H
 #define LD_SAFE_MODE_H
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -42,27 +44,63 @@ static void ld_sm_touch(const char *path, int on)
 }
 
 
-/* 常驻看门狗线程：不做任何 hook，只轮询两个请求文件。
- *   safe_mode.exit  -> 清掉所有标记后自杀，系统会重新拉起桌面（退出安全模式）
- *   restart.request -> 直接自杀，桌面重启后重新装 hook（重启作用域，无需 root）
- * 崩溃安全模式下同样运行：它是线程不是 hook，不会把桌面写崩。 */
+static void ld_sm_handle_requests(void)
+{
+    if (ld_sm_exists(LD_SM_EXT_EXIT)) {
+        unlink(LD_SM_FLAG);
+        unlink(LD_SM_LOG);
+        unlink(LD_SM_EXT_FLAG);
+        unlink(LD_SM_EXT_EXIT);
+        unlink(LD_SM_EXT_RESTART);
+        ld_blog("safe mode: exit requested -> restart home");
+        kill(getpid(), SIGKILL);
+    } else if (ld_sm_exists(LD_SM_EXT_RESTART)) {
+        unlink(LD_SM_EXT_RESTART);
+        ld_blog("restart requested -> restart home");
+        kill(getpid(), SIGKILL);
+    }
+}
+
+/* 常驻看门狗线程：优先使用 inotify 监听请求目录，并以目录 mtime 低频兜底
+ * （避免 FUSE 跨进程写入漏通知），大幅降低 /sdcard FUSE access 唤醒次数。 */
 static void *ld_sm_watchdog(void *arg)
 {
     (void)arg;
+    int inofd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    int wd = -1;
+    const uint32_t mask = IN_CREATE | IN_MOVED_TO | IN_CLOSE_WRITE;
+    struct stat prev_dir_st;
+    int have_dir_st = (stat(LD_SM_EXT_DIR, &prev_dir_st) == 0);
+    if (have_dir_st) {
+        ld_sm_handle_requests();
+        if (inofd >= 0) wd = inotify_add_watch(inofd, LD_SM_EXT_DIR, mask);
+    }
     for (;;) {
-        sleep(1);
-        if (ld_sm_exists(LD_SM_EXT_EXIT)) {
-            unlink(LD_SM_FLAG);
-            unlink(LD_SM_LOG);
-            unlink(LD_SM_EXT_FLAG);
-            unlink(LD_SM_EXT_EXIT);
-            unlink(LD_SM_EXT_RESTART);
-            ld_blog("safe mode: exit requested -> restart home");
-            kill(getpid(), SIGKILL);
-        } else if (ld_sm_exists(LD_SM_EXT_RESTART)) {
-            unlink(LD_SM_EXT_RESTART);
-            ld_blog("restart requested -> restart home");
-            kill(getpid(), SIGKILL);
+        if (inofd >= 0 && wd >= 0) {
+            struct pollfd pfd = { inofd, POLLIN, 0 };
+            int rc = poll(&pfd, 1, 5000);
+            if (rc > 0 && (pfd.revents & POLLIN)) {
+                char buf[512] __attribute__((aligned(8)));
+                while (read(inofd, buf, sizeof buf) > 0) {}
+                ld_sm_handle_requests();
+                if (stat(LD_SM_EXT_DIR, &prev_dir_st) == 0) have_dir_st = 1;
+                continue;
+            }
+        } else {
+            sleep(5);
+        }
+        struct stat st;
+        if (stat(LD_SM_EXT_DIR, &st) == 0) {
+            if (inofd >= 0 && wd < 0) wd = inotify_add_watch(inofd, LD_SM_EXT_DIR, mask);
+            if (!have_dir_st ||
+                st.st_mtime != prev_dir_st.st_mtime ||
+                st.st_mtim.tv_nsec != prev_dir_st.st_mtim.tv_nsec) {
+                prev_dir_st = st;
+                have_dir_st = 1;
+                ld_sm_handle_requests();
+            }
+        } else {
+            have_dir_st = 0;
         }
     }
     return NULL;

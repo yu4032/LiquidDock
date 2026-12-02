@@ -96,6 +96,7 @@ static void ld_rotation_provider_install(const struct native_api *api,
             return;
         }
     } else {
+        /* [LEGACY-COMPAT] 无命名符号时的旧版 10-word AOT 指纹回退路径。 */
         source = "full-fingerprint";
         uintptr_t fallback = ld_find_aot_pattern(lib, LD_ROTATION_UPDATE_HINT,
                   ld_rotation_update_words,

@@ -21,11 +21,12 @@ class SettingsGuiOrganizationContractTest {
 
     private val customRoutes = setOf(
         Page.Home, Page.LayoutHub, Page.GlassHub, Page.MoreHub, Page.ThemePalette,
-        Page.Grid, Page.GridBasics, Page.Dock, Page.DockRecentBlacklist,
+        Page.Grid, Page.IconSize, Page.GridBasics, Page.Dock, Page.DockRecentBlacklist,
         Page.Divider, Page.Workstation, Page.SoftGlass, Page.SoftGlassComponents,
         Page.SoftGlassDock, Page.SoftGlassIcons, Page.SoftGlassWidgets, Page.SoftGlassLargeFolder,
         Page.Liquid, Page.SidebarEdge,
         Page.GlassComponents, Page.GlassIcons, Page.GlassWidgets, Page.GlassFolders,
+        Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
         Page.HandleMenuCustomization, Page.HandleMenuAll,
         Page.ShortcutPopupCustomization, Page.ShortcutPopupAll,
         Page.DialogCustomization, Page.DialogAll,
@@ -49,9 +50,10 @@ class SettingsGuiOrganizationContractTest {
     @Test fun allStaticCustomGlassRowsAreIndexedWithoutPhantomPreferences() {
         val customSearchPages = setOf(
             Page.GlassIcons, Page.GlassWidgets, Page.GlassFolders,
+            Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
             Page.HandleMenuAll, Page.ShortcutPopupAll, Page.DialogAll, Page.GboardAll,
             Page.HandleMenuCustomization, Page.ShortcutPopupCustomization,
-            Page.DialogCustomization, Page.Gboard, Page.GridBasics,
+            Page.DialogCustomization, Page.Gboard, Page.IconSize, Page.GridBasics,
             Page.Divider,
         )
         val catalog = settingsSearchCatalog({ "resource:$it" }, declared)
@@ -64,6 +66,7 @@ class SettingsGuiOrganizationContractTest {
             rows.forEach { row ->
                 val ownerExists = when (page) {
                     Page.GlassFolders -> folderGlassFocusCell.containsKey(row.key)
+                    Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
                     Page.HandleMenuAll, Page.ShortcutPopupAll, Page.DialogAll, Page.GboardAll ->
                         row.key in customGlassSearchRows(page).map { it.key }
                     else -> customDenseFocusIndex(page, row.key) != null
@@ -97,6 +100,7 @@ class SettingsGuiOrganizationContractTest {
             add(Page.SoftGlassComponents)
             add(Page.WidgetComponents)
             add(Page.Grid)
+            add(Page.IconSize)
             add(Page.GridBasics)
             add(Page.GridLandscape)
             add(Page.GridPortrait)

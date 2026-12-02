@@ -27,6 +27,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <poll.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -58,7 +60,7 @@ struct ld_dp_cfg {
 };
 static struct ld_dp_cfg g_dp_cfg = {0, -1, -1, 0, -1, -1, -1, -1, 0, 0, 0};
 static pthread_mutex_t g_dp_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_dp_enabled_fast;  /* atomic publication for disabled paint hot path */
+static int g_dp_enabled_fast __attribute__((used));  /* atomic publication for disabled paint hot path */
 static volatile unsigned g_dp_reload_ticks;
 static uint64_t g_dp_const_color;
 /* Read-only liveness check: never repatch a live Dart function from the
@@ -206,42 +208,84 @@ static void ld_dp_load_cfg(void)
  * painter instead (two local loads, no process_vm_readv syscall). */
 
 
-/* 后台轮询：桌面静止时 paint 钩子不会触发，热加载必须独立于绘制。
- * 500ms stat 一次 conf 的 mtime，变了就重读；下一次绘制即用新值。 */
+/* 后台监控：通过 inotify 监听配置目录写入事件（事件驱动、零轮询唤醒）。
+ * 启动 5 秒后执行一次 hook 入口完整性校验；无配置修改时长期零唤醒。 */
+static void ld_dp_check_hook_watch_once(void)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        struct ld_dp_hook_watch *w = &g_dp_hook_watch[i];
+        uintptr_t site = __atomic_load_n(&w->site, __ATOMIC_ACQUIRE);
+        if (!site || w->warned) continue;
+        unsigned char current[16];
+        if (!ld_dp_read(site, current, sizeof current) ||
+                memcmp(current, w->entry, sizeof current) != 0) {
+            w->warned = 1;
+            ld_blog("divider: %s hook entry changed after install at %p; needs diagnostics",
+                    i == 0 ? "inner" : "bgPaint", (void *)site);
+        }
+    }
+}
+
+static void ld_dp_reload_if_changed(void)
+{
+    struct stat st;
+    const char *conf_path = LD_DP_CONF;
+    if (stat(conf_path, &st) != 0) {
+        conf_path = LD_DP_CONF_EARLY;
+        if (stat(conf_path, &st) != 0) return;
+    }
+    pthread_mutex_lock(&g_dp_cfg_lock);
+    if ((long)st.st_mtime == g_dp_cfg.stamp && (long)st.st_mtim.tv_nsec == g_dp_cfg.stamp_ns) {
+        pthread_mutex_unlock(&g_dp_cfg_lock);
+        return;
+    }
+    ld_dp_load_cfg_locked(1);
+    pthread_mutex_unlock(&g_dp_cfg_lock);
+    ld_blog("divider: cfg reloaded (mtime=%ld.%09ld)", (long)st.st_mtime, (long)st.st_mtim.tv_nsec);
+}
+
 static void *ld_dp_poll_thread(void *arg)
 {
     (void)arg;
-    unsigned ticks = 0;
+    int inofd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    int wd_ce = -1, wd_de = -1;
+    const uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE;
+    if (inofd >= 0) {
+        wd_ce = inotify_add_watch(inofd, "/data/user/0/com.miui.home/files", mask);
+        wd_de = inotify_add_watch(inofd, "/data/user_de/0/com.miui.home/files", mask);
+    }
+    int watch_checked = 0;
     for (;;) {
-        usleep(500000);
-        if (++ticks % 10u == 0u) {
-            for (unsigned i = 0; i < 2; ++i) {
-                struct ld_dp_hook_watch *w = &g_dp_hook_watch[i];
-                uintptr_t site = __atomic_load_n(&w->site, __ATOMIC_ACQUIRE);
-                if (!site || w->warned) continue;
-                unsigned char current[16];
-                if (!ld_dp_read(site, current, sizeof current) ||
-                        memcmp(current, w->entry, sizeof current) != 0) {
-                    w->warned = 1;
-                    ld_blog("divider: %s hook entry changed after install at %p; needs diagnostics",
-                            i == 0 ? "inner" : "bgPaint", (void *)site);
-                }
+        if (inofd >= 0 && (wd_ce >= 0 || wd_de >= 0)) {
+            struct pollfd pfd = { inofd, POLLIN, 0 };
+            int timeout_ms = !watch_checked ? 5000 : (wd_ce < 0 ? 5000 : -1);
+            int rc = poll(&pfd, 1, timeout_ms);
+            if (!watch_checked) {
+                ld_dp_check_hook_watch_once();
+                watch_checked = 1;
             }
+            if (wd_ce < 0) {
+                wd_ce = inotify_add_watch(inofd, "/data/user/0/com.miui.home/files", mask);
+            }
+            if (rc > 0 && (pfd.revents & POLLIN)) {
+                char buf[1024] __attribute__((aligned(8)));
+                while (read(inofd, buf, sizeof buf) > 0) {}
+                ld_dp_reload_if_changed();
+            } else if (rc == 0) {
+                ld_dp_reload_if_changed();
+            }
+        } else {
+            sleep(5);
+            if (!watch_checked) {
+                ld_dp_check_hook_watch_once();
+                watch_checked = 1;
+            }
+            if (inofd >= 0) {
+                if (wd_ce < 0) wd_ce = inotify_add_watch(inofd, "/data/user/0/com.miui.home/files", mask);
+                if (wd_de < 0) wd_de = inotify_add_watch(inofd, "/data/user_de/0/com.miui.home/files", mask);
+            }
+            ld_dp_reload_if_changed();
         }
-        struct stat st;
-        const char *conf_path = LD_DP_CONF;
-        if (stat(conf_path, &st) != 0) {
-            conf_path = LD_DP_CONF_EARLY;
-            if (stat(conf_path, &st) != 0) continue;
-        }
-        pthread_mutex_lock(&g_dp_cfg_lock);
-        if ((long)st.st_mtime == g_dp_cfg.stamp && (long)st.st_mtim.tv_nsec == g_dp_cfg.stamp_ns) {
-            pthread_mutex_unlock(&g_dp_cfg_lock);
-            continue;
-        }
-        ld_dp_load_cfg_locked(1);
-        pthread_mutex_unlock(&g_dp_cfg_lock);
-        ld_blog("divider: cfg reloaded (mtime=%ld.%09ld)", (long)st.st_mtime, (long)st.st_mtim.tv_nsec);
     }
     return NULL;
 }
@@ -383,7 +427,22 @@ __attribute__((used)) static void ld_dp_bg_cb(struct ld_dart_context *c)
     ld_dp_apply_color(painter, heap, &cfg);
 }
 
-LD_DART_OBSERVER(repl_dp_bg, ld_dp_bg_cb, g_dp_bg_orig)
+LD_DART_OBSERVER(repl_dp_bg_inner, ld_dp_bg_cb, g_dp_bg_orig)
+
+__attribute__((naked, used)) static void repl_dp_bg(void)
+{
+    __asm__ volatile(
+        "adrp x16, g_dp_enabled_fast\n"
+        "add  x16, x16, :lo12:g_dp_enabled_fast\n"
+        "ldar w16, [x16]\n"
+        "cbz  w16, 1f\n"
+        "b    repl_dp_bg_inner\n"
+        "1:\n"
+        "adrp x16, g_dp_bg_orig\n"
+        "ldr  x16, [x16, :lo12:g_dp_bg_orig]\n"
+        "br   x16\n"
+    );
+}
 
 /* _getBackgroundPaint 后置跳板已移除（热路径 _paintBackgroundColor 已覆盖颜色写入）。 */
 

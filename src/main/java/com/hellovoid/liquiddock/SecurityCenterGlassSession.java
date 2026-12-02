@@ -137,7 +137,7 @@ final class SecurityCenterGlassSession implements RootPassBlurBackend.Consumer {
         inheritedHighlightProfile = glassConfig != null
                 ? glassConfig.largeSurfaceHighlightProfile
                 : PrismalHighlightProfile.ALL_ENABLED;
-        applyAppearance(appearance);
+        applyAppearance(appearance, density);
         int scalePercent = appearance != null
                 ? appearance.captureScalePercent
                 : glassConfig != null ? glassConfig.passBlurCaptureScalePercent
@@ -174,7 +174,7 @@ final class SecurityCenterGlassSession implements RootPassBlurBackend.Consumer {
                 Miuix307PrismalMaterial.fromConfig(config, density),
                 SecurityCenterMaterialModePolicy.useShaderBlur());
         inheritedHighlightProfile = config.largeSurfaceHighlightProfile;
-        applyAppearance(appearance);
+        applyAppearance(appearance, density);
         stagedCaptureScalePercent = appearance != null
                 ? appearance.captureScalePercent : config.passBlurCaptureScalePercent;
         stagedRenderFps = appearance != null
@@ -191,10 +191,15 @@ final class SecurityCenterGlassSession implements RootPassBlurBackend.Consumer {
         // Hidden panels do not request fresh frames just because a setting was edited.
     }
 
-    private void applyAppearance(ThirdPartyGlassAppearance appearance) {
-        prismalParams = appearance != null
-                ? ThirdPartyPrismalParams.apply(inheritedPrismalParams, appearance)
+    private void applyAppearance(ThirdPartyGlassAppearance appearance, float density) {
+        PrismalParams base = (appearance != null && appearance.scopedGlass != null)
+                ? Miuix307PrismalAdapter.toPortable(
+                        Miuix307PrismalMaterial.fromConfig(appearance.scopedGlass, density),
+                        SecurityCenterMaterialModePolicy.useShaderBlur())
                 : inheritedPrismalParams;
+        prismalParams = appearance != null
+                ? ThirdPartyPrismalParams.apply(base, appearance)
+                : base;
         highlightProfile = appearance != null
                 ? appearance.highlightProfile : inheritedHighlightProfile;
         cornerRadiusOverrideDp = appearance != null

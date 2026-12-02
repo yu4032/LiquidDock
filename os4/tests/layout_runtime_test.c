@@ -230,6 +230,42 @@ int main(void) {
  assert(ld_heap_i64(object(19+2*7),0xb)==7);
  integer(object(18+2*7),0x37,0);
  ld_observe_process(&c); assert(!g_restore_ready);
+
+ /* Regression: stale stock 4x6 oldcols with 4x8 source items (y=0..7) moving to 8x4
+  * must reflow all items on the same page instead of letting stock process_mid evict y>=4. */
+ {
+  const int n=24;
+  word(obj[2],11,2); word(obj[8],11,(uint32_t)(n*2));
+  integer(obj[0],7,4); integer(obj[0],15,6); /* stale stock 4x6 controller */
+  c.x[3]=8; c.x[5]=4;
+  for(int i=0;i<n;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   word(obj[10],15+i*4,(uint32_t)cell);
+   word(cell,7,(uint32_t)model);
+   integer(cell,0xb,i%4); integer(cell,0x13,i/4);
+   integer(model,7,900+i); integer(model,0x1f,1); integer(model,0x27,1);
+   integer(model,0x2f,1); integer(model,0x37,i%4); integer(model,0x3f,i/4);
+   integer(model,0x47,-104);
+  }
+  ld_observe_process(&c); assert(g_restore_ready);
+  for(int i=0;i<n;i++) {
+   uintptr_t cell=object(19+2*i),model=object(18+2*i);
+   assert(ld_heap_i64(cell,0xb)==i%8 && ld_heap_i64(cell,0x13)==i/8);
+   assert(ld_heap_i64(model,0x2f)==1);
+  }
+  /* Same-grid (oldcols==cols==8, oldrows==rows==4) with OOB y>=4 must still reflow! */
+  integer(obj[0],7,8); integer(obj[0],15,4);
+  for(int i=0;i<n;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   integer(cell,0xb,i%4); integer(cell,0x13,i/4);
+   integer(model,0x37,i%4); integer(model,0x3f,i/4);
+  }
+  ld_observe_process(&c); assert(g_restore_ready);
+  for(int i=0;i<n;i++) {
+   uintptr_t cell=object(19+2*i);
+   assert(ld_heap_i64(cell,0xb)==i%8 && ld_heap_i64(cell,0x13)==i/8);
+  }
+ }
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  (void)g_orig_orientation; (void)g_layout_mid_ready;
  puts("PASS all pages and model coordinates mapped in one batch before vendor continuation");

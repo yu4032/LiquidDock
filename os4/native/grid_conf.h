@@ -50,7 +50,7 @@
 #include "native_glass_schema.h"
 #include "divider_conf.h"
 
-#define LD_GRID_CONF_MAX_BYTES 16384
+#define LD_GRID_CONF_MAX_BYTES 32768
 #define LD_GRID_LINE_MAX       1024  /* 含 LF；支持多目标列表如 widget_resize_targets */
 
 #define LD_GRID_COLS_MIN 2            /* 与 app 层 ConfigSchema.Grid.COLUMNS 一致 */
@@ -188,17 +188,30 @@ struct ld_grid_conf {
     int cols;   /* 0 = 不改（缺键）；否则 [LD_GRID_COLS_MIN, LD_GRID_COLS_MAX] */
     int rows;   /* 0 = 不改（缺键）；否则 [LD_GRID_ROWS_MIN, LD_GRID_ROWS_MAX] */
     int icon_size_enabled, icon_size_percent;
+    int dock_icon_size_percent;
+    int ws_icon_size_percent;
+    int ws_dock_icon_size_percent;
+    int folder_icon_size_2x2;
+    int folder_icon_size_2x2_9;
+    int folder_icon_size_1x2;
+    int folder_icon_size_2x1;
+    int folder_icon_size_4x2;
+    int folder_icon_size_4x2_6x3;
     struct ld_grid_offsets landscape, portrait;
     struct ld_dock_conf dock;
     int glass_enabled;
     int soft_glass_enabled;
     int phone_dock_glass;
     int phone_dock_targets_present;
-    uint64_t phone_dock_vaddr[4];
-    size_t phone_dock_size[4];
+    uint64_t phone_dock_vaddr[5];
+    size_t phone_dock_size[5];
     struct ld_prismal_options prismal;
+    struct ld_prismal_options prismal_scopes[LD_GLASS_SCOPE_COUNT];
     int debug_logging;  /* settings log switch; gates optional diagnostics */
     int glass_icons, glass_widgets, widget_overrides;
+    int hide_mirror_shortcut;
+    uint64_t mirror_dock_visible_vaddr;
+    size_t mirror_dock_visible_size;
     int large_folder_glass, large_folder_native_outline;
     double glass_icon_size, glass_icon_corner, large_folder_corner, large_folder_2x1_corner;
     struct ld_native_glass_options native_glass;
@@ -244,6 +257,10 @@ struct ld_grid_conf {
     int rv_targets_present;
     uint64_t rv_vaddr[2];
     size_t rv_size[2];
+    int rv_extra_targets_present;
+    size_t rv_extra_target_count;
+    uint64_t rv_extra_vaddr[16];
+    size_t rv_extra_size[16];
     int big_folder_enabled;
     int big_folder_align_icon;
     int big_folder_title_enabled;
@@ -275,6 +292,10 @@ struct ld_grid_conf {
     int widget_resize_targets_present;
     uint64_t widget_resize_vaddr[20];
     size_t widget_resize_size[20];
+    int widget_scale_targets_present;
+    size_t widget_scale_target_count;
+    uint64_t widget_scale_vaddr[16];
+    size_t widget_scale_size[16];
     int folder_grid_targets_present;
     uint64_t folder_grid_vaddr[5];
     size_t folder_grid_size[5];
@@ -294,8 +315,8 @@ struct ld_grid_conf {
     uint64_t divider_vaddr[2];
     size_t divider_size[2];
     int home_opt_targets_present;
-    uint64_t home_opt_vaddr[11];
-    size_t home_opt_size[11];
+    uint64_t home_opt_vaddr[16];
+    size_t home_opt_size[16];
     int layout_extra_targets_present;
     uint64_t layout_extra_vaddr[7];
     size_t layout_extra_size[7];
@@ -337,6 +358,20 @@ struct ld_grid_conf {
     int folder_layout_sync_present;
     uint64_t folder_layout_sync_vaddr[5];
     size_t folder_layout_sync_size[5];
+    int folder_open_fix_present;
+    uint64_t folder_open_fix_vaddr[6];
+    size_t folder_open_fix_size[6];
+    int dock_icon_size_target_present;
+    size_t dock_icon_size_target_count;
+    uint64_t dock_icon_size_vaddr[8];
+    size_t dock_icon_size_size[8];
+    int folder_preview_dim_present;
+    uint64_t folder_preview_dim_vaddr[2];
+    size_t folder_preview_dim_size[2];
+    int folder_title_anim_present;
+    uint64_t folder_title_anim_vaddr[5];
+    size_t folder_title_anim_size[5];
+    char launcher_apk_path[256];
 };
 
 static volatile int g_ws_is_laptop_mode __attribute__((used));
@@ -423,15 +458,16 @@ static inline int ld_grid_parse_bounded_decimal(const char *s, double lo, double
     return 1;
 }
 
-static inline int ld_prismal_conf_kv(const char *key, const char *val,
-                                     struct ld_prismal_options *p, uint64_t seen[2])
+struct ld_prismal_conf_entry {
+    const char *name;
+    size_t off;
+    int is_bool;
+    double lo, hi;
+};
+
+static inline const struct ld_prismal_conf_entry *ld_prismal_conf_table(size_t *out_n)
 {
-    static const struct {
-        const char *name;
-        size_t off;
-        int is_bool;
-        double lo, hi;
-    } tbl[] = {
+    static const struct ld_prismal_conf_entry tbl[] = {
         {"prismal_continuous_corners", offsetof(struct ld_prismal_options, continuous_corners), 1, 0, 1},
         {"prismal_show_normals", offsetof(struct ld_prismal_options, show_normals), 1, 0, 1},
         {"prismal_backlit_enabled", offsetof(struct ld_prismal_options, backlit_enabled), 1, 0, 1},
@@ -503,9 +539,18 @@ static inline int ld_prismal_conf_kv(const char *key, const char *val,
         {"prismal_motion_downsample", offsetof(struct ld_prismal_options, motion_downsample), 1, 0, 1},
         {"prismal_icon_return_fade", offsetof(struct ld_prismal_options, icon_return_fade), 1, 0, 1},
     };
-    const size_t n = sizeof(tbl) / sizeof(tbl[0]);
+    *out_n = sizeof(tbl) / sizeof(tbl[0]);
+    return tbl;
+}
+
+/* Match `suffix` against `tbl[i].name + 8` (after "prismal_"). */
+static inline int ld_prismal_conf_kv_suffix(const char *suffix, const char *val,
+                                            struct ld_prismal_options *p, uint64_t seen[2])
+{
+    size_t n = 0;
+    const struct ld_prismal_conf_entry *tbl = ld_prismal_conf_table(&n);
     for (size_t i = 0; i < n; ++i) {
-        if (strcmp(key, tbl[i].name) != 0) continue;
+        if (strcmp(suffix, tbl[i].name + 8) != 0) continue;
         size_t word = i >> 6;
         uint64_t bit = 1ull << (i & 63u);
         if (word >= 2u || (seen[word] & bit)) return -1;
@@ -516,7 +561,6 @@ static inline int ld_prismal_conf_kv(const char *key, const char *val,
             return 1;
         } else {
             double v = 0;
-            /* ld_grid_parse_plain_decimal requires strict decimal; 0/1/int are valid plain decimals too */
             const char *q = val;
             int digits = 0, frac = 0, dot = 0;
             if (!q || !*q) return -1;
@@ -536,6 +580,30 @@ static inline int ld_prismal_conf_kv(const char *key, const char *val,
         }
     }
     return 0;
+}
+
+static inline int ld_prismal_conf_kv(const char *key, const char *val,
+                                     struct ld_prismal_options *p, uint64_t seen[2])
+{
+    if (!key || strncmp(key, "prismal_", 8) != 0) return 0;
+    return ld_prismal_conf_kv_suffix(key + 8, val, p, seen);
+}
+
+static inline void ld_prismal_inherit_unset(struct ld_prismal_options *dst,
+                                            const struct ld_prismal_options *base,
+                                            const uint64_t seen[2])
+{
+    size_t n = 0;
+    const struct ld_prismal_conf_entry *tbl = ld_prismal_conf_table(&n);
+    for (size_t i = 0; i < n; ++i) {
+        size_t word = i >> 6;
+        uint64_t bit = 1ull << (i & 63u);
+        if (word < 2u && (seen[word] & bit)) continue;
+        size_t sz = tbl[i].is_bool ? sizeof(int) : sizeof(double);
+        memcpy((uint8_t *)dst + tbl[i].off, (const uint8_t *)base + tbl[i].off, sz);
+    }
+    dst->large_folder_corner = base->large_folder_corner;
+    dst->large_folder_2x1_corner = base->large_folder_2x1_corner;
 }
 
 /* Plain decimal only (no exponent, whitespace, NaN or infinity). */
@@ -585,7 +653,7 @@ static inline int ld_grid_parse_aot_targets_max(const char *s,uint64_t *vaddr,si
             length=length*10+(size_t)(*p-'0');
             p++;
         }
-        if(p==last || (*last=='0' && p-last>1) || length<16 || length>max_bytes
+        if(p==last || (*last=='0' && p-last>1) || length<8 || length>max_bytes
                 || address>UINTPTR_MAX
                 || (uintptr_t)length>UINTPTR_MAX-(uintptr_t)address)
             return 0;
@@ -612,18 +680,32 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
 {
     struct ld_grid_conf c = {0};
     c.icon_size_percent = 100;
+    c.dock_icon_size_percent = 100;
+    c.ws_icon_size_percent = 100;
+    c.ws_dock_icon_size_percent = 100;
+    c.folder_icon_size_2x2 = 100;
+    c.folder_icon_size_2x2_9 = 100;
+    c.folder_icon_size_1x2 = 100;
+    c.folder_icon_size_2x1 = 100;
+    c.folder_icon_size_4x2 = 100;
+    c.folder_icon_size_4x2_6x3 = 100;
     c.recents_blur_percent = 100;
     c.allapps_blur_percent = 100;
     c.ws_allapps_blur_percent = 100;
     c.folder_blur_percent = 100;
     c.shortcut_blur_percent = 100;
     ld_prismal_options_defaults(&c.prismal);
+    for (int s = 0; s < LD_GLASS_SCOPE_COUNT; ++s) ld_prismal_options_defaults(&c.prismal_scopes[s]);
     uint64_t prismal_seen[2] = {0, 0};
+    uint64_t prismal_scope_seen[LD_GLASS_SCOPE_COUNT][2];
+    memset(prismal_scope_seen, 0, sizeof prismal_scope_seen);
     int soft_glass_seen = 0;
     uint64_t seen = 0;  /* bit0=dock_offset_y bit1=dock_offset_x bit2=glass bit3=icons
                            bit4=grid_cols bit5=grid_rows bit6=end */
     uint32_t divider_seen = 0;   /* 分隔线字段查重（定义见 divider_conf.h） */
     uint32_t ws_seen = 0;        /* 工作台字段查重 */
+    unsigned mirror_seen = 0;
+    uint32_t extra_seen = 0;     /* 扩展字段查重 */
     int ok = 0;
     c.large_folder_glass = 1;
     c.large_folder_native_outline = 1;
@@ -744,8 +826,10 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     if (!ld_grid_parse_bool01(val, &value)) { bad = 1; break; }
                     c.phone_dock_glass = value;
                 } else if (strcmp(key, "phone_dock_targets") == 0) {
-                    if (ld_grid_parse_aot_targets_max(val, c.phone_dock_vaddr, c.phone_dock_size, 4, 65536)) {
-                        c.phone_dock_targets_present = 1;
+                    if (ld_grid_parse_aot_targets_max(val, c.phone_dock_vaddr, c.phone_dock_size, 5, 65536)) {
+                        c.phone_dock_targets_present = 5;
+                    } else if (ld_grid_parse_aot_targets_max(val, c.phone_dock_vaddr, c.phone_dock_size, 4, 65536)) {
+                        c.phone_dock_targets_present = 4;
                     }
                 } else if (strcmp(key, "folder_blur_percent") == 0) {
                     int value;
@@ -792,6 +876,18 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     c.home_margin_target_present=1;
                     seen |= 1ull << 40;
+                } else if (strcmp(key, "hide_mirror_shortcut") == 0) {
+                    if ((mirror_seen & 1u) || !ld_grid_parse_bool01(val, &c.hide_mirror_shortcut)) {
+                        bad=1; break;
+                    }
+                    mirror_seen |= 1u;
+                } else if (strcmp(key, "mirror_dock_visible_target") == 0) {
+                    if ((mirror_seen & 2u) ||
+                        !ld_grid_parse_aot_targets(val, &c.mirror_dock_visible_vaddr,
+                                                   &c.mirror_dock_visible_size, 1)) {
+                        bad=1; break;
+                    }
+                    mirror_seen |= 2u;
                 } else if (strcmp(key, "rv_targets") == 0) {
                     if ((seen & (1ull << 41)) ||
                         !ld_grid_parse_aot_targets_max(val, c.rv_vaddr, c.rv_size, 2, 65536)) {
@@ -799,6 +895,15 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     c.rv_targets_present=1;
                     seen |= 1ull << 41;
+                } else if (strcmp(key, "rv_extra_targets") == 0) {
+                    size_t n = 1;
+                    for (const char *q = val; *q; q++) if (*q == ',') n++;
+                    if (c.rv_extra_targets_present || (n != 7u && n != 9u && n != 12u && n != 13u) ||
+                        !ld_grid_parse_aot_targets_max(val, c.rv_extra_vaddr, c.rv_extra_size, n, 65536)) {
+                        bad=1; break;
+                    }
+                    c.rv_extra_targets_present=1;
+                    c.rv_extra_target_count=n;
                 } else if (strcmp(key, "big_folder_title_enabled") == 0) {
                     if ((seen & (1ull << 58)) ||
                         !ld_grid_parse_bool01(val, &c.big_folder_title_enabled)) {
@@ -919,6 +1024,19 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     c.widget_resize_targets_present=1;
                     seen |= 1ull << 46;
+                } else if (strcmp(key, "widget_scale_targets") == 0) {
+                    if (extra_seen & (1u << 16)) {
+                        bad=1; break;
+                    }
+                    if (ld_grid_parse_aot_targets_max(val, c.widget_scale_vaddr, c.widget_scale_size, 14, 65536)) {
+                        c.widget_scale_target_count=14;
+                    } else if (ld_grid_parse_aot_targets_max(val, c.widget_scale_vaddr, c.widget_scale_size, 13, 65536)) {
+                        c.widget_scale_target_count=13;
+                    } else {
+                        bad=1; break;
+                    }
+                    c.widget_scale_targets_present=1;
+                    extra_seen |= 1u << 16;
                 } else if (strcmp(key, "folder_grid_targets") == 0) {
                     if ((seen & (1ull << 47)) ||
                         !ld_grid_parse_aot_targets_max(val, c.folder_grid_vaddr, c.folder_grid_size, 5, 65536)) {
@@ -961,9 +1079,17 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     c.divider_targets_present=1;
                     seen |= 1ull << 52;
+                } else if (strcmp(key, "launcher_apk_path") == 0) {
+                    size_t len = strlen(val);
+                    if (len == 0 || len >= sizeof c.launcher_apk_path || val[0] != '/') {
+                        bad = 1; break;
+                    }
+                    memcpy(c.launcher_apk_path, val, len + 1);
                 } else if (strcmp(key, "home_opt_targets") == 0) {
                     if ((seen & (1ull << 53)) ||
-                        !ld_grid_parse_aot_targets_max(val, c.home_opt_vaddr, c.home_opt_size, 11, 65536)) {
+                        (!ld_grid_parse_aot_targets_max(val, c.home_opt_vaddr, c.home_opt_size, 16, 65536) &&
+                         !ld_grid_parse_aot_targets_max(val, c.home_opt_vaddr, c.home_opt_size, 13, 65536) &&
+                         !ld_grid_parse_aot_targets_max(val, c.home_opt_vaddr, c.home_opt_size, 11, 65536))) {
                         bad=1; break;
                     }
                     c.home_opt_targets_present=1;
@@ -1018,9 +1144,8 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     ws_seen |= 1u << 26;
                 } else if (strcmp(key, "workstation_allapps_list_padding_target") == 0) {
-                    /* Legacy config compatibility: this hook was never reached
-                     * by the active app-drawer grid. Accept and discard its
-                     * old target so an upgrade does not invalidate all settings. */
+                    /* [LEGACY-COMPAT] 旧版配置键兼容：原 app-drawer 列表 padding hook 已废弃，
+                     * 接受并丢弃该键以防旧配置在升级后整份失效。 */
                     uint64_t ignored_vaddr = 0;
                     size_t ignored_size = 0;
                     if ((ws_seen & (1u << 27)) ||
@@ -1057,6 +1182,73 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     c.folder_layout_sync_present = 1;
                     ws_seen |= 1u << 31;
+                } else if (strcmp(key, "folder_open_fix_targets") == 0) {
+                    if ((extra_seen & (1u << 0)) ||
+                        !ld_grid_parse_aot_targets_max(val, c.folder_open_fix_vaddr,
+                                                       c.folder_open_fix_size, 6, 8192)) {
+                        bad=1; break;
+                    }
+                    c.folder_open_fix_present = 1;
+                    extra_seen |= 1u << 0;
+                } else if (strcmp(key, "dock_icon_size_target") == 0) {
+                    size_t n = 1;
+                    for (const char *q = val; *q; q++) if (*q == ',') n++;
+                    if (n > 8 || (extra_seen & (1u << 1)) ||
+                        !ld_grid_parse_aot_targets_max(val, c.dock_icon_size_vaddr,
+                                                       c.dock_icon_size_size, n, 4096)) {
+                        bad=1; break;
+                    }
+                    c.dock_icon_size_target_present = 1;
+                    c.dock_icon_size_target_count = n;
+                    extra_seen |= 1u << 1;
+                } else if (strcmp(key, "folder_preview_dim_targets") == 0) {
+                    if ((extra_seen & (1u << 11)) ||
+                        !ld_grid_parse_aot_targets_max(val, c.folder_preview_dim_vaddr,
+                                                       c.folder_preview_dim_size, 2, 256)) {
+                        bad=1; break;
+                    }
+                    c.folder_preview_dim_present = 1;
+                    extra_seen |= 1u << 11;
+                } else if (strcmp(key, "folder_title_anim_targets") == 0) {
+                    if ((extra_seen & (1u << 15)) ||
+                        !ld_grid_parse_aot_targets_max(val, c.folder_title_anim_vaddr,
+                                                       c.folder_title_anim_size, 5, 65536)) {
+                        bad=1; break;
+                    }
+                    c.folder_title_anim_present = 1;
+                    extra_seen |= 1u << 15;
+                } else if (strcmp(key, "dock_icon_size_percent") == 0 ||
+                           strcmp(key, "ws_icon_size_percent") == 0 ||
+                           strcmp(key, "ws_dock_icon_size_percent") == 0 ||
+                           strcmp(key, "folder_icon_size_2x2") == 0 ||
+                           strcmp(key, "folder_icon_size_2x2_9") == 0 ||
+                           strcmp(key, "folder_icon_size_1x2") == 0 ||
+                           strcmp(key, "folder_icon_size_2x1") == 0 ||
+                           strcmp(key, "folder_icon_size_4x2") == 0 ||
+                           strcmp(key, "folder_icon_size_4x2_6x3") == 0) {
+                    struct { const char *name; uint32_t bit; int *dst; } imap[] = {
+                        {"dock_icon_size_percent",    1u << 2, &c.dock_icon_size_percent},
+                        {"ws_icon_size_percent",      1u << 3, &c.ws_icon_size_percent},
+                        {"ws_dock_icon_size_percent", 1u << 4, &c.ws_dock_icon_size_percent},
+                        {"folder_icon_size_2x2",      1u << 5, &c.folder_icon_size_2x2},
+                        {"folder_icon_size_1x2",      1u << 6, &c.folder_icon_size_1x2},
+                        {"folder_icon_size_2x1",      1u << 7, &c.folder_icon_size_2x1},
+                        {"folder_icon_size_4x2",      1u << 8, &c.folder_icon_size_4x2},
+                        {"folder_icon_size_4x2_6x3",  1u << 9, &c.folder_icon_size_4x2_6x3},
+                        {"folder_icon_size_2x2_9",    1u << 10, &c.folder_icon_size_2x2_9},
+                    };
+                    for (size_t ii = 0; ii < sizeof(imap)/sizeof(imap[0]); ii++) {
+                        if (strcmp(key, imap[ii].name) == 0) {
+                            if ((extra_seen & imap[ii].bit) ||
+                                !ld_grid_parse_int(val, 70, 130, imap[ii].dst)) {
+                                bad = 1;
+                            } else {
+                                extra_seen |= imap[ii].bit;
+                            }
+                            break;
+                        }
+                    }
+                    if (bad) break;
                 } else if (strcmp(key, "ws_dock_custom") == 0 ||
                            strcmp(key, "ws_taskbar_mode") == 0 ||
                            strcmp(key, "ws_desktop_sync_normal") == 0) {
@@ -1222,6 +1414,16 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     if (soft_glass_seen || !ld_grid_parse_bool01(val, &value)) { bad = 1; break; }
                     c.soft_glass_enabled = value;
                     soft_glass_seen = 1;
+                } else if (strncmp(key, "prismal_scope_", 14) == 0) {
+                    const char *sub = key + 14;
+                    int scope = -1;
+                    if (strncmp(sub, "dock_", 5) == 0) { scope = LD_GLASS_SCOPE_DOCK; sub += 5; }
+                    else if (strncmp(sub, "icon_", 5) == 0) { scope = LD_GLASS_SCOPE_ICON; sub += 5; }
+                    else if (strncmp(sub, "widget_", 7) == 0) { scope = LD_GLASS_SCOPE_WIDGET; sub += 7; }
+                    else if (strncmp(sub, "large_folder_", 13) == 0) { scope = LD_GLASS_SCOPE_LARGE_FOLDER; sub += 13; }
+                    if (scope < 0 || ld_prismal_conf_kv_suffix(sub, val, &c.prismal_scopes[scope], prismal_scope_seen[scope]) <= 0) {
+                        bad = 1; break;
+                    }
                 } else if (strncmp(key, "prismal_", 8) == 0) {
                     if (ld_prismal_conf_kv(key, val, &c.prismal, prismal_seen) <= 0) { bad = 1; break; }
                 } else if (strcmp(key, "end") == 0) {
@@ -1285,7 +1487,13 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                 }
             }
         }
-        if (!bad && done && p == end && ((seen & 48u) == 0 || (seen & 48u) == 48u)) ok = 1;
+        if (!bad && done && p == end && ((seen & 48u) == 0 || (seen & 48u) == 48u)) {
+            c.prismal_scopes[LD_GLASS_SCOPE_GLOBAL] = c.prismal;
+            for (int s = 1; s < LD_GLASS_SCOPE_COUNT; ++s) {
+                ld_prismal_inherit_unset(&c.prismal_scopes[s], &c.prismal, prismal_scope_seen[s]);
+            }
+            ok = 1;
+        }
         /* done 后仍有内容 / 未见 end=1（截断）/ 末行无 LF —— 全部保持 ok=0 */
     }
 

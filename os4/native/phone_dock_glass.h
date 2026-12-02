@@ -16,6 +16,20 @@ static uintptr_t g_pd_alloc_double_fn = 0;
 static uintptr_t g_pd_alloc_pos_fn = 0;
 static size_t g_pd_style_pp_off = 0;
 
+/* Dynamically decoded Dart field offsets (resolved from symbol-looked-up AOT functions). */
+static size_t g_pd_glass_radius_off = 0;
+static size_t g_pd_glass_style_off = 0;
+static size_t g_pd_glass_opacity_off = 0;
+static size_t g_pd_glass_zero_off = 0;
+
+static size_t g_pd_pos_child_off = 0;
+static size_t g_pd_pos_left_off = 0;
+static size_t g_pd_pos_right_off = 0;
+static size_t g_pd_pos_bottom_off = 0;
+static size_t g_pd_pos_height_off = 0;
+
+static size_t g_pd_dock_offset_y_off = 0x2bu;
+
 static int g_pd_installed = 0;
 
 struct ld_pd_pill_params {
@@ -106,35 +120,60 @@ static uintptr_t ld_pd_decode_calc_pos_x(uintptr_t bg_layout_rt, size_t bg_layou
     return 0;
 }
 
-static void ld_pd_decode_strategy(uintptr_t strat_rt) {
-    if (!strat_rt || !executable_range(strat_rt, 0x200u)) return;
-    for (uintptr_t a = strat_rt; a < strat_rt + 0x1c0u; a += 4u) {
+static inline int ld_pd_decode_unscaled(uint32_t insn, uint32_t op_mask,
+                                        uint32_t *out_rt, uint32_t *out_rn, size_t *out_off) {
+    if ((insn & 0xffe00c00u) != op_mask) return 0;
+    int32_t simm9 = ((int32_t)((insn >> 12) & 0x1ffu) << 23) >> 23;
+    if (simm9 <= 0) return 0;
+    if (out_rt) *out_rt = insn & 0x1fu;
+    if (out_rn) *out_rn = (insn >> 5) & 0x1fu;
+    if (out_off) *out_off = (size_t)simm9;
+    return 1;
+}
+
+static void ld_pd_decode_strategy(uintptr_t strat_rt, size_t strat_sz) {
+    if (!strat_rt) return;
+    size_t scan_sz = (strat_sz >= 64u && strat_sz <= 4096u) ? strat_sz : 0x200u;
+    if (!executable_range(strat_rt, scan_sz) || scan_sz <= 36u) return;
+    uintptr_t end = strat_rt + scan_sz - 36u;
+    for (uintptr_t a = strat_rt; a < end; a += 4u) {
         uintptr_t t = ld_pd_decode_bl(a);
         if (!t) continue;
-        /* Match mode==0 (_DockGlassWidget):
+        /* Match mode==0 (_DockGlassWidget) allocation & field stores dynamically:
          *   bl <AllocDockGlass>
-         *   stur xzr, [x0, #0x1f]       (0xf801f01f)
-         *   ldur d0, [x29, #-0x20]
-         *   stur d0, [x0, #0xb]         (0xfc00b000)
-         *   add/ldr x1, [x27 + style_pp]
-         *   stur w1, [x0, #0x13]        (0xb8013000)
-         *   fmov d1, #1.0
-         *   stur d1, [x0, #0x17]        (0xfc017000)
+         *   stur xzr, [x0, #glass_zero_off]
+         *   ldur d*, [x29, #-imm]
+         *   stur d*, [x0, #glass_radius_off]
+         *   add/ldr x*, [x27 + style_pp]
+         *   stur w*, [x0, #glass_style_off]
+         *   fmov d*, #1.0
+         *   stur d*, [x0, #glass_opacity_off]
          */
         uint32_t i1 = *(const uint32_t *)(a + 4u);
         uint32_t i3 = *(const uint32_t *)(a + 12u);
         uint32_t i6 = *(const uint32_t *)(a + 24u);
+        uint32_t i7 = *(const uint32_t *)(a + 28u);
         uint32_t i8 = *(const uint32_t *)(a + 32u);
-        if (i1 == 0xf801f01fu &&
-            (i3 & 0xffffffe0u) == 0xfc00b000u &&
-            (i6 & 0xffffffe0u) == 0xb8013000u &&
-            (i8 & 0xffffffe0u) == 0xfc017000u) {
-            size_t pp = ld_pd_decode_pp_load(a + 16u, a + 20u);
-            if (pp) {
-                g_pd_alloc_glass_fn = t;
-                g_pd_style_pp_off = pp;
-                return;
-            }
+        uint32_t z_rt = 0, z_rn = 0, r_rn = 0, s_rn = 0, o_rt = 0, o_rn = 0;
+        size_t z_off = 0, r_off = 0, s_off = 0, o_off = 0;
+        if (!ld_pd_decode_unscaled(i1, 0xf8000000u, &z_rt, &z_rn, &z_off) ||
+            z_rt != 31u || z_rn != 0u) continue;
+        if (!ld_pd_decode_unscaled(i3, 0xfc000000u, NULL, &r_rn, &r_off) ||
+            r_rn != 0u) continue;
+        if (!ld_pd_decode_unscaled(i6, 0xb8000000u, NULL, &s_rn, &s_off) ||
+            s_rn != 0u) continue;
+        if ((i7 & 0xffffffe0u) != 0x1e6e1000u) continue; /* fmov d*, #1.0 */
+        if (!ld_pd_decode_unscaled(i8, 0xfc000000u, &o_rt, &o_rn, &o_off) ||
+            o_rn != 0u || o_rt != (i7 & 0x1fu)) continue;
+        size_t pp = ld_pd_decode_pp_load(a + 16u, a + 20u);
+        if (pp) {
+            g_pd_alloc_glass_fn = t;
+            g_pd_style_pp_off = pp;
+            g_pd_glass_zero_off = z_off;
+            g_pd_glass_radius_off = r_off;
+            g_pd_glass_style_off = s_off;
+            g_pd_glass_opacity_off = o_off;
+            return;
         }
     }
 }
@@ -145,26 +184,59 @@ static void ld_pd_decode_positioned(uintptr_t cnt_rt, size_t cnt_sz) {
     for (uintptr_t a = cnt_rt; a < end; a += 4u) {
         uintptr_t t = ld_pd_decode_bl(a);
         if (!t) continue;
-        /* Match Positioned allocation in _DockLightContentState._buildContent:
+        /* Match Positioned allocation in _DockLightContentState._buildContent dynamically:
          *   bl <AllocPositioned>
-         *   mov x2, x0
-         *   ldr x0, [x27, #imm]
-         *   stur x2, [x29, #-imm]
-         *   stur w0, [x2, #0x13]   (left)
-         *   stur w0, [x2, #0x1b]   (right)
-         *   stur w0, [x2, #0x1f]   (bottom)
-         *   ldur x1, [x29, #-imm]
-         *   stur w1, [x2, #0xb]    (child)
+         *   mov xRn, x0
+         *   ldr xRv, [x27, #imm]
+         *   stur xRn, [x29, #-imm]
+         *   stur wRv, [xRn, #pos_left_off]
+         *   stur wRv, [xRn, #pos_right_off]
+         *   stur wRv, [xRn, #pos_bottom_off]
+         *   ldur xRc, [x29, #-imm]
+         *   stur wRc, [xRn, #pos_child_off]
          */
+        uint32_t i1 = *(const uint32_t *)(a + 4u);
+        if ((i1 & 0xffffffe0u) != 0xaa0003e0u) continue; /* mov xRn, x0 */
+        uint32_t rn = i1 & 0x1fu;
         uint32_t i4 = *(const uint32_t *)(a + 16u);
         uint32_t i5 = *(const uint32_t *)(a + 20u);
         uint32_t i6 = *(const uint32_t *)(a + 24u);
         uint32_t i8 = *(const uint32_t *)(a + 32u);
-        if ((i4 & 0xfffffc00u) == 0xb8013000u &&
-            (i5 & 0xfffffc00u) == 0xb801b000u &&
-            (i6 & 0xfffffc00u) == 0xb801f000u &&
-            (i8 & 0xfffffc00u) == 0xb800b000u) {
-            g_pd_alloc_pos_fn = t;
+        uint32_t l_rt = 0, l_rn = 0, r_rt = 0, r_rn = 0, b_rt = 0, b_rn = 0, c_rn = 0;
+        size_t l_off = 0, r_off = 0, b_off = 0, c_off = 0;
+        if (!ld_pd_decode_unscaled(i4, 0xb8000000u, &l_rt, &l_rn, &l_off) || l_rn != rn) continue;
+        if (!ld_pd_decode_unscaled(i5, 0xb8000000u, &r_rt, &r_rn, &r_off) || r_rn != rn || r_rt != l_rt) continue;
+        if (!ld_pd_decode_unscaled(i6, 0xb8000000u, &b_rt, &b_rn, &b_off) || b_rn != rn || b_rt != l_rt) continue;
+        if (!ld_pd_decode_unscaled(i8, 0xb8000000u, NULL, &c_rn, &c_off) || c_rn != rn) continue;
+        /* Positioned fields: left, top(+4), right(+8), bottom(+12), width(+16), height(+20). */
+        if (r_off != l_off + 8u || b_off != r_off + 4u || c_off >= l_off) continue;
+        g_pd_alloc_pos_fn = t;
+        g_pd_pos_child_off = c_off;
+        g_pd_pos_left_off = l_off;
+        g_pd_pos_right_off = r_off;
+        g_pd_pos_bottom_off = b_off;
+        g_pd_pos_height_off = b_off + 8u;
+        return;
+    }
+}
+
+static void ld_pd_decode_dock_offset_y(uintptr_t sr_rt, size_t sr_sz) {
+    if (!sr_rt || sr_sz < 24u || !executable_range(sr_rt, sr_sz)) return;
+    uintptr_t end = sr_rt + sr_sz - 12u;
+    for (uintptr_t a = sr_rt; a <= end; a += 4u) {
+        uint32_t i0 = *(const uint32_t *)a;
+        uint32_t i1 = *(const uint32_t *)(a + 4u);
+        uint32_t i2 = *(const uint32_t *)(a + 8u);
+        uint32_t rt0 = 0, rn0 = 0, rt1 = 0, rn1 = 0;
+        size_t off0 = 0, off1 = 0;
+        if (!ld_pd_decode_unscaled(i0, 0xfc400000u, &rt0, &rn0, &off0)) continue;
+        if (!ld_pd_decode_unscaled(i1, 0xfc400000u, &rt1, &rn1, &off1)) continue;
+        if (off0 != off1 || rn0 == rn1 || (off0 & 3u) != 3u) continue;
+        if ((i2 & 0xffe0fc1fu) != 0x1e602000u) continue; /* fcmp dN, dM */
+        uint32_t fn = (i2 >> 5) & 0x1fu;
+        uint32_t fm = (i2 >> 16) & 0x1fu;
+        if ((fn == rt0 && fm == rt1) || (fn == rt1 && fm == rt0)) {
+            g_pd_dock_offset_y_off = off0;
             return;
         }
     }
@@ -262,14 +334,15 @@ __attribute__((used)) static int ld_pd_prepare_pill(
                     if (!ld_read_heap(mc + 0xfu, &del_c, 4) || (del_c & 1u) == 0) continue;
                     uintptr_t del = ((uint64_t)heap_base << 32) | (uintptr_t)del_c;
                     double oy = 0.0;
-                    if (ld_read_heap(del + 0x2bu, &oy, 8) && isfinite(oy) &&
+                    if (g_pd_dock_offset_y_off &&
+                        ld_read_heap(del + g_pd_dock_offset_y_off, &oy, 8) && isfinite(oy) &&
                         oy >= -100.0 && oy <= 200.0) {
                         double new_oy = oy - db;
-                        memcpy((void *)(del + 0x2bu), &new_oy, 8);
+                        memcpy((void *)(del + g_pd_dock_offset_y_off), &new_oy, 8);
                         static unsigned oy_logs = 0;
                         if (__atomic_fetch_add(&oy_logs, 1u, __ATOMIC_RELAXED) < 4) {
-                            ld_blog("phone_dock_glass: shifted icon dockOffsetY %.1f->%.1f (db=%.1f w2+0x%zx)",
-                                    oy, new_oy, db, w2_offs[k]);
+                            ld_blog("phone_dock_glass: shifted icon dockOffsetY %.1f->%.1f (db=%.1f w2+0x%zx oy_off=0x%zx)",
+                                    oy, new_oy, db, w2_offs[k], g_pd_dock_offset_y_off);
                         }
                         break;
                     }
@@ -310,10 +383,10 @@ __attribute__((used)) static void ld_pd_wire_and_prepend(
     uint32_t pos_cptr = (uint32_t)o->pos;
 
     /* 1. _DockGlassWidget (mode==0 full Liquid Glass) */
-    memcpy((void *)(o->glass + 0xbu), &p->radius, 8);
-    memcpy((void *)(o->glass + 0x13u), &style_cptr, 4);
-    memcpy((void *)(o->glass + 0x17u), &opacity, 8);
-    memcpy((void *)(o->glass + 0x1fu), &zero64, 8);
+    memcpy((void *)(o->glass + g_pd_glass_radius_off), &p->radius, 8);
+    memcpy((void *)(o->glass + g_pd_glass_style_off), &style_cptr, 4);
+    memcpy((void *)(o->glass + g_pd_glass_opacity_off), &opacity, 8);
+    memcpy((void *)(o->glass + g_pd_glass_zero_off), &zero64, 8);
 
     /* 2. BoxedDouble horiz_inset, bottom, height */
     memcpy((void *)(o->horiz_box + 0x7u), &p->horiz_inset, 8);
@@ -321,11 +394,11 @@ __attribute__((used)) static void ld_pd_wire_and_prepend(
     memcpy((void *)(o->height_box + 0x7u), &p->height, 8);
 
     /* 3. Positioned(left: horiz, right: horiz, bottom: bottom, height: height, child: glass) */
-    memcpy((void *)(o->pos + 0xbu), &glass_cptr, 4);
-    memcpy((void *)(o->pos + 0x13u), &horiz_cptr, 4);
-    memcpy((void *)(o->pos + 0x1bu), &horiz_cptr, 4);
-    memcpy((void *)(o->pos + 0x1fu), &bottom_cptr, 4);
-    memcpy((void *)(o->pos + 0x27u), &height_cptr, 4);
+    memcpy((void *)(o->pos + g_pd_pos_child_off), &glass_cptr, 4);
+    memcpy((void *)(o->pos + g_pd_pos_left_off), &horiz_cptr, 4);
+    memcpy((void *)(o->pos + g_pd_pos_right_off), &horiz_cptr, 4);
+    memcpy((void *)(o->pos + g_pd_pos_bottom_off), &bottom_cptr, 4);
+    memcpy((void *)(o->pos + g_pd_pos_height_off), &height_cptr, 4);
 
     /* 4. Prepend Positioned to Stack.children */
     uint32_t children_cptr = 0;
@@ -468,12 +541,20 @@ static void ld_install_phone_dock_glass(const struct native_api *api, const ld_l
 
     uintptr_t stack_closure = ld_pd_find_hotseat_stack_closure(items_rt);
     uintptr_t calc_pos_x_rt = ld_pd_decode_calc_pos_x(bg_layout_rt, g_home_options.phone_dock_size[1]);
-    ld_pd_decode_strategy(strat_rt);
+    ld_pd_decode_strategy(strat_rt, g_home_options.phone_dock_size[2]);
     ld_pd_decode_positioned(content_rt, g_home_options.phone_dock_size[3]);
+    if (g_home_options.phone_dock_targets_present >= 5) {
+        uintptr_t sr_rt = 0;
+        if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.phone_dock_vaddr[4], &sr_rt)) {
+            ld_pd_decode_dock_offset_y(sr_rt, g_home_options.phone_dock_size[4]);
+        }
+    }
 
     int r_stack = -1, r_pos = -1;
     if (g_home_options.phone_dock_glass && stack_closure && g_pd_alloc_glass_fn &&
         g_pd_alloc_double_fn && g_pd_alloc_pos_fn && g_pd_style_pp_off &&
+        g_pd_glass_radius_off && g_pd_glass_style_off && g_pd_glass_opacity_off && g_pd_glass_zero_off &&
+        g_pd_pos_child_off && g_pd_pos_left_off && g_pd_pos_right_off && g_pd_pos_bottom_off && g_pd_pos_height_off &&
         executable_range(stack_closure, 16)) {
         r_stack = api->hook((void *)stack_closure, (void *)repl_pd_hotseat_stack, &g_orig_pd_hotseat_stack);
         if (r_stack == 0 && g_orig_pd_hotseat_stack) pin_installed_hook(stack_closure);
@@ -484,10 +565,14 @@ static void ld_install_phone_dock_glass(const struct native_api *api, const ld_l
     }
 
     g_pd_installed = (r_stack == 0 || r_pos == 0) ? 1 : 0;
-    ld_blog("phone_dock_glass: installed=%d closure=%p pos_x=%p glass=%p pos=%p style_pp=0x%zx r=(%d,%d)",
+    ld_blog("phone_dock_glass: installed=%d closure=%p pos_x=%p glass=%p pos=%p style_pp=0x%zx "
+            "g_off=(0x%zx,0x%zx,0x%zx,0x%zx) p_off=(0x%zx,0x%zx,0x%zx,0x%zx,0x%zx) oy_off=0x%zx r=(%d,%d)",
             g_pd_installed, (void *)stack_closure, (void *)calc_pos_x_rt,
             (void *)g_pd_alloc_glass_fn, (void *)g_pd_alloc_pos_fn,
-            g_pd_style_pp_off, r_stack, r_pos);
+            g_pd_style_pp_off,
+            g_pd_glass_radius_off, g_pd_glass_style_off, g_pd_glass_opacity_off, g_pd_glass_zero_off,
+            g_pd_pos_child_off, g_pd_pos_left_off, g_pd_pos_right_off, g_pd_pos_bottom_off, g_pd_pos_height_off,
+            g_pd_dock_offset_y_off, r_stack, r_pos);
 }
 
 #endif

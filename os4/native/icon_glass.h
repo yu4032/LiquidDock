@@ -357,7 +357,7 @@ static void ld_icon_note_cid(unsigned site,uint32_t cid)
     if(site>=4) return;
     for(unsigned i=0;i<count[site] && i<8;i++) if(seen[site][i]==cid) return;
     unsigned slot=__atomic_fetch_add(&count[site],1u,__ATOMIC_RELAXED);
-    if(slot<8) { seen[site][slot]=cid; ld_blog("icon glass owner site=%u cid=%u",site,cid); }
+    if(slot<8) { seen[site][slot]=cid; }
 }
 
 static inline bool ld_icon_fast_read(uintptr_t addr, void *dst, size_t n)
@@ -376,14 +376,8 @@ __attribute__((used)) static void ld_icon_force_folder_flag(struct ld_dart_conte
     uintptr_t context=ld_icon_decode_compressed(c,ref);
     uintptr_t owner=ld_heap_pointer(c,context,0x0f);
     uint32_t cid=ld_icon_owner_class_id(owner);
-    unsigned call=__atomic_add_fetch(&g_icon_glass_flag_calls,1,__ATOMIC_RELAXED);
+    (void)__atomic_add_fetch(&g_icon_glass_flag_calls,1,__ATOMIC_RELAXED);
     ld_icon_note_cid(0,cid);
-    uintptr_t orig_x0 = (uintptr_t)c->x[0];
-    uintptr_t x22 = (uintptr_t)c->x[22];
-    if(call<=10) {
-        ld_blog("icon glass flag call=%u cid=%u orig_off=%#lx (x0=%#lx x22=%#lx)",
-                call, cid, (unsigned long)(orig_x0 - x22), (unsigned long)orig_x0, (unsigned long)x22);
-    }
     if(!ld_icon_owner_allowed(cid)) return;
     /* x0 is the boolean returned at this call boundary; do not mutate heap. */
     c->x[0]=c->x[22]+0x20u;
@@ -415,13 +409,6 @@ __attribute__((used)) static void ld_icon_adjust_native_size(struct ld_dart_cont
     double width=0,height=0;
     ld_icon_fast_read(frame-0x40,&width,sizeof width);
     ld_icon_fast_read(frame-0x48,&height,sizeof height);
-
-    static unsigned size_calls = 0;
-    unsigned scall = __atomic_add_fetch(&size_calls, 1, __ATOMIC_RELAXED);
-    if(scall <= 4) {
-        ld_blog("icon glass size call=%u cid=%u d113=%.3f d10f=%.3f w=%.1f h=%.1f",
-                scall, size_cid, d113, d10f, width, height);
-    }
 
     if(isfinite(g_home_options.glass_icon_size) && g_home_options.glass_icon_size!=0.0) {
         double delta=2.0*g_home_options.glass_icon_size;
@@ -481,12 +468,7 @@ static void ld_icon_adjust_radius_site(struct ld_dart_context *c,unsigned site)
     if(ratio > 0.0 && ratio < 1.0) radius *= ratio;
     if(hit && min_dim > 0.0 && radius > min_dim * 0.5) radius = min_dim * 0.5;
     memcpy(c->q[0],&radius,sizeof radius);
-    if(call<=4 || is_hotseat) {
-        static unsigned dock_rad_logs = 0;
-        if(call<=4 || __atomic_add_fetch(&dock_rad_logs,1,__ATOMIC_RELAXED)<=16)
-            ld_blog("icon glass radius applied %.1f (orig=%.2f dim=%.1f ref=%.1f hotseat=%d s=%.3f) site=%u cid=%u",
-                    radius, orig_r, min_dim, ref_dim, (int)is_hotseat, scale, site, cid);
-    }
+    (void)call;
 }
 __attribute__((used)) static void ld_icon_adjust_radius(struct ld_dart_context *c) { ld_icon_adjust_radius_site(c,0); }
 __attribute__((used)) static void ld_icon_adjust_radius_b(struct ld_dart_context *c) { ld_icon_adjust_radius_site(c,1); }

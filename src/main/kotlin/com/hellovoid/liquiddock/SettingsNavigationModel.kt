@@ -11,6 +11,7 @@ internal enum class Page(val titleRes: Int) {
     Logs(R.string.page_logs),
 
     Grid(R.string.page_grid),
+    IconSize(R.string.page_icon_size),
     GridBasics(R.string.page_grid_basics),
     GridLandscape(R.string.page_grid_landscape),
     GridPortrait(R.string.page_grid_portrait),
@@ -57,6 +58,10 @@ internal enum class Page(val titleRes: Int) {
     LiquidSampling(R.string.page_liquid_sampling),
 
     GlassComponents(R.string.page_glass_components),
+    DockGlassAll(R.string.page_dock_glass),
+    IconGlassAll(R.string.page_glass_icons),
+    WidgetGlassAll(R.string.page_glass_widgets),
+    LargeFolderGlassAll(R.string.page_glass_folders),
     GlassIcons(R.string.page_glass_icons),
     GlassWidgets(R.string.page_glass_widgets),
     GlassFolders(R.string.page_glass_folders),
@@ -103,6 +108,7 @@ internal val overviewEntries = listOf(
 
 internal val layoutEntries = listOf(
     HubEntry(Page.Grid, R.string.page_grid, "网格尺寸、大文件夹、小组件缩放与横竖屏间距"),
+    HubEntry(Page.IconSize, R.string.page_icon_size, "统一调节工作区与所有应用页，独立调节普通/工作台 Dock 及大文件夹图标大小"),
     HubEntry(Page.Dock, R.string.page_dock, "Dock 几何尺寸、位置、圆角与分隔线"),
     HubEntry(Page.Workstation, R.string.page_workstation, "工作台 Dock、所有应用布局与多分屏"),
 )
@@ -125,7 +131,7 @@ internal val moreEntries = listOf(
 )
 
 internal val gridEntries = listOf(
-    HubEntry(Page.GridBasics, R.string.page_grid_basics, "图标大小、大文件夹、小组件缩放、网格与文件夹行列"),
+    HubEntry(Page.GridBasics, R.string.page_grid_basics, "大文件夹、小组件缩放、网格与文件夹行列"),
     HubEntry(Page.GridLandscape, R.string.page_grid_landscape, "横屏距离与页面指示器"),
     HubEntry(Page.GridPortrait, R.string.page_grid_portrait, "竖屏距离与页面指示器"),
 )
@@ -168,9 +174,10 @@ internal val liquidEntries = listOf(
 )
 
 internal val componentEntries = listOf(
-    HubEntry(Page.GlassIcons, R.string.page_glass_icons, "桌面与 Dock 图标玻璃、下采样、尺寸与圆角"),
-    HubEntry(Page.GlassWidgets, R.string.page_glass_widgets, "小组件玻璃、圆角与内部节点隐藏"),
-    HubEntry(Page.GlassFolders, R.string.page_glass_folders, "大文件夹玻璃开关、2×1 与大文件夹独立圆角、小文件夹圆角"),
+    HubEntry(Page.DockGlassAll, R.string.page_dock_glass, "独立调节 Dock 栏液态玻璃材质；未设置参数继承全局"),
+    HubEntry(Page.GlassIcons, R.string.page_glass_icons, "桌面与 Dock 图标玻璃、独立材质、下采样、尺寸与圆角"),
+    HubEntry(Page.GlassWidgets, R.string.page_glass_widgets, "小组件玻璃、独立材质、圆角与内部节点隐藏"),
+    HubEntry(Page.GlassFolders, R.string.page_glass_folders, "大文件夹玻璃开关、独立材质与圆角"),
     HubEntry(Page.GlassMenus, R.string.page_glass_menus, "系统顶部菜单、快捷菜单与对话弹窗"),
     HubEntry(Page.SidebarEdge, R.string.page_sidebar_glass, "模糊、颜色、透明度、圆角与玻璃高光"),
 )

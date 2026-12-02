@@ -8,13 +8,30 @@ static void *g_orig_filter_return __attribute__((used));
 static int g_load_columns,g_load_rows,g_load_direction;
 static int g_load_prepared;
 __attribute__((used)) static void ld_filter_grid(struct ld_dart_context *c) {
-    g_load_columns=(int)ld_heap_i64(c->x[0],0x1b);
-    g_load_rows=(int)ld_heap_i64(c->x[0],0x23);
+    g_load_columns=(int)ld_heap_i64(c->x[0],g_ld_off.gc_cols);
+    g_load_rows=(int)ld_heap_i64(c->x[0],g_ld_off.gc_rows);
     int raw_dir=ld_grid_direction(c,c->x[0]);
     g_load_direction=(raw_dir==0 || raw_dir==1)?(1-raw_dir):-1;
 }
 #include <fcntl.h>
 #include <unistd.h>
+
+/* A positive pair is not necessarily a configured lattice. */
+static inline int ld_configured_grid_direction(int cols,int rows,int hint) {
+    if(g_grid_cols<=0 || g_grid_rows<=0) return -1;
+    if(g_grid_cols==g_grid_rows)
+        return cols==g_grid_cols && rows==g_grid_rows && (hint==0 || hint==1) ? hint : -1;
+    if(cols==g_grid_cols && rows==g_grid_rows) return 0;
+    if(cols==g_grid_rows && rows==g_grid_cols) return 1;
+    return -1;
+}
+static inline int ld_resolve_dart_load_grid(int *cols,int *rows) {
+    int d=ld_configured_grid_direction(g_runtime_columns,g_runtime_rows,g_runtime_direction);
+    if(d>=0) { *cols=g_runtime_columns; *rows=g_runtime_rows; return d; }
+    d=ld_configured_grid_direction(g_load_columns,g_load_rows,g_load_direction);
+    if(d>=0) { *cols=g_load_columns; *rows=g_load_rows; }
+    return d;
+}
 
 static void ld_write_4x2_widget_state(const struct ld_layout_item *items, size_t count) {
     bool has_4x2 = false;
@@ -42,19 +59,14 @@ static int64_t ld_dto_number(struct ld_dart_context *c,uintptr_t object,size_t o
     uint32_t word=ld_heap_u32(object,offset);
     if(!(word&1)) return (int32_t)word/2;
     uintptr_t ptr=ld_heap_pointer(c,object,offset);
-    if(ptr && (ld_heap_u32(ptr,(size_t)-1)>>12 & 0xfffff)==0x3d) return ld_heap_i64(ptr,7);
+    if(ptr && (ld_heap_u32(ptr,(size_t)-1)>>12 & 0xfffff)==LD_CID_MINT) return ld_heap_i64(ptr,7);
     return INT64_MIN;
 }
 static int ld_read_dto_item_ex(struct ld_dart_context *c,uintptr_t dto,struct ld_layout_item *item,int64_t *out_container) {
     if(!(dto&1)) return 0;
     uint32_t header=ld_heap_u32(dto,(size_t)-1);
     uint32_t cid=(header>>12)&0xfffff;
-    uint32_t size_tag=(header>>8)&0xf;
-    static unsigned logged_dto_cid=0;
-    if(__atomic_fetch_add(&logged_dto_cid,1u,__ATOMIC_RELAXED)<5u) {
-        ld_blog("layout DTO item: dto=%p header=0x%x cid=0x%x size_tag=%u",(void*)dto,header,cid,size_tag);
-    }
-    /* ItemInfoDto: 8604 was 0xf26. Allow 0xf26 or valid CID > 0x100 */
+    /* [LEGACY-COMPAT] ItemInfoDto CID：旧版 8.01.02.8604 为 0xf26，新版按有效 CID (>0x100) 放行。 */
     if(cid!=0xf26 && cid<0x100) return 0;
     int64_t id=ld_dto_number(c,dto,7),container=ld_dto_number(c,dto,0x2b);
     if(id<0 || container==INT64_MIN) return 0;
@@ -82,15 +94,12 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     uintptr_t list=c->x[2];
     int n=(int32_t)ld_heap_u32(list,0xb)/2;
     uintptr_t data=ld_heap_pointer(c,list,0xf);
-    ld_blog("load-items list cid=%x n=%d data=%llx grid=%dx%d",ld_heap_u32(list,(size_t)-1)>>12&0xfffff,n,(unsigned long long)data,g_load_columns,g_load_rows);
-    if(n<0 || n>LD_LAYOUT_MAX_ITEMS || !data || (ld_heap_u32(list,(size_t)-1)>>12&0xfffff)!=0x5c) return;
+    if(n<0 || n>LD_LAYOUT_MAX_ITEMS || !data || (ld_heap_u32(list,(size_t)-1)>>12&0xfffff)!=LD_CID_GROWABLE_LIST) return;
     /* Active GOC geometry wins over filter calls for inactive configurations.
      * During cold boot both orientations may be enumerated after GOC is ready. */
-    int cols=g_runtime_columns?g_runtime_columns:g_load_columns;
-    int rows=g_runtime_rows?g_runtime_rows:g_load_rows;
-    int direction=g_grid_cols==g_grid_rows?(g_runtime_columns?g_runtime_direction:g_load_direction):(cols==g_grid_cols && rows==g_grid_rows?0:1);
-    if(direction<0 || direction>1) return;
-    if(direction && (cols!=g_grid_rows || rows!=g_grid_cols)) return;
+    int cols=0,rows=0;
+    int direction=ld_resolve_dart_load_grid(&cols,&rows);
+    if(direction<0) return;
     struct ld_layout_item *source=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *source),*target=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *target);
     uintptr_t *objects=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *objects);
     struct ld_layout_memory *memory=calloc(1,sizeof *memory);
@@ -149,6 +158,7 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         goto done;
     }
     for(size_t i=0;i<count;i++) {
+        if (ld_dart_is_ro_addr(objects[i])) continue;
         /* ItemInfo DTO fields are compressed nullable ints, unlike the unboxed
          * ItemInfoModel. Small coordinates are immediate Smis, never pointers. */
         int32_t x=target[i].x*2,y=target[i].y*2;

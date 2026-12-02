@@ -55,16 +55,18 @@ _Static_assert(__builtin_offsetof(struct ld_ws_ctx, saved_csp) == 312, "saved_cs
 
 typedef void (*ld_ws_cb_t)(struct ld_ws_ctx *);
 
-enum { LD_WS_SHADOW_MAX = 32 };
+enum { LD_WS_SHADOW_MAX = 64 };
 static __thread struct ld_ws_ctx g_ws_shadow[LD_WS_SHADOW_MAX];
+static __thread struct ld_ws_ctx g_ws_shadow_overflow;
 static __thread uint32_t g_ws_shadow_depth;
 
 __attribute__((used, noinline)) static struct ld_ws_ctx *
 ld_ws_frame_push(const struct ld_ws_ctx *tmp, ld_ws_cb_t pre_cb)
 {
     uint32_t depth = g_ws_shadow_depth;
-    if (depth >= LD_WS_SHADOW_MAX) depth = LD_WS_SHADOW_MAX - 1u;
-    struct ld_ws_ctx *slot = &g_ws_shadow[depth];
+    struct ld_ws_ctx *slot = (depth < LD_WS_SHADOW_MAX)
+        ? &g_ws_shadow[depth]
+        : &g_ws_shadow_overflow;
     memcpy(slot, tmp, sizeof(*slot));
     g_ws_shadow_depth = depth + 1u;
     if (pre_cb) pre_cb(slot);
@@ -78,7 +80,9 @@ ld_ws_frame_pop_and_post(struct ld_ws_ret_frame *rf, ld_ws_cb_t post_cb)
     if (depth == 0u) return;
     depth -= 1u;
     g_ws_shadow_depth = depth;
-    struct ld_ws_ctx *slot = &g_ws_shadow[depth];
+    struct ld_ws_ctx *slot = (depth < LD_WS_SHADOW_MAX)
+        ? &g_ws_shadow[depth]
+        : &g_ws_shadow_overflow;
     slot->ret_x0 = rf->ret_x0;
     slot->ret_d0 = rf->ret_d0;
     slot->post_x15 = rf->post_x15;
@@ -90,7 +94,7 @@ ld_ws_frame_pop_and_post(struct ld_ws_ret_frame *rf, ld_ws_cb_t post_cb)
     rf->saved_csp = slot->saved_csp;
 }
 
-#define LD_WS_SHADOW_OBSERVER(name, pre_cb_sym, post_cb_sym, original) \
+#define LD_WS_SHADOW_OBSERVER_EX(name, pre_cb_sym, post_cb_sym, original, push_bridge, pop_bridge) \
 __attribute__((naked, used)) static void name(void) { \
     __asm__ volatile( \
         "stp x16, x17, [x15, #-16]\n" \
@@ -143,10 +147,12 @@ __attribute__((naked, used)) static void name(void) { \
         "ldp x24, x25, [x16, #192]\n" \
         "ldp x26, x27, [x16, #208]\n" \
         "ldp x28, x29, [x16, #224]\n" \
+        push_bridge \
         "ldr x17, [x16, #136]\n" \
         "adrp x16, " #original "\n" \
         "ldr x16, [x16, :lo12:" #original "]\n" \
         "blr x16\n" \
+        pop_bridge \
         "sub x17, x15, #128\n" \
         "and x17, x17, #0xfffffffffffffff0\n" \
         "mov sp, x17\n" \
@@ -166,22 +172,40 @@ __attribute__((naked, used)) static void name(void) { \
         "ret\n"); \
 }
 
+#define LD_WS_GC_PUSH_BRIDGE \
+    "ldr x30, [x16, #240]\n" \
+    "stp x29, x30, [x15, #-16]!\n" \
+    "mov x29, x15\n"
+#define LD_WS_GC_POP_BRIDGE \
+    "ldp x29, x30, [x15], #16\n"
+
+#define LD_WS_SHADOW_OBSERVER(name, pre_cb_sym, post_cb_sym, original) \
+    LD_WS_SHADOW_OBSERVER_EX(name, pre_cb_sym, post_cb_sym, original, "", "")
+
 #define LD_WS_POST_OBSERVER(name, callback, original) \
-    LD_WS_SHADOW_OBSERVER(name, "mov x1, #0\n", callback, original)
+    LD_WS_SHADOW_OBSERVER_EX(name, "mov x1, #0\n", callback, original, "", "")
 
 #define LD_WS_PRE_POST_OBSERVER(name, pre_cb, post_cb, original) \
-    LD_WS_SHADOW_OBSERVER(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original)
+    LD_WS_SHADOW_OBSERVER_EX(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original, "", "")
+
+/* GC-safe post-observers for register-only Dart functions (no stack args at [x29+#0x10])
+ * that may trigger Dart Scavenger GC inside the callee. Pushes an empty 0-slot bridge
+ * frame [Caller_fp, real_ret_pc] on x15 so StackFrame::VisitObjectPointers sees
+ * real_ret_pc (in libapp.so) for Caller_fp. */
+#define LD_WS_POST_OBSERVER_GC_SAFE(name, callback, original) \
+    LD_WS_SHADOW_OBSERVER_EX(name, "mov x1, #0\n", callback, original, LD_WS_GC_PUSH_BRIDGE, LD_WS_GC_POP_BRIDGE)
+
+#define LD_WS_PRE_POST_OBSERVER_GC_SAFE(name, pre_cb, post_cb, original) \
+    LD_WS_SHADOW_OBSERVER_EX(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original, LD_WS_GC_PUSH_BRIDGE, LD_WS_GC_POP_BRIDGE)
 
 static volatile uint64_t g_ws_device_width_bits __attribute__((used));
 
 static void *g_orig_ws_is_laptop __attribute__((used));
 static void *g_orig_ws_margin_bottom __attribute__((used));
-static void *g_orig_ws_dock_icon_top __attribute__((used));
 static void *g_orig_ws_apps_padding __attribute__((used));
 static void *g_orig_ws_indicator_pos __attribute__((used));
 static void *g_orig_ws_device_width __attribute__((used));
 static void *g_orig_ws_bg_strategy __attribute__((used));
-static void *g_orig_ws_bg_sync __attribute__((used));
 static void *g_orig_ws_build_dock_layout __attribute__((used));
 static void *g_orig_ws_allapps_ind __attribute__((used));
 static void *g_orig_ws_hotseat_bottom __attribute__((used));
@@ -240,63 +264,39 @@ static inline double ld_ws_device_width(void)
         memcpy(&d, &bits, sizeof d);
         if (isfinite(d) && d > 100.0 && d < 8192.0) cached = d;
     }
-    /* Prefer true logical screen width from g_ld_screen_state when available:
-     * in portrait AllApps, DockLayout.width (layout+7) can be narrower than the
-     * screen width (e.g. 655.3dp vs 668.4dp), which otherwise shrinks the
-     * taskbar background inward from the left/right screen edges. */
-    if (screen_lw > 100.0) {
-        return (cached > screen_lw && cached < screen_lw + 64.0) ? cached : screen_lw;
+    /* Both cached (from _buildDockLayout, updated synchronously on rotation) and
+     * screen_lw (from g_ld_screen_state) may differ by orientation during rotation.
+     * Prefer screen_lw over cached ONLY when both are in the same orientation
+     * (within 64dp) and screen_lw is slightly wider (e.g. Portrait AllApps). */
+    if (cached > 100.0 && screen_lw > 100.0) {
+        return (screen_lw > cached && screen_lw - cached < 64.0) ? screen_lw : cached;
     }
-    return cached;
+    return (cached > 100.0) ? cached : screen_lw;
 }
 
 static inline int ld_ws_is_const_ro(uintptr_t addr)
 {
-    static struct {
-        uintptr_t start;
-        uintptr_t end;
-    } s_ro_heap[16];
-    static int s_ro_count = 0;
-    static int s_ro_state = 0; /* 0=uninit, 1=initing, 2=ready */
+    return ld_dart_is_ro_addr(addr);
+}
 
-    int st = __atomic_load_n(&s_ro_state, __ATOMIC_ACQUIRE);
-    if (st == 0) {
-        int expected = 0;
-        if (__atomic_compare_exchange_n(&s_ro_state, &expected, 1, 0,
-                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            int count = 0;
-            FILE *fp = fopen("/proc/self/maps", "re");
-            if (fp) {
-                char line[512];
-                while (fgets(line, sizeof line, fp) && count < 16) {
-                    if (!strstr(line, " r--p ") || !strstr(line, "[anon:dart-heap]")) continue;
-                    unsigned long long s = 0, e = 0;
-                    if (sscanf(line, "%llx-%llx", &s, &e) == 2 && e > s) {
-                        s_ro_heap[count].start = (uintptr_t)s;
-                        s_ro_heap[count].end = (uintptr_t)e;
-                        count++;
-                    }
-                }
-                fclose(fp);
-            }
-            s_ro_count = count;
-            __atomic_store_n(&s_ro_state, count > 0 ? 2 : 0, __ATOMIC_RELEASE);
-            st = count > 0 ? 2 : 0;
-        } else {
-            while ((st = __atomic_load_n(&s_ro_state, __ATOMIC_ACQUIRE)) == 1) {
-            }
-        }
-    }
-    if (st == 2) {
-        int count = s_ro_count;
-        for (int i = 0; i < count; i++) {
-            if (addr >= s_ro_heap[i].start && addr < s_ro_heap[i].end) {
-                return 1;
-            }
-        }
-    }
-    Dl_info di;
-    return dladdr((const void *)addr, &di) != 0;
+static inline uint32_t ld_ws_dart_cid(uintptr_t obj)
+{
+    uint64_t hdr = 0;
+    if (obj < 4096u || !ld_read_heap(obj - 1u, &hdr, sizeof hdr)) return UINT32_MAX;
+    return (uint32_t)((hdr >> 12) & 0xfffffu);
+}
+
+static inline int ld_ws_is_non_double_singleton(const struct ld_ws_ctx *c, uintptr_t obj)
+{
+    if (!c || obj < 4096u) return 1;
+    uintptr_t null_obj = (uintptr_t)c->x[22];
+    if (!null_obj) return 1;
+    if ((obj & ~UINT64_C(0x7ffff)) == (null_obj & ~UINT64_C(0x7ffff))) return 1;
+    uint32_t cid = ld_ws_dart_cid(obj);
+    uint32_t null_cid = ld_ws_dart_cid(null_obj);
+    uint32_t bool_cid = ld_ws_dart_cid(null_obj + 0x20u);
+    if (cid == UINT32_MAX || cid == null_cid || cid == bool_cid) return 1;
+    return 0;
 }
 
 static inline void ld_ws_apply_dock_height(uintptr_t size)
@@ -325,7 +325,7 @@ static inline int ld_ws_direction(const struct ld_ws_ctx *c)
     uintptr_t controller = ld_get_grid_controller(&dc);
     if (controller) {
         uintptr_t rx = ld_heap_pointer(&dc, controller, ld_get_grid_rx_offset());
-        uintptr_t grid = rx ? ld_heap_pointer(&dc, rx, 0x13) : 0;
+        uintptr_t grid = rx ? ld_heap_pointer(&dc, rx, g_ld_off.rx_value) : 0;
         if (grid) {
             int dir = ld_grid_direction(&dc, grid);
             if (dir == 0 || dir == 1) {
@@ -353,21 +353,11 @@ __attribute__((used)) static void ld_ws_post_is_laptop(struct ld_ws_ctx *c)
     static int s_prev = -1;
     if (laptop != s_prev) {
         s_prev = laptop;
-        setenv("LD_WS_LAPTOP", laptop ? "1" : "0", 1);
         ld_blog("ws_is_laptop_ret: laptop=%d", laptop);
     }
     __atomic_store_n(&g_ws_is_laptop_mode, laptop, __ATOMIC_RELAXED);
     __atomic_store_n(&g_ws_mode_hint_value, laptop, __ATOMIC_RELAXED);
     __atomic_store_n(&g_ws_mode_hint_pending, 1, __ATOMIC_RELEASE);
-}
-
-__attribute__((used)) static void ld_ws_post_device_width(struct ld_ws_ctx *c)
-{
-    double w = 0.0;
-    memcpy(&w, &c->ret_d0, sizeof w);
-    if (isfinite(w) && w > 100.0 && w < 8192.0) {
-        __atomic_store_n(&g_ws_device_width_bits, c->ret_d0, __ATOMIC_RELAXED);
-    }
 }
 
 static volatile uint64_t g_ws_orig_mb_bits __attribute__((used));
@@ -381,41 +371,85 @@ static inline double ld_ws_orig_margin_bottom(void)
     return (isfinite(tmp) && tmp > 0.0 && tmp < 200.0) ? tmp : 0.0;
 }
 
+static volatile uint64_t g_ws_dock_max_h_bits[2] __attribute__((used));
+static volatile uint64_t g_ws_dock_cur_h_bits[2] __attribute__((used));
+
+static inline void ld_ws_record_dock_bg_height(double sh)
+{
+    if (!isfinite(sh) || sh < 24.0 || sh > 200.0) return;
+    int dir = __atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED);
+    int idx = (dir == 0) ? 0 : 1;
+    uint64_t cur_bits = 0;
+    memcpy(&cur_bits, &sh, sizeof cur_bits);
+    __atomic_store_n(&g_ws_dock_cur_h_bits[idx], cur_bits, __ATOMIC_RELAXED);
+    uint64_t max_bits = __atomic_load_n(&g_ws_dock_max_h_bits[idx], __ATOMIC_RELAXED);
+    double max_h = 0.0;
+    memcpy(&max_h, &max_bits, sizeof max_h);
+    if (!isfinite(max_h) || sh > max_h) {
+        __atomic_store_n(&g_ws_dock_max_h_bits[idx], cur_bits, __ATOMIC_RELAXED);
+    }
+}
+
 static inline double ld_ws_effective_dock_v_offset(void)
 {
-    return g_home_options.ws.dock_v_offset;
+    double v = g_home_options.ws.dock_v_offset;
+    if (!isfinite(v)) v = 0.0;
+    if (g_home_options.ws.taskbar_mode) {
+        int dir = __atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED);
+        int idx = (dir == 0) ? 0 : 1;
+        uint64_t max_bits0 = __atomic_load_n(&g_ws_dock_max_h_bits[0], __ATOMIC_RELAXED);
+        uint64_t max_bits1 = __atomic_load_n(&g_ws_dock_max_h_bits[1], __ATOMIC_RELAXED);
+        uint64_t cur_bits = __atomic_load_n(&g_ws_dock_cur_h_bits[idx], __ATOMIC_RELAXED);
+        double max_h0 = 0.0, max_h1 = 0.0, cur_h = 0.0;
+        memcpy(&max_h0, &max_bits0, sizeof max_h0);
+        memcpy(&max_h1, &max_bits1, sizeof max_h1);
+        memcpy(&cur_h, &cur_bits, sizeof cur_h);
+        /* Share the largest unshrunk Dock height observed across both orientations
+         * so Portrait overflow uses the device's true native height (from Landscape)
+         * instead of a hardcoded 64.0dp; only fall back to 64.0dp before any observation. */
+        double ref_h = 0.0;
+        if (isfinite(max_h0) && max_h0 > ref_h) ref_h = max_h0;
+        if (isfinite(max_h1) && max_h1 > ref_h) ref_h = max_h1;
+        if (ref_h < 36.0) ref_h = 64.0;
+        if (isfinite(cur_h) && cur_h > 20.0 && cur_h < ref_h - 0.5) {
+            v += (ref_h - cur_h) * 0.5;
+        }
+    }
+    return v;
 }
+
+static __thread int g_ws_hsc_mb_depth;
+static __thread int g_ws_hsc_mb_delegated;
 
 __attribute__((used)) static void ld_ws_post_margin_bottom(struct ld_ws_ctx *c)
 {
-    if (!ld_ws_is_laptop(c)) return;
-    if (!g_home_options.ws.dock_custom) return;
     double mb = 0.0;
     memcpy(&mb, &c->ret_d0, sizeof mb);
+    if (!isfinite(mb)) return;
+    if (!ld_ws_is_laptop(c)) {
+        /* Normal-mode Dock bottom offset handled here to avoid double-hooking
+         * GridController.hotSeatsMarginBottom with repl_dock_bottom. */
+        if (g_hook_pin_ok && g_home_options.dock.enabled && g_home_options.dock.bottom != 0.0 &&
+            !g_home_options.phone_dock_glass) {
+            double adj = mb + g_home_options.dock.bottom;
+            if (isfinite(adj)) memcpy(&c->ret_d0, &adj, sizeof adj);
+        }
+        return;
+    }
+    if (!g_home_options.ws.dock_custom) return;
     double v_off = ld_ws_effective_dock_v_offset();
     static unsigned logs;
     if (__atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 3) {
         ld_blog("ws_grid_margin_bottom: orig=%.1f taskbar=%d v_off=%.1f",
                 mb, g_home_options.ws.taskbar_mode, v_off);
     }
-    if (!isfinite(mb)) return;
     uint64_t orig_bits = 0;
     memcpy(&orig_bits, &mb, sizeof orig_bits);
     __atomic_store_n(&g_ws_orig_mb_bits, orig_bits, __ATOMIC_RELAXED);
-    if (g_home_options.ws.taskbar_mode) {
-        mb = -(mb + v_off);
-    } else if (v_off != 0.0) {
-        mb = -v_off;
-    } else {
-        return;
-    }
+    if (v_off == 0.0) return;
+    mb = -v_off;
     memcpy(&c->ret_d0, &mb, sizeof mb);
-}
-
-__attribute__((used)) static void ld_ws_post_dock_icon_top(struct ld_ws_ctx *c)
-{
-    (void)c;
-    return;
+    if (g_ws_hsc_mb_depth > 0) g_ws_hsc_mb_delegated = 1;
 }
 
 static volatile int g_ws_in_allapps_build __attribute__((used));
@@ -430,7 +464,7 @@ static int ld_ws_page_scope(const struct ld_dart_context *c)
 
     uintptr_t rx = ld_heap_pointer(c, c->x[1], g_ws_page_list_field);
     uintptr_t list = ld_heap_pointer(c, rx, g_page_fields.rx_value);
-    if (!list || ((ld_heap_u32(list, (size_t)-1) >> 12) & 0xfffff) != 0x5c) return -1;
+    if (!list || ((ld_heap_u32(list, (size_t)-1) >> 12) & 0xfffff) != LD_CID_GROWABLE_LIST) return -1;
     uint32_t length = ld_heap_u32(list, 0xb);
     if ((length & 1u) || index >= (length >> 1) || length > 200u) return -1;
     uintptr_t array = ld_heap_pointer(c, list, 0xf);
@@ -438,7 +472,7 @@ static int ld_ws_page_scope(const struct ld_dart_context *c)
     uintptr_t layout = ld_heap_pointer(c, screen, g_page_fields.layout);
     uintptr_t items = ld_heap_pointer(c, layout, g_page_fields.items);
     int64_t container = 0;
-    if (items && ((ld_heap_u32(items, (size_t)-1) >> 12) & 0xfffff) == 0x5c &&
+    if (items && ((ld_heap_u32(items, (size_t)-1) >> 12) & 0xfffff) == LD_CID_GROWABLE_LIST &&
         ld_heap_u32(items, 0xb) >= 2u) {
         uintptr_t cells = ld_heap_pointer(c, items, 0xf);
         uintptr_t cell = ld_heap_pointer(c, cells, 0xf);
@@ -591,6 +625,32 @@ __attribute__((used)) static void ld_ws_post_indicator_pos(struct ld_ws_ctx *c)
     memcpy((void *)(offset_obj + 0xf), &dy, 8);
 }
 
+static size_t g_ws_layout_dw_off = 0;
+static size_t g_ws_layout_mb_off = 0;
+
+static void ld_ws_decode_dock_layout_offsets(uintptr_t fn, size_t sz)
+{
+    if (!fn || sz < 0x30u || !executable_range(fn, sz)) return;
+    const uint32_t *w = (const uint32_t *)fn;
+    size_t n = sz / 4u;
+    if (n > 32u) n = 32u;
+    uint32_t layout_rn = 32u;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t rt = 0, rn = 0;
+        size_t imm = 0;
+        if (!ld_dfo_decode_ldur_d(w[i], &rt, &rn, &imm)) continue;
+        if (rn == 29u || imm < 0x07u || imm > 0x7fu) continue;
+        if (layout_rn == 32u) {
+            layout_rn = rn;
+            g_ws_layout_dw_off = imm;
+        } else if (rn == layout_rn && imm != g_ws_layout_dw_off) {
+            g_ws_layout_mb_off = imm;
+            break;
+        }
+    }
+    ld_blog("ws_dock_layout_offsets: dw=%#zx mb=%#zx", g_ws_layout_dw_off, g_ws_layout_mb_off);
+}
+
 __attribute__((used)) static void ld_ws_on_dock_build_content(struct ld_ws_ctx *c)
 {
     uintptr_t layout = (uintptr_t)c->x[2];
@@ -598,12 +658,15 @@ __attribute__((used)) static void ld_ws_on_dock_build_content(struct ld_ws_ctx *
     struct ld_dart_context dc;
     memcpy(dc.x, c->x, sizeof(dc.x));
     double dw = 0.0, mb = 0.0;
-    if (ld_read_heap(layout + 7, &dw, sizeof dw) && isfinite(dw) && dw > 100.0 && dw < 8192.0) {
+    if (g_ws_layout_dw_off &&
+        ld_read_heap(layout + g_ws_layout_dw_off, &dw, sizeof dw) &&
+        isfinite(dw) && dw > 100.0 && dw < 8192.0) {
         uint64_t bits = 0;
         memcpy(&bits, &dw, sizeof bits);
         __atomic_store_n(&g_ws_device_width_bits, bits, __ATOMIC_RELAXED);
     }
-    if (!ld_read_heap(layout + 0x17, &mb, sizeof mb) || !isfinite(mb)) return;
+    if (!g_ws_layout_mb_off ||
+        !ld_read_heap(layout + g_ws_layout_mb_off, &mb, sizeof mb) || !isfinite(mb)) return;
     static uintptr_t last_layout;
     static double last_orig_mb;
     if (layout != last_layout) {
@@ -623,33 +686,23 @@ __attribute__((used)) static void ld_ws_on_dock_build_content(struct ld_ws_ctx *
         if (isfinite(tmp) && tmp > 1.0) orig_mb = tmp;
     }
     double v_off = ld_ws_effective_dock_v_offset();
-    if (g_home_options.ws.taskbar_mode) {
-        mb = -(orig_mb + v_off);
-    } else if (v_off != 0.0) {
-        mb = -v_off;
-    } else {
-        return;
-    }
+    if (v_off == 0.0) return;
+    mb = -v_off;
     static double s_prev_new_mb = -9999.0;
     if (mb != s_prev_new_mb) {
         s_prev_new_mb = mb;
-        double d43=0, d4b=0, d53=0, d5b=0, d63=0;
-        ld_read_heap(layout + 0x43, &d43, 8);
-        ld_read_heap(layout + 0x4b, &d4b, 8);
-        ld_read_heap(layout + 0x53, &d53, 8);
-        ld_read_heap(layout + 0x5b, &d5b, 8);
-        ld_read_heap(layout + 0x63, &d63, 8);
-        ld_blog("ws_dock_build_content: orig_mb=%.1f new_mb=%.1f taskbar=%d v_off=%.1f ext=(%.1f,%.1f,%.1f,%.1f,%.1f)",
-                orig_mb, mb, g_home_options.ws.taskbar_mode, g_home_options.ws.dock_v_offset,
-                d43, d4b, d53, d5b, d63);
+        ld_blog("ws_dock_build_content: orig_mb=%.1f new_mb=%.1f taskbar=%d v_off=%.1f",
+                orig_mb, mb, g_home_options.ws.taskbar_mode, g_home_options.ws.dock_v_offset);
     }
-    memcpy((void *)(layout + 0x17), &mb, sizeof mb);
+    memcpy((void *)(layout + g_ws_layout_mb_off), &mb, sizeof mb);
 }
 
 __attribute__((used)) static void ld_ws_post_dock_build_content(struct ld_ws_ctx *c)
 {
-    if (!__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) return;
-    if (!g_home_options.ws.dock_custom) return;
+    int is_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED);
+    int normal_dock_h = (!is_laptop && g_hook_pin_ok && g_home_options.dock.enabled &&
+                         g_home_options.dock.height != 0.0 && isfinite(g_home_options.dock.height));
+    if (!normal_dock_h && (!is_laptop || !g_home_options.ws.dock_custom)) return;
     uintptr_t stack = (uintptr_t)c->ret_x0;
     if (!(stack & 1)) return;
     struct ld_dart_context dc;
@@ -668,9 +721,34 @@ __attribute__((used)) static void ld_ws_post_dock_build_content(struct ld_ws_ctx
     uintptr_t data = ld_heap_pointer(&dc, list, 0xf);
     if (!data) return;
     uintptr_t pos1 = ld_heap_pointer(&dc, data, 0x13);
+    uintptr_t pos0 = ld_heap_pointer(&dc, data, 0xf);
+    uintptr_t pad0 = pos0 ? ld_heap_pointer(&dc, pos0, 0xb) : 0;
+    uintptr_t align0 = pad0 ? ld_heap_pointer(&dc, pad0, 0xb) : 0;
+    uintptr_t sized0 = align0 ? ld_heap_pointer(&dc, align0, 0xb) : 0;
+    if (normal_dock_h) {
+        /* Expand/shrink the Dock background SizedBox container in Normal mode too,
+         * otherwise SizedBox tightly clamps DockBackgroundView height in landscape. */
+        if (sized0 && !ld_ws_is_const_ro(sized0)) {
+            uintptr_t h_box = ld_heap_pointer(&dc, sized0, 0x13);
+            double h_val = 0.0;
+            if (h_box && !ld_ws_is_const_ro(h_box) &&
+                ld_read_heap(h_box + 7, &h_val, 8) && isfinite(h_val) &&
+                h_val >= 16.0 && h_val <= 240.0) {
+                static uintptr_t s_last_norm_hbox;
+                static double s_last_norm_hout;
+                if (!(h_box == s_last_norm_hbox && fabs(h_val - s_last_norm_hout) < 0.01)) {
+                    double next_h = h_val + g_home_options.dock.height;
+                    if (isfinite(next_h) && next_h >= 16.0 && next_h <= 320.0) {
+                        memcpy((void *)(h_box + 7), &next_h, sizeof next_h);
+                        s_last_norm_hbox = h_box;
+                        s_last_norm_hout = next_h;
+                    }
+                }
+            }
+        }
+        return;
+    }
     if (g_home_options.ws.dock_custom) {
-        uintptr_t pos0 = ld_heap_pointer(&dc, data, 0xf);
-        uintptr_t pad0 = pos0 ? ld_heap_pointer(&dc, pos0, 0xb) : 0;
         uintptr_t mb_box = pos1 ? ld_heap_pointer(&dc, pos1, 0x1f) : 0;
         if (pos0 && !ld_ws_is_const_ro(pos0) && mb_box) {
             uint32_t mb_cptr = (uint32_t)mb_box;
@@ -681,8 +759,6 @@ __attribute__((used)) static void ld_ws_post_dock_build_content(struct ld_ws_ctx
                 memcpy((void *)(insets0 + 0x1f), &zero, sizeof zero);
             }
         }
-        uintptr_t align0 = pad0 ? ld_heap_pointer(&dc, pad0, 0xb) : 0;
-        uintptr_t sized0 = align0 ? ld_heap_pointer(&dc, align0, 0xb) : 0;
         if (g_home_options.ws.taskbar_mode) {
             uintptr_t w_box = sized0 ? ld_heap_pointer(&dc, sized0, 0xf) : 0;
             double w_val = 0.0;
@@ -734,22 +810,36 @@ __attribute__((used)) static void ld_ws_post_dock_build_content(struct ld_ws_ctx
         off -= g_home_options.ws.dock_height * 0.5;
     }
     if (off == 0.0) return;
-    uintptr_t w1 = pos1 ? ld_heap_pointer(&dc, pos1, 0xb) : 0;
-    uintptr_t pad = w1 ? ld_heap_pointer(&dc, w1, 0xb) : 0;
-    if (!pad) return;
+    uintptr_t insets0_ref = pad0 ? ld_heap_pointer(&dc, pad0, 0xf) : 0;
+    uint32_t insets_cid = insets0_ref ? ld_ws_dart_cid(insets0_ref) : UINT32_MAX;
     uintptr_t insets = 0;
-    for (size_t off_p = 0xb; off_p <= 0x13; off_p += 4) {
-        uintptr_t cand = ld_heap_pointer(&dc, pad, off_p);
-        double l = 1, t = 1, r = 1, b = -1;
-        if (cand &&
-            ld_read_heap(cand + 7, &l, 8) && ld_read_heap(cand + 0xf, &t, 8) &&
-            ld_read_heap(cand + 0x17, &r, 8) && ld_read_heap(cand + 0x1f, &b, 8) &&
-            l == 0.0 && t == 0.0 && r == 0.0 && isfinite(b) && b >= -200.0 && b < 400.0) {
-            insets = cand;
-            break;
+    uintptr_t cur_node = pos1 ? ld_heap_pointer(&dc, pos1, 0xb) : 0;
+    for (int depth = 0; depth < 4 && cur_node && !insets; depth++) {
+        for (size_t off_p = 0xb; off_p <= 0x17; off_p += 4) {
+            uintptr_t cand = ld_heap_pointer(&dc, cur_node, off_p);
+            if (!cand || cand == insets0_ref) continue;
+            if (insets_cid != UINT32_MAX && ld_ws_dart_cid(cand) != insets_cid) continue;
+            double l = 1, t = 1, r = 1, b = -1;
+            if (ld_read_heap(cand + 7, &l, 8) && ld_read_heap(cand + 0xf, &t, 8) &&
+                ld_read_heap(cand + 0x17, &r, 8) && ld_read_heap(cand + 0x1f, &b, 8) &&
+                isfinite(l) && isfinite(t) && isfinite(r) && isfinite(b) &&
+                l >= 0.0 && l < 400.0 && r >= 0.0 && r < 400.0 &&
+                t >= 0.0 && t < 400.0 && b >= -200.0 && b < 400.0) {
+                insets = cand;
+                break;
+            }
         }
+        cur_node = ld_heap_pointer(&dc, cur_node, 0xb);
     }
-    if (!insets || ld_ws_is_const_ro(insets)) return;
+    if (!insets || ld_ws_is_const_ro(insets)) {
+        static unsigned diag_miss;
+        if (__atomic_fetch_add(&diag_miss, 1u, __ATOMIC_RELAXED) < 3) {
+            ld_blog("ws_dock_icon_pad_skip: dir=%d off=%.2f cid=0x%x insets=%p(ro=%d)",
+                    dir, off, insets_cid, (void *)insets,
+                    insets ? ld_ws_is_const_ro(insets) : -1);
+        }
+        return;
+    }
     if (off > 0.0) {
         double top = 0.0;
         if (ld_read_heap(insets + 0xf, &top, 8) && isfinite(top)) {
@@ -778,39 +868,6 @@ __attribute__((used)) static void ld_ws_on_bg_strategy(struct ld_dart_context *c
     memcpy(c->q[0], &zero, sizeof zero);
 }
 
-__attribute__((used)) static void ld_ws_on_bg_sync(struct ld_dart_context *c)
-{
-    if (!__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) return;
-    if (!g_home_options.ws.dock_custom) return;
-    uintptr_t params = c->x[2];
-    if (!(params & 1)) return;
-    uintptr_t size = ld_heap_pointer(c, params, 7);
-    double p_b = 0.0, sw = 0.0, sh = 0.0;
-    ld_read_heap(params + 0xb, &p_b, sizeof p_b);
-    if (size) {
-        ld_read_heap(size + 7, &sw, sizeof sw);
-        ld_read_heap(size + 0xf, &sh, sizeof sh);
-    }
-    static unsigned diag_logs;
-    if (__atomic_fetch_add(&diag_logs, 1u, __ATOMIC_RELAXED) < 5) {
-        ld_blog("ws_bg_sync_diag: taskbar=%d p_b=%.1f size=(%.1f,%.1f)",
-                g_home_options.ws.taskbar_mode, p_b, sw, sh);
-    }
-    if (!g_home_options.ws.taskbar_mode) return;
-    if (size && g_home_options.ws.dock_height != 0.0) {
-        ld_ws_apply_dock_height(size);
-    }
-    double dw = ld_ws_device_width();
-    double zero = 0.0;
-    if (size && dw > 100.0 && !ld_ws_is_const_ro(size)) {
-        double taskbar_w = dw + 32.0;
-        memcpy((void *)(size + 7), &taskbar_w, sizeof taskbar_w);
-    }
-    if (!ld_ws_is_const_ro(params)) {
-        memcpy((void *)(params + 0xb), &zero, sizeof zero);
-    }
-}
-
 __attribute__((used)) static void ld_ws_post_build_dock_layout(struct ld_ws_ctx *c)
 {
     if (!__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) return;
@@ -826,10 +883,9 @@ __attribute__((used)) static void ld_ws_post_build_dock_layout(struct ld_ws_ctx 
 
 LD_WS_PRE_POST_OBSERVER(repl_ws_dock_build_content, ld_ws_on_dock_build_content, ld_ws_post_dock_build_content, g_orig_ws_device_width)
 LD_DART_OBSERVER(repl_ws_bg_strategy,        ld_ws_on_bg_strategy,        g_orig_ws_bg_strategy)
-LD_DART_OBSERVER(repl_ws_bg_sync,            ld_ws_on_bg_sync,            g_orig_ws_bg_sync)
 
-LD_WS_POST_OBSERVER(repl_ws_is_laptop,        ld_ws_post_is_laptop,        g_orig_ws_is_laptop)
-LD_WS_POST_OBSERVER(repl_ws_margin_bottom,    ld_ws_post_margin_bottom,    g_orig_ws_margin_bottom)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_is_laptop,        ld_ws_post_is_laptop,        g_orig_ws_is_laptop)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_margin_bottom,    ld_ws_post_margin_bottom,    g_orig_ws_margin_bottom)
 LD_WS_PRE_POST_OBSERVER(repl_ws_apps_padding, ld_ws_on_apps_padding, ld_ws_post_apps_padding, g_orig_ws_apps_padding)
 LD_DART_OBSERVER(repl_ws_allapps_state,        ld_ws_pre_allapps_state, g_orig_ws_allapps_state)
 LD_DART_OBSERVER(repl_ws_allapps_update_state, ld_ws_pre_allapps_state, g_orig_ws_allapps_update_state)
@@ -851,14 +907,16 @@ __attribute__((used)) static void ld_ws_post_allapps_ind(struct ld_ws_ctx *c)
     uintptr_t bot_box = ld_heap_pointer(&dc, pos, 0x1b);
     uintptr_t top_box = ld_heap_pointer(&dc, pos, 0x13);
     double val = 0.0;
-    if (bot_box && !ld_ws_is_const_ro(bot_box) && ld_read_heap(bot_box + 7, &val, 8) && isfinite(val)) {
+    if (bot_box && !ld_ws_is_const_ro(bot_box) && !ld_ws_is_non_double_singleton(c, bot_box) &&
+        ld_read_heap(bot_box + 7, &val, 8) && isfinite(val)) {
         double next = val - ind_y;
         static unsigned logs;
         if (__atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 3) {
             ld_blog("ws_allapps_ind: dir=%d bot=%.1f->%.1f ind_y=%.1f", dir, val, next, ind_y);
         }
         memcpy((void *)(bot_box + 7), &next, 8);
-    } else if (top_box && !ld_ws_is_const_ro(top_box) && ld_read_heap(top_box + 7, &val, 8) && isfinite(val)) {
+    } else if (top_box && !ld_ws_is_const_ro(top_box) && !ld_ws_is_non_double_singleton(c, top_box) &&
+               ld_read_heap(top_box + 7, &val, 8) && isfinite(val)) {
         double next = val + ind_y;
         static unsigned logs;
         if (__atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 3) {
@@ -868,18 +926,30 @@ __attribute__((used)) static void ld_ws_post_allapps_ind(struct ld_ws_ctx *c)
     }
 }
 
+__attribute__((used)) static void ld_ws_pre_hotseat_bottom(struct ld_ws_ctx *c)
+{
+    (void)c;
+    g_ws_hsc_mb_depth++;
+    g_ws_hsc_mb_delegated = 0;
+}
+
 __attribute__((used)) static void ld_ws_post_hotseat_bottom(struct ld_ws_ctx *c)
 {
+    int delegated = g_ws_hsc_mb_delegated;
+    if (g_ws_hsc_mb_depth > 0) g_ws_hsc_mb_depth--;
+    g_ws_hsc_mb_delegated = 0;
+    /* HotSeatsConstants2.hotSeatsMarginBottom delegates to
+     * GridController.hotSeatsMarginBottom in laptop mode; avoid subtracting
+     * v_off twice, which shrinks updateInsets maxBottom below bounds.top. */
+    if (delegated) return;
     if (!__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) return;
     if (!g_home_options.ws.dock_custom) return;
     double v_off = ld_ws_effective_dock_v_offset();
-    if (!g_home_options.ws.taskbar_mode && v_off == 0.0) return;
+    if (v_off == 0.0) return;
     double cur = 0.0;
     memcpy(&cur, &c->ret_d0, sizeof cur);
     if (!isfinite(cur)) return;
-    double next = g_home_options.ws.taskbar_mode
-            ? -(ld_ws_orig_margin_bottom() + v_off)
-            : (cur - v_off);
+    double next = cur - v_off;
     static unsigned logs;
     if (__atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 5) {
         ld_blog("ws_hsc_mb: orig=%.1f next=%.1f taskbar=%d v_off=%.1f",
@@ -888,7 +958,10 @@ __attribute__((used)) static void ld_ws_post_hotseat_bottom(struct ld_ws_ctx *c)
     memcpy(&c->ret_d0, &next, sizeof next);
 }
 
+/* GlobalHotseatWindowManager._buildDockLayout reads 4 named inset stack args
+ * from x15; keep non-bridge so caller stack offsets stay unshifted. */
 LD_WS_POST_OBSERVER(repl_ws_build_dock_layout, ld_ws_post_build_dock_layout, g_orig_ws_build_dock_layout)
+/* LauncherIndicatorState._buildAllAppsIndicator reads incoming stack args; keep non-bridge. */
 LD_WS_POST_OBSERVER(repl_ws_allapps_ind,       ld_ws_post_allapps_ind,       g_orig_ws_allapps_ind)
 __attribute__((used)) static void ld_ws_post_cal_offset(struct ld_ws_ctx *c)
 {
@@ -907,8 +980,8 @@ __attribute__((used)) static void ld_ws_post_cal_offset(struct ld_ws_ctx *c)
     memcpy(&c->ret_d0, &next, sizeof next);
 }
 
-LD_WS_POST_OBSERVER(repl_ws_hotseat_bottom,    ld_ws_post_hotseat_bottom,    g_orig_ws_hotseat_bottom)
-LD_WS_POST_OBSERVER(repl_ws_cal_offset,        ld_ws_post_cal_offset,        g_orig_ws_cal_offset)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_ws_hotseat_bottom, ld_ws_pre_hotseat_bottom, ld_ws_post_hotseat_bottom, g_orig_ws_hotseat_bottom)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_ws_cal_offset,        ld_ws_post_cal_offset,        g_orig_ws_cal_offset)
 
 static int ld_ws_allapps_state_semantics(uintptr_t fn, size_t size, int update_state)
 {
@@ -978,8 +1051,9 @@ static int ld_ws_install_page_transition_hook(const struct native_api *api, ld_l
      * the inline hook so entry bytes are intact and the field is ready on call #1. */
     if (hook_ready == &g_ws_page_changed_hook_ready && g_ws_page_rx_getter) {
         const uint32_t *insn = (const uint32_t *)runtime;
+        uint32_t rx_stur_pat = 0xb8000000u | ((uint32_t)(g_ld_off.rx_value & 0x1ffu) << 12);
         for (size_t i = 1; i + 4 < size / 4; i++) {
-            if (insn[i - 1] == 0xb8013060u &&
+            if ((insn[i - 1] & 0xfffffc1fu) == rx_stur_pat &&
                 (insn[i] & 0xffe00fffu) == 0xb8400040u &&
                 insn[i + 1] == 0x8b1c8000u && insn[i + 2] == 0xaa0003e1u &&
                 (insn[i + 4] & 0xfc000000u) == 0x94000000u) {
@@ -1089,13 +1163,12 @@ static void ld_workstation_install(const struct native_api *api, ld_lib_info *li
     } specs[9] = {
         { 0, (void *)repl_ws_is_laptop,          &g_orig_ws_is_laptop,     "ws_is_laptop",          1 },
         { 1, (void *)repl_ws_margin_bottom,      &g_orig_ws_margin_bottom, "ws_margin_bottom",      1 },
-        /* idx 2 (ws_dock_icon_top) was a no-op observer; skip hooking it. */
-        { 2, NULL,                               &g_orig_ws_dock_icon_top, "ws_dock_icon_top",      1 },
+        { 2, NULL,                               NULL,                     "ws_dock_icon_top",      1 },
         { 3, (void *)repl_ws_apps_padding,       &g_orig_ws_apps_padding,  "ws_apps_padding",       1 },
         { 4, (void *)repl_ws_indicator_pos,      &g_orig_ws_indicator_pos, "ws_indicator_pos",      1 },
         { 5, (void *)repl_ws_dock_build_content, &g_orig_ws_device_width,  "ws_dock_build_content", 1 },
         { 6, (void *)repl_ws_bg_strategy,        &g_orig_ws_bg_strategy,   "ws_bg_strategy",        1 },
-        { 7, (void *)repl_ws_bg_sync,            &g_orig_ws_bg_sync,       "ws_bg_sync",            1 },
+        { 7, NULL,                               NULL,                     "dock_bg_sync_moved",    1 },
         { 8, (void *)repl_ws_build_dock_layout,  &g_orig_ws_build_dock_layout, "ws_build_dock_layout", 1 },
     };
 
@@ -1109,17 +1182,30 @@ static void ld_workstation_install(const struct native_api *api, ld_lib_info *li
         if (!ld_vaddr_to_runtime(lib, g_home_options.workstation_vaddr[specs[i].idx], &fn)) continue;
         if (sz < 24 || !executable_range(fn, sz)) continue;
         if (specs[i].check_safe && !ld_hook_site_safe(fn, specs[i].label)) continue;
+        if (specs[i].idx == 5u) {
+            ld_ws_decode_dock_layout_offsets(fn, sz);
+        }
         if (api->hook((void *)fn, specs[i].repl, specs[i].orig) == 0) {
             ok_count++;
         }
     }
     if (g_home_options.ws_allapps_ind_vaddr) {
-        uintptr_t ind_fn = 0;
-        uint64_t target_vaddr = g_home_options.ws_allapps_ind_vaddr + g_home_options.ws_allapps_ind_size;
-        if (ld_vaddr_to_runtime(lib, target_vaddr, &ind_fn) &&
-            executable_range(ind_fn, 64) && ld_hook_site_safe(ind_fn, "ws_allapps_ind")) {
-            if (api->hook((void *)ind_fn, (void *)repl_ws_allapps_ind, &g_orig_ws_allapps_ind) == 0) {
-                ok_count++;
+        uintptr_t ind_base = 0;
+        uint64_t target_vaddr = (g_home_options.ws_allapps_ind_vaddr + g_home_options.ws_allapps_ind_size + 3u) & ~3ull;
+        if (ld_vaddr_to_runtime(lib, target_vaddr, &ind_base) && executable_range(ind_base, 0x80u)) {
+            /* Scan forward for the Dart closure prologue (stp x29, x30, [x15, #-0x10]!)
+             * instead of blindly trusting vaddr + size alignment. */
+            uintptr_t ind_fn = 0;
+            for (size_t off = 0; off <= 0x40u; off += 4u) {
+                if (*(const uint32_t *)(ind_base + off) == 0xa9bf79fdu) {
+                    ind_fn = ind_base + off;
+                    break;
+                }
+            }
+            if (ind_fn && executable_range(ind_fn, 64) && ld_hook_site_safe(ind_fn, "ws_allapps_ind")) {
+                if (api->hook((void *)ind_fn, (void *)repl_ws_allapps_ind, &g_orig_ws_allapps_ind) == 0) {
+                    ok_count++;
+                }
             }
         }
     }

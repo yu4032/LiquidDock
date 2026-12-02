@@ -172,21 +172,61 @@ static int ld_widget_map_load(void)
     g_widget_map_valid=ok; return ok;
 }
 
+static void ld_widget_inventory_load_existing(void)
+{
+    if(g_widget_inventory_reset) return;
+    g_widget_inventory_reset=1;
+    struct stat lst,st;
+    if(lstat(LD_WIDGET_INVENTORY,&lst)!=0 || !S_ISREG(lst.st_mode)) return;
+    int fd=open(LD_WIDGET_INVENTORY,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0 || fstat(fd,&st)!=0 || !S_ISREG(st.st_mode)
+            || st.st_dev!=lst.st_dev || st.st_ino!=lst.st_ino) {
+        if(fd>=0) close(fd);
+        return;
+    }
+    FILE *f=fdopen(fd,"rb");
+    if(!f) { close(fd); return; }
+    char line[LD_WIDGET_PATH+4];
+    int pruned=0;
+    while(g_widget_source_count<LD_WIDGET_MAX && fgets(line,sizeof line,f)) {
+        size_t n=strlen(line);
+        while(n>0 && (line[n-1]=='\n' || line[n-1]=='\r')) line[--n]=0;
+        if(!n || !ld_widget_source_valid(line)) { pruned=1; continue; }
+        struct stat pst;
+        if(lstat(line,&pst)!=0 || !S_ISREG(pst.st_mode)) { pruned=1; continue; }
+        int dup=0;
+        for(size_t i=0;i<g_widget_source_count;i++) {
+            if(!strcmp(g_widget_sources[i],line)) { dup=1; break; }
+        }
+        if(dup) { pruned=1; continue; }
+        memcpy(g_widget_sources[g_widget_source_count++],line,n+1);
+    }
+    fclose(f);
+    if(pruned) {
+        int wfd=open(LD_WIDGET_INVENTORY,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);
+        if(wfd>=0) {
+            FILE *wf=fdopen(wfd,"wb");
+            if(wf) {
+                for(size_t i=0;i<g_widget_source_count;i++) {
+                    fputs(g_widget_sources[i],wf);
+                    fputc('\n',wf);
+                }
+                fclose(wf);
+            } else {
+                close(wfd);
+            }
+        }
+    }
+}
+
 static int ld_widget_inventory_add(const char *path)
 {
     if(!ld_widget_source_valid(path)) return 0;
+    ld_widget_inventory_load_existing();
     for(size_t i=0;i<g_widget_source_count;i++) if(!strcmp(g_widget_sources[i],path)) return 1;
     if(g_widget_source_count>=LD_WIDGET_MAX) return 0;
     size_t n=strlen(path);
-    if(!g_widget_inventory_reset) {
-        int reset_fd=open(LD_WIDGET_INVENTORY,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);
-        if(reset_fd<0) return 0;
-        struct stat reset_st; int reset_ok=fstat(reset_fd,&reset_st)==0 && S_ISREG(reset_st.st_mode);
-        if(close(reset_fd)!=0) reset_ok=0;
-        if(!reset_ok) return 0;
-        g_widget_inventory_reset=1;
-    }
-    int append_fd=open(LD_WIDGET_INVENTORY,O_WRONLY|O_APPEND|O_CLOEXEC|O_NOFOLLOW);
+    int append_fd=open(LD_WIDGET_INVENTORY,O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC|O_NOFOLLOW,0600);
     if(append_fd<0) return 0;
     struct stat append_st;
     if(fstat(append_fd,&append_st)!=0 || !S_ISREG(append_st.st_mode)) { close(append_fd); return 0; }
@@ -329,6 +369,7 @@ static int ld_maml_install(const struct native_api *api)
             if(strstr(maps,LD_MAML_SDK_PATH) && sscanf(maps,"%lx-%*lx %4s %lx",&start,perms,&off)==3 && off==0) {base=(uintptr_t)start;break;}
         }
         fclose(f); if(!base) return 0;
+        /* [LEGACY-COMPAT] dynsym 动态符号解析不可用时的旧版固定偏移回退路径。 */
         target=base+LD_MAML_INIT_OFFSET;
         target_size=LD_MAML_INIT_SIZE;
         ld_blog("MAML target fallback offset 0x%lx -> %p", (unsigned long)LD_MAML_INIT_OFFSET, (void *)target);

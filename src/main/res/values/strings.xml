@@ -107,12 +107,14 @@
     <string name="page_glass_hub">Appearance</string>
     <string name="page_more_hub">More</string>
     <string name="page_grid_basics">Grid basics</string>
+    <string name="page_icon_size">Icon size</string>
     <string name="page_grid_landscape">Landscape layout</string>
     <string name="page_grid_portrait">Portrait layout</string>
     <string name="page_dock_behavior">Dock behavior</string>
     <string name="page_dock_geometry">Dock geometry</string>
     <string name="page_glass_components">Liquid glass components</string>
     <string name="page_glass_icons">Icons &amp; controls</string>
+    <string name="page_dock_glass">Dock Glass Material</string>
     <string name="page_glass_widgets">Widgets</string>
     <string name="page_glass_folders">Folders</string>
     <string name="page_glass_menus">Menus &amp; popups</string>

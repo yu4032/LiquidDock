@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "bootlog.h"
+#include "dart_heap.h"
 #include "native_api.h"
 #include "lib_base.h"
 #include "aot_scanner.h"
@@ -212,7 +213,7 @@ static const struct ld_hm_note *ld_hm_lookup(uintptr_t cfg, uintptr_t x28)
     if (used > 8u) used = 8u;
     for (unsigned i = 0; i < used; i++)
         if (g_hm_notes[i].cfg == cfg) return &g_hm_notes[i];
-    uintptr_t vars = ld_hm_ptr(cfg, 0x8f, x28);
+    uintptr_t vars = ld_hm_ptr(cfg, g_ld_off.gc_variables, x28);
     if (vars)
         for (unsigned i = 0; i < used; i++)
             if (g_hm_notes[i].cfg == vars) return &g_hm_notes[i];
@@ -328,16 +329,7 @@ static uintptr_t ld_hm_oy_box(uintptr_t x28, uintptr_t x26)
     __builtin_memcpy(&ctrl, (const void *)(fields + g_hm_ctrl_offset), sizeof ctrl);
     if (!ctrl) return 0;
     uintptr_t rx = ld_hm_ptr(ctrl, g_hm_oy_offset, x28);
-    return rx ? ld_hm_ptr(rx, 0x13, x28) : 0;
-}
-
-/* 只对“和左侧 originX 同一种对象”的 box 动手：左侧 box 已验证可写。 */
-static unsigned ld_hm_cid(uintptr_t obj)
-{
-    uint64_t hdr = 0;
-    if (!obj) return ~0u;
-    __builtin_memcpy(&hdr, (const void *)(obj - 1), sizeof hdr);
-    return (unsigned)((hdr >> 12) & 0xfffffu);
+    return rx ? ld_hm_ptr(rx, g_ld_off.rx_value, x28) : 0;
 }
 
 /* 由 trampoline 调用：save[24]=返回值(cfg)，save[40]=x28，save[48]=x27。 */
@@ -354,11 +346,11 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
 
     /* Follow the launcher orientation enum. GridConfig dimensions may be
      * transposed on tablets and must not override the physical orientation. */
-    uintptr_t variables = ld_hm_ptr(cfg, 0x8f, x28);
-    uintptr_t vo = ld_hm_ptr(variables, 0x23, x28);
+    uintptr_t variables = ld_hm_ptr(cfg, g_ld_off.gc_variables, x28);
+    uintptr_t vo = ld_hm_ptr(variables, g_ld_off.gv_orientation, x28);
     int64_t cfg_cols = 0, cfg_rows = 0, dir_raw = -1;
-    __builtin_memcpy(&cfg_cols, (const void *)(cfg + 0x1b), sizeof cfg_cols);
-    __builtin_memcpy(&cfg_rows, (const void *)(cfg + 0x23), sizeof cfg_rows);
+    __builtin_memcpy(&cfg_cols, (const void *)(cfg + g_ld_off.gc_cols), sizeof cfg_cols);
+    __builtin_memcpy(&cfg_rows, (const void *)(cfg + g_ld_off.gc_rows), sizeof cfg_rows);
     if (vo) __builtin_memcpy(&dir_raw, (const void *)(vo + 7), sizeof dir_raw);
 
     int landscape = -1, cols = 0, rows = 0;
@@ -425,7 +417,7 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
         return (void *)cfg;
     }
     double cell_w_now = 0;
-    __builtin_memcpy(&cell_w_now, (const void *)(cfg + 0x2b), sizeof cell_w_now);
+    __builtin_memcpy(&cell_w_now, (const void *)(cfg + g_ld_off.gc_cell_w), sizeof cell_w_now);
     static int last_land = -1, last_cols = -1, last_rows = -1;
     if (landscape != last_land || cols != last_cols || rows != last_rows) {
         last_land = landscape; last_cols = cols; last_rows = rows;
@@ -457,11 +449,11 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
 
     int mode_idx = is_laptop ? 1 : 0;
     int bi = landscape ? 0 : 1;
-    uintptr_t box0 = ld_hm_ptr(cfg, 0x3b, x28);
+    uintptr_t box0 = ld_hm_ptr(cfg, g_ld_off.gc_origin, x28);
     double cw_now = 0, ch_now = 0, ox_now = 0, ind_now = 0;
-    __builtin_memcpy(&cw_now, (const void *)(cfg + 0x2b), sizeof cw_now);
-    __builtin_memcpy(&ch_now, (const void *)(cfg + 0x33), sizeof ch_now);
-    __builtin_memcpy(&ind_now, (const void *)(cfg + 0x4b), sizeof ind_now);
+    __builtin_memcpy(&cw_now, (const void *)(cfg + g_ld_off.gc_cell_w), sizeof cw_now);
+    __builtin_memcpy(&ch_now, (const void *)(cfg + g_ld_off.gc_cell_h), sizeof ch_now);
+    __builtin_memcpy(&ind_now, (const void *)(cfg + g_ld_off.gc_dock_h), sizeof ind_now);
     if (box0) __builtin_memcpy(&ox_now, (const void *)(box0 + 7), sizeof ox_now);
     double oy_now = 0;
     int oy_ok = 0;
@@ -557,7 +549,7 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
         base->oy = oy_ok ? oy_now : 0.0;
         base->oy_valid = oy_ok;
         base->ind = 0;
-        __builtin_memcpy(&base->ind, (const void *)(cfg + 0x4b), sizeof base->ind);
+        __builtin_memcpy(&base->ind, (const void *)(cfg + g_ld_off.gc_dock_h), sizeof base->ind);
         base->bi = bi;
         base->cols = cols;
         base->rows = rows;
@@ -581,13 +573,13 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
     }
     if (n == 0u || n == 1000u || n == 100000u) {
         double cw = 0, ch = 0;
-        __builtin_memcpy(&cw, (const void *)(cfg + 0x2b), sizeof cw);
-        __builtin_memcpy(&ch, (const void *)(cfg + 0x33), sizeof ch);
+        __builtin_memcpy(&cw, (const void *)(cfg + g_ld_off.gc_cell_w), sizeof cw);
+        __builtin_memcpy(&ch, (const void *)(cfg + g_ld_off.gc_cell_h), sizeof ch);
         ld_blog("home margin currentConfig #%u ptr=%p mode=%d dir=%d cellW=%.2f cellH=%.2f",
                 n + 1u, (void *)cfg, mode_idx, landscape, cw, ch);
     }
     double cw_cur = 0;
-    __builtin_memcpy(&cw_cur, (const void *)(cfg + 0x2b), sizeof cw_cur);
+    __builtin_memcpy(&cw_cur, (const void *)(cfg + g_ld_off.gc_cell_w), sizeof cw_cur);
     /* The lookup above accepts either the native geometry or this hook's last
      * output. This keeps mode/page transitions idempotent while rejecting
      * unrelated configs before they can become a baseline. */
@@ -612,12 +604,12 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
         double cw = base->cw - 2.0 * dh / (double)cols;
         double ox = base->ox + dh;
         if (isfinite(cw) && isfinite(ox) && cw > 1.0) {
-            if (cw_cur != cw) __builtin_memcpy((void *)(cfg + 0x2b), &cw, sizeof cw);
-            uintptr_t box = ld_hm_ptr(cfg, 0x3b, x28);
+            if (cw_cur != cw && !ld_dart_is_ro_addr(cfg)) __builtin_memcpy((void *)(cfg + g_ld_off.gc_cell_w), &cw, sizeof cw);
+            uintptr_t box = ld_hm_ptr(cfg, g_ld_off.gc_origin, x28);
             if (box) {
                 double curx = 0;
                 __builtin_memcpy(&curx, (const void *)(box + 7), sizeof curx);
-                if (curx != ox) __builtin_memcpy((void *)(box + 7), &ox, sizeof ox);
+                if (curx != ox && !ld_dart_is_ro_addr(box)) __builtin_memcpy((void *)(box + 7), &ox, sizeof ox);
                 if ((dh != 0.0 || cw_cur != cw || curx != ox) && (n % 500u) == 0u)
                     ld_blog("home margin h mode=%d scope=%d dir=%d cols=%d dh=%.2f cw_in=%.2f ox_in=%.2f target=cw%.2f/ox%.2f",
                             mode_idx, scope, landscape, cols, dh, cw_cur, curx, cw, ox);
@@ -635,14 +627,14 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
         double oy = base->oy + dt;
         if (isfinite(ch) && isfinite(oy) && ch > 1.0) {
             double ch_cur = 0;
-            __builtin_memcpy(&ch_cur, (const void *)(cfg + 0x33), sizeof ch_cur);
-            if (ch_cur != ch) __builtin_memcpy((void *)(cfg + 0x33), &ch, sizeof ch);
+            __builtin_memcpy(&ch_cur, (const void *)(cfg + g_ld_off.gc_cell_h), sizeof ch_cur);
+            if (ch_cur != ch && !ld_dart_is_ro_addr(cfg)) __builtin_memcpy((void *)(cfg + g_ld_off.gc_cell_h), &ch, sizeof ch);
             uintptr_t oybox = ld_hm_oy_box(x28, x26);
             /* The active-config listener publishes this inset to originY.
              * Keep it in sync so the next rotation publish sees the same value. */
             int publish_through_config = scope == 0 && oy_ok &&
-                (oy_now == oy || !ld_ws_is_const_ro(box0));
-            if (oy_ok && oy_now != oy && !ld_ws_is_const_ro(box0)) {
+                (oy_now == oy || !ld_dart_is_ro_addr(box0));
+            if (oy_ok && oy_now != oy && !ld_dart_is_ro_addr(box0)) {
                 __builtin_memcpy((void *)(box0 + 0xf), &oy, sizeof oy);
                 static unsigned reports;
                 if (reports++ < 32u)
@@ -656,7 +648,7 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
                 /* The Launcher setter compares the old and new values before
                  * notifying layout listeners. Leave the old value intact so
                  * a normal desktop rotation can publish the new one. */
-                if (!publish_through_config && cury != oy)
+                if (!publish_through_config && cury != oy && !ld_dart_is_ro_addr(oybox))
                     __builtin_memcpy((void *)(oybox + 7), &oy, sizeof oy);
                 static int last_publish_dir = -1;
                 if (publish_through_config && landscape != last_publish_dir) {
@@ -668,9 +660,7 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
                 ld_hm_set_status(LD_HM_STATUS_RUNTIME_OBJECT_MISMATCH,
                                  "GridController originY box is unavailable for top offset");
             }
-            if ((dt != 0.0 || db != 0.0 || ch_cur != ch || cury != oy) && (n % 500u) == 0u)
-                ld_blog("home margin vertical mode=%d dir=%d cellH %.2f->%.2f originY %.2f->%.2f t=%.1f b=%.1f cid=%x/%x",
-                        mode_idx, landscape, base->ch, ch, base->oy, oy, dt, db, ld_hm_cid(oybox), ld_hm_cid(box0));
+            (void)n;
         }
     } else if (o->top != 0.0 && (note || is_allapps)) {
         ld_hm_set_status(LD_HM_STATUS_RUNTIME_DIMENSIONS_MISSING,
@@ -685,17 +675,14 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
         double ind = base->ind + di;
         if (isfinite(ind)) {
             double ind_cur = 0;
-            __builtin_memcpy(&ind_cur, (const void *)(cfg + 0x4b), sizeof ind_cur);
-            if (ind_cur != ind) __builtin_memcpy((void *)(cfg + 0x4b), &ind, sizeof ind);
-            if ((di != 0.0 || ind_cur != ind) && (n % 500u) == 0u)
-                ld_blog("home margin indicator mode=%d dir=%d ind %.2f->%.2f dy=%.1f",
-                        mode_idx, landscape, base->ind, ind, di);
+            __builtin_memcpy(&ind_cur, (const void *)(cfg + g_ld_off.gc_dock_h), sizeof ind_cur);
+            if (ind_cur != ind && !ld_dart_is_ro_addr(cfg)) __builtin_memcpy((void *)(cfg + g_ld_off.gc_dock_h), &ind, sizeof ind);
         }
     }
     double out_cw = 0, out_ox = 0, out_ch = 0, out_ind = 0;
-    __builtin_memcpy(&out_cw, (const void *)(cfg + 0x2b), sizeof out_cw);
-    __builtin_memcpy(&out_ch, (const void *)(cfg + 0x33), sizeof out_ch);
-    __builtin_memcpy(&out_ind, (const void *)(cfg + 0x4b), sizeof out_ind);
+    __builtin_memcpy(&out_cw, (const void *)(cfg + g_ld_off.gc_cell_w), sizeof out_cw);
+    __builtin_memcpy(&out_ch, (const void *)(cfg + g_ld_off.gc_cell_h), sizeof out_ch);
+    __builtin_memcpy(&out_ind, (const void *)(cfg + g_ld_off.gc_dock_h), sizeof out_ind);
     if (isfinite(out_cw) && isfinite(out_ch) &&
         out_cw > 10.0 && out_cw < 2000.0 && out_ch > 10.0 && out_ch < 2000.0) {
         g_hm_active_cw = out_cw;
@@ -703,7 +690,7 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
     }
     int out_geometry_valid = isfinite(out_cw) && isfinite(out_ch) && isfinite(out_ind);
     if (box0) {
-        uintptr_t out_box = ld_hm_ptr(cfg, 0x3b, x28);
+        uintptr_t out_box = ld_hm_ptr(cfg, g_ld_off.gc_origin, x28);
         if (out_box) __builtin_memcpy(&out_ox, (const void *)(out_box + 7), sizeof out_ox);
         else out_geometry_valid = 0;
     } else {
@@ -754,26 +741,35 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
     return (void *)cfg;
 }
 
-/* Use the TLS shadow observer (LD_WS_POST_OBSERVER) instead of pushing raw
- * registers onto the Dart stack (x15). GridController.currentConfig can trigger
- * Dart Scavenger GC (DRT_AllocateContext -> StackFrame::VisitObjectPointers),
- * which scans every slot between x15 and x29 as tagged Dart ObjectPtrs. */
-__attribute__((used)) static void ld_hm_cc_post_ws(struct ld_ws_ctx *c)
+/* Use a pure prologue tail-jump observer (LD_DART_OBSERVER -> br x16) instead of
+ * a post-observer (blr x16). GridController.currentConfig calls RxObjectMixin.value
+ * -> NotifyManager.addListener -> DRT_AllocateContext, which triggers Dart Scavenger
+ * GC. A post-observer puts libliquiddock4.so as x30 on the Dart stack, breaking
+ * Dart StackFrame::VisitObjectPointers's PC->StackMap lookup for the caller frame
+ * (causing Scavenger to dereference unboxed doubles as tagged ObjectPtrs -> SIGSEGV).
+ * Reading _currentConfig.value directly from GridController and tail-jumping keeps
+ * the real libapp.so return PC in x30 so every Dart stackmap remains 100% valid. */
+__attribute__((used)) static void ld_hm_cc_pre_dart(struct ld_dart_context *c)
 {
     if (!c) return;
+    uintptr_t controller = ld_get_grid_controller(c);
+    if (!controller) return;
+    uintptr_t rx = ld_heap_pointer(c, controller, ld_get_grid_rx_offset());
+    if (!rx) return;
+    uintptr_t cfg = ld_heap_pointer(c, rx, g_ld_off.rx_value);
+    if (!cfg) return;
     uint64_t f[8] = {
         0, 0, 0,
-        c->ret_x0,
+        (uint64_t)cfg,
         0,
         c->x[28],
         c->x[27],
         c->x[26],
     };
-    void *res = ld_hm_cc_post((unsigned char *)f);
-    c->ret_x0 = (uint64_t)(uintptr_t)res;
+    (void)ld_hm_cc_post((unsigned char *)f);
 }
 
-LD_WS_POST_OBSERVER(ld_hm_cc_hook, ld_hm_cc_post_ws, g_hm_cc_orig)
+LD_DART_OBSERVER(ld_hm_cc_hook, ld_hm_cc_pre_dart, g_hm_cc_orig)
 
 static void ld_home_margins_install(const struct native_api *api, ld_lib_info *lib)
 {
