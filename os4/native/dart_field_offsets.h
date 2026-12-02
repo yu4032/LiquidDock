@@ -57,6 +57,7 @@ struct ld_dart_offsets {
     /* Widget / Resize controllers */
     size_t devcfg_is_pad;
     size_t widget_ctrl_item;
+    size_t maml_ctrl_item;
     size_t ws_ctrl_resize_mgr;
     size_t rfc_widget_rx;
     size_t rfc_cell_x;
@@ -104,6 +105,7 @@ static struct ld_dart_offsets g_ld_off = {
     .blur_layer_radius = 0x07u,
     .devcfg_is_pad = 0xe7u,
     .widget_ctrl_item = 0x9bu,
+    .maml_ctrl_item = 0xcbu,
     .ws_ctrl_resize_mgr = 0x1d7u,
     .rfc_widget_rx = 0x23u,
     .rfc_cell_x = 0x97u,
@@ -154,7 +156,10 @@ static void ld_dart_offsets_decode(const ld_lib_info *lib,
                                    const size_t *home_opt_size,
                                    int layout_extra_present,
                                    const uint64_t *layout_extra_vaddr,
-                                   const size_t *layout_extra_size)
+                                   const size_t *layout_extra_size,
+                                   int widget_scale_present,
+                                   const uint64_t *widget_scale_vaddr,
+                                   const size_t *widget_scale_size)
 {
     static int decoded;
     if (decoded || !lib) return;
@@ -254,7 +259,7 @@ done_icons:
 done_cols:
 
     /* 4. From WidgetContainerWidget.widgetContainerWidth (home_opt[2]): decode
-     *    GridConfig.cell_w / cell_h consecutive 8-byte double loads in 0x23..0x3f. */
+     *    GridConfig.cell_w/cell_h, DeviceConfig.isPad, ItemInfoModel.spanX/spanY & widget_flags. */
     if (home_opt_present && home_opt_vaddr && home_opt_size &&
         home_opt_vaddr[2] && home_opt_size[2] >= 0x40u) {
         uintptr_t fn = 0;
@@ -262,28 +267,91 @@ done_cols:
             executable_range(fn, home_opt_size[2])) {
             const uint32_t *w = (const uint32_t *)fn;
             size_t n = home_opt_size[2] / 4u;
+            int got_cells = 0, got_span = 0, got_pad = 0, got_flags = 0;
             for (size_t i = 0; i + 4 < n; i++) {
                 uint32_t rt1 = 0, rn1 = 0;
                 size_t imm1 = 0;
-                if (!ld_dfo_decode_ldur_d(w[i], &rt1, &rn1, &imm1)) continue;
-                if (rn1 == 29u || imm1 < 0x23u || imm1 > 0x3bu) continue;
-                for (size_t j = 1; j <= 4 && i + j < n; j++) {
+                if (!got_cells && ld_dfo_decode_ldur_d(w[i], &rt1, &rn1, &imm1) &&
+                    rn1 != 29u && imm1 >= 0x23u && imm1 <= 0x3bu) {
+                    for (size_t j = 1; j <= 4 && i + j < n; j++) {
+                        uint32_t rt2 = 0, rn2 = 0;
+                        size_t imm2 = 0;
+                        if (ld_dfo_decode_ldur_d(w[i + j], &rt2, &rn2, &imm2) &&
+                            rn2 == rn1 && imm2 == imm1 + 8u) {
+                            g_ld_off.gc_cell_w = imm1;
+                            g_ld_off.gc_cell_h = imm2;
+                            got_cells = 1;
+                            break;
+                        }
+                    }
+                }
+                if (!got_span && ld_dfo_decode_ldur_x(w[i], &rt1, &rn1, &imm1) &&
+                    rn1 == 0u && imm1 >= 0x0fu && imm1 <= 0x40u) {
                     uint32_t rt2 = 0, rn2 = 0;
                     size_t imm2 = 0;
-                    if (ld_dfo_decode_ldur_d(w[i + j], &rt2, &rn2, &imm2) &&
-                        rn2 == rn1 && imm2 == imm1 + 8u) {
-                        g_ld_off.gc_cell_w = imm1;
-                        g_ld_off.gc_cell_h = imm2;
-                        goto done_cells;
+                    if (ld_dfo_decode_ldur_x(w[i + 1], &rt2, &rn2, &imm2) &&
+                        rn2 == 0u && imm2 == imm1 + 8u) {
+                        g_ld_off.item_span_x = imm1;
+                        g_ld_off.item_span_y = imm2;
+                        got_span = 1;
+                    }
+                }
+                if ((!got_pad || !got_flags) && ld_dfo_decode_ldur_w(w[i], &rt1, &rn1, &imm1) &&
+                    rn1 == 0u && imm1 >= 0x80u && imm1 <= 0x180u) {
+                    for (size_t j = 1; j <= 3 && i + j < n; j++) {
+                        if (!got_pad && (w[i + j] & 0xfff8001fu) == (0x37200000u | rt1)) {
+                            g_ld_off.devcfg_is_pad = imm1;
+                            got_pad = 1;
+                            break;
+                        }
+                        if (!got_flags && (w[i + j] & 0xfff8001fu) == (0x36200000u | rt1)) {
+                            g_ld_off.item_widget_flags = imm1;
+                            got_flags = 1;
+                            break;
+                        }
                     }
                 }
             }
         }
     }
-done_cells:
-    ld_blog("dart_field_offsets: gc(cols=%#zx rows=%#zx cw=%#zx ch=%#zx dock_h=%#zx icons=%#zx vars=%#zx) ic=%#zx gctrl=%#lx",
+
+    /* 5. From MamlWidgetGetxController.pushUpdateScale (widget_scale[7]): decode
+     *    MamlWidgetGetxController.item (+0xc7 on 9261, +0xcb on newer) and ItemInfoModel.container. */
+    if (widget_scale_present && widget_scale_vaddr && widget_scale_size &&
+        widget_scale_vaddr[7] && widget_scale_size[7] >= 0x40u) {
+        uintptr_t fn = 0;
+        if (ld_vaddr_to_runtime(lib, (uintptr_t)widget_scale_vaddr[7], &fn) &&
+            executable_range(fn, widget_scale_size[7])) {
+            const uint32_t *w = (const uint32_t *)fn;
+            size_t n = widget_scale_size[7] / 4u;
+            if (n > 48u) n = 48u;
+            for (size_t i = 0; i < n; i++) {
+                uint32_t rt = 0, rn = 0;
+                size_t imm = 0;
+                if (ld_dfo_decode_ldur_w(w[i], &rt, &rn, &imm) &&
+                    rn == 1u && imm >= 0x80u && imm <= 0x180u) {
+                    g_ld_off.maml_ctrl_item = imm;
+                    for (size_t j = i + 1; j < n && j <= i + 8u; j++) {
+                        uint32_t rt2 = 0, rn2 = 0;
+                        size_t imm2 = 0;
+                        if (ld_dfo_decode_ldur_x(w[j], &rt2, &rn2, &imm2) &&
+                            rn2 == rt && imm2 >= 0x2fu && imm2 <= 0x80u) {
+                            g_ld_off.item_container = imm2;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    ld_blog("dart_field_offsets: gc(cols=%#zx rows=%#zx cw=%#zx ch=%#zx dock_h=%#zx icons=%#zx vars=%#zx) "
+            "ic=%#zx item(sx=%#zx sy=%#zx cont=%#zx fl=%#zx) pad=%#zx maml_it=%#zx gctrl=%#lx",
             g_ld_off.gc_cols, g_ld_off.gc_rows, g_ld_off.gc_cell_w, g_ld_off.gc_cell_h,
             g_ld_off.gc_dock_h, g_ld_off.gc_icons, g_ld_off.gc_variables, g_ld_off.ic_icon_size,
+            g_ld_off.item_span_x, g_ld_off.item_span_y, g_ld_off.item_container,
+            g_ld_off.item_widget_flags, g_ld_off.devcfg_is_pad, g_ld_off.maml_ctrl_item,
             (unsigned long)g_ld_off.grid_ctrl_global_off);
 }
 

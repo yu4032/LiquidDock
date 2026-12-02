@@ -128,7 +128,7 @@ static uintptr_t ld_find_aot_pattern(const ld_lib_info *lib, uintptr_t hint_vadd
         }
     }
 
-    /* 1b. Secondary fast path for known version migrations (8604 -> 9239) */
+    /* [LEGACY-COMPAT] 1b. 旧版已知版本迁移（8604 -> 9239）固定地址快速路径。 */
     if (hint_vaddr == 0x92113cu || hint_vaddr == 0x8f2b6cu ||
         hint_vaddr == 0x910768u || hint_vaddr == 0xb47388u) {
         uintptr_t v9239 = (hint_vaddr == 0x92113cu) ? 0x9bace8u :

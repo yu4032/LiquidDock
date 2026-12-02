@@ -378,7 +378,7 @@ static bool ld_fof_decode_all(const struct ld_fof_sym syms[6], struct ld_fof_sta
             int32_t obj_off = -1, sw_off = -1;
             uintptr_t sw_fn = 0;
             if (ld_fof_decode_bl(syms[2].rt + i * 4u, c[i], &sw_fn) && executable_range(sw_fn, 0x30u)) {
-                /* Out-of-line helper form (e.g. 8.01.02.8604) */
+                /* [LEGACY-COMPAT] 旧版桌面（如 8.01.02.8604）未内联 screenWidth getter，走独立 helper 调用形态。 */
                 const uint32_t *sw = (const uint32_t *)sw_fn;
                 if (!(ld_fof_decode_ldur_w(sw[0], 0, 1, &obj_off) && obj_off > 0 &&
                       sw[1] == 0x8b1c8000u &&

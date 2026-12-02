@@ -332,15 +332,6 @@ static uintptr_t ld_hm_oy_box(uintptr_t x28, uintptr_t x26)
     return rx ? ld_hm_ptr(rx, g_ld_off.rx_value, x28) : 0;
 }
 
-/* 只对“和左侧 originX 同一种对象”的 box 动手：左侧 box 已验证可写。 */
-static unsigned ld_hm_cid(uintptr_t obj)
-{
-    uint64_t hdr = 0;
-    if (!obj) return ~0u;
-    __builtin_memcpy(&hdr, (const void *)(obj - 1), sizeof hdr);
-    return (unsigned)((hdr >> 12) & 0xfffffu);
-}
-
 /* 由 trampoline 调用：save[24]=返回值(cfg)，save[40]=x28，save[48]=x27。 */
 __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
 {
@@ -669,9 +660,7 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
                 ld_hm_set_status(LD_HM_STATUS_RUNTIME_OBJECT_MISMATCH,
                                  "GridController originY box is unavailable for top offset");
             }
-            if ((dt != 0.0 || db != 0.0 || ch_cur != ch || cury != oy) && (n % 500u) == 0u)
-                ld_blog("home margin vertical mode=%d dir=%d cellH %.2f->%.2f originY %.2f->%.2f t=%.1f b=%.1f cid=%x/%x",
-                        mode_idx, landscape, base->ch, ch, base->oy, oy, dt, db, ld_hm_cid(oybox), ld_hm_cid(box0));
+            (void)n;
         }
     } else if (o->top != 0.0 && (note || is_allapps)) {
         ld_hm_set_status(LD_HM_STATUS_RUNTIME_DIMENSIONS_MISSING,
@@ -688,9 +677,6 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
             double ind_cur = 0;
             __builtin_memcpy(&ind_cur, (const void *)(cfg + g_ld_off.gc_dock_h), sizeof ind_cur);
             if (ind_cur != ind && !ld_dart_is_ro_addr(cfg)) __builtin_memcpy((void *)(cfg + g_ld_off.gc_dock_h), &ind, sizeof ind);
-            if ((di != 0.0 || ind_cur != ind) && (n % 500u) == 0u)
-                ld_blog("home margin indicator mode=%d dir=%d ind %.2f->%.2f dy=%.1f",
-                        mode_idx, landscape, base->ind, ind, di);
         }
     }
     double out_cw = 0, out_ox = 0, out_ch = 0, out_ind = 0;

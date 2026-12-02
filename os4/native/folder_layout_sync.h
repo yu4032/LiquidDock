@@ -523,13 +523,6 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
     slot->written_valid = 1;
     slot->applied_inset = inset;
     slot->applied_pct = pct;
-    static unsigned ti_logs;
-    if (ti_logs++ < 16u) {
-        ld_blog("folder_layout_sync: preview synced cid=0x%x span=%dx%d len=%u pct=%d%% inset=%.1f orig0=(%.2f,%.2f,%.2f) adj0=(%.2f,%.2f,%.2f)",
-                cid, span_x, span_y, len, pct, inset,
-                slot->orig[0].x, slot->orig[0].y, slot->orig[0].width,
-                adj[0].x, adj[0].y, adj[0].width);
-    }
 }
 
 static struct ld_fls_cid_entry *ld_fls_find_cid(uint32_t cid)
@@ -553,20 +546,11 @@ static void ld_fls_record_cid(uint32_t cid, int span_x, int span_y, double title
         }
     }
     if (!slot) return;
-    int changed = !slot->valid || slot->span_x != span_x || slot->span_y != span_y ||
-                  fabs(slot->title_h - title_h) > 0.05;
     slot->cid = cid;
     slot->span_x = span_x;
     slot->span_y = span_y;
     slot->title_h = title_h;
     slot->valid = 1;
-    if (changed) {
-        static unsigned logs;
-        if (logs++ < 16u) {
-            ld_blog("folder_layout_sync: learned cid=0x%x span=%dx%d titleH=%.2f cw=%.2f ch=%.2f",
-                    cid, span_x, span_y, title_h, g_hm_active_cw, g_hm_active_ch);
-        }
-    }
 }
 
 __attribute__((used)) static void ld_fls_post_cal_item_size(struct ld_ws_ctx *c)
@@ -697,14 +681,9 @@ __attribute__((used)) static void ld_fls_post_put_if_absent(struct ld_ws_ctx *c)
         double dpv = new_pv - cur_pv;
         memcpy((void *)(strat + g_fls_ph_off), &new_ph, sizeof new_ph);
         memcpy((void *)(strat + g_fls_pv_off), &new_pv, sizeof new_pv);
-        unsigned shifted = ld_fls_shift_preview_items(strat, c->x[28], (uint32_t)null_obj, dph, dpv);
+        (void)ld_fls_shift_preview_items(strat, c->x[28], (uint32_t)null_obj, dph, dpv);
         active_ph = new_ph;
         active_pv = new_pv;
-        static unsigned sync_logs;
-        if (sync_logs++ < 16u) {
-            ld_blog("folder_layout_sync: synced cid=0x%x span=%dx%d cw=%.2f ch=%.2f ph=%.2f->%.2f pv=%.2f->%.2f items=%u",
-                    cid, e->span_x, e->span_y, cw, ch, cur_ph, new_ph, cur_pv, new_pv, shifted);
-        }
     }
     ld_fls_sync_ten_icon_inset(strat, c->x[28], (uint32_t)null_obj,
                                cid, e->span_x, e->span_y, fw, fh, active_ph, active_pv, 0);

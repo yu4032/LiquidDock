@@ -74,20 +74,21 @@ static size_t g_rv_root_count = 0;
 static time_t g_rv_hidden_mtime = 0;
 static long g_rv_hidden_nsec = 0;
 static int g_rv_log_reset = 0;
-static size_t g_rv_props_app_widget_off = 0xcb;
-static size_t g_rv_props_unique_id_off = 0xc7;
-static size_t g_rv_props_view_id_off = 0xc3;
-static size_t g_rv_props_bg_override_off = 0xeb;
-static size_t g_rv_props_bg_default_off = 0xd7;
-static size_t g_rv_props_visibility_off = 0x6b;
-static size_t g_rv_props_parent_off = 0x3f;
-static size_t g_rv_props_lp_off = 0x43;
-static size_t g_rv_props_elevation_off = 0x9f;
-static size_t g_rv_text_color_off = 0x23f;
-static size_t g_rv_text_csl_off = 0x28f;
-static size_t g_rv_img_color_off = 0x29f;
+static size_t g_rv_props_app_widget_off = 0;
+static size_t g_rv_props_unique_id_off = 0;
+static size_t g_rv_props_view_id_off = 0;
+static size_t g_rv_props_bg_override_off = 0;
+static size_t g_rv_props_bg_default_off = 0;
+static size_t g_rv_props_visibility_off = 0;
+static size_t g_rv_props_parent_off = 0;
+static size_t g_rv_props_lp_off = 0;
+static size_t g_rv_props_elevation_off = 0;
+static size_t g_rv_text_color_off = 0;
+static size_t g_rv_text_csl_off = 0;
+static size_t g_rv_img_color_off = 0;
 
 static inline int64_t ld_rv_int(struct ld_dart_context *c, uintptr_t obj, size_t off) {
+    if (!off) return 0;
     uint32_t word = ld_heap_u32(obj, off);
     if (!(word & 1)) return (int32_t)word / 2;
     uintptr_t ptr = ld_heap_pointer(c, obj, off);
@@ -137,15 +138,17 @@ static void ld_rv_measure_meta(struct ld_dart_context *c, uintptr_t props,
     int depth = -1;
     double lp_w = 0.0, lp_h = 0.0, elev = 0.0;
     if (props && (props & 1) && props != c->x[22]) {
-        depth = 0;
-        uintptr_t cur = props;
-        for (int hop = 0; hop < 32; hop++) {
-            uintptr_t par = ld_heap_pointer(c, cur, g_rv_props_parent_off);
-            if (!par || par == cur) break;
-            depth++;
-            cur = par;
+        if (g_rv_props_parent_off) {
+            depth = 0;
+            uintptr_t cur = props;
+            for (int hop = 0; hop < 32; hop++) {
+                uintptr_t par = ld_heap_pointer(c, cur, g_rv_props_parent_off);
+                if (!par || par == cur) break;
+                depth++;
+                cur = par;
+            }
         }
-        uintptr_t lp = ld_heap_pointer(c, props, g_rv_props_lp_off);
+        uintptr_t lp = g_rv_props_lp_off ? ld_heap_pointer(c, props, g_rv_props_lp_off) : 0;
         if (lp) {
             double w = 0.0, h = 0.0;
             if (ld_read_heap(lp + 7, &w, sizeof w) && isfinite(w) && w >= -2.0 && w <= 10000.0) {
@@ -155,14 +158,16 @@ static void ld_rv_measure_meta(struct ld_dart_context *c, uintptr_t props,
                 lp_h = h;
             }
         }
-        uint32_t ew = ld_heap_u32(props, g_rv_props_elevation_off);
-        if (!(ew & 1)) {
-            elev = (double)((int32_t)ew / 2);
-        } else {
-            uintptr_t ep = ld_heap_pointer(c, props, g_rv_props_elevation_off);
-            double ev = 0.0;
-            if (ep && ld_read_heap(ep + 7, &ev, sizeof ev) && isfinite(ev) && ev >= -1000.0 && ev <= 1000.0) {
-                elev = ev;
+        if (g_rv_props_elevation_off) {
+            uint32_t ew = ld_heap_u32(props, g_rv_props_elevation_off);
+            if (!(ew & 1)) {
+                elev = (double)((int32_t)ew / 2);
+            } else {
+                uintptr_t ep = ld_heap_pointer(c, props, g_rv_props_elevation_off);
+                double ev = 0.0;
+                if (ep && ld_read_heap(ep + 7, &ev, sizeof ev) && isfinite(ev) && ev >= -1000.0 && ev <= 1000.0) {
+                    elev = ev;
+                }
             }
         }
     }
@@ -262,13 +267,17 @@ static void ld_rv_apply_common(struct ld_dart_context *c, uintptr_t props, int f
     if (!props || ld_dart_is_ro_addr(props)) return;
     if (flags & LD_RV_FLAG_CLEAR_BG) {
         uint32_t dart_null = (uint32_t)c->x[22];
-        memcpy((void *)(props + g_rv_props_bg_override_off), &dart_null, 4);
-        memcpy((void *)(props + g_rv_props_bg_default_off), &dart_null, 4);
-        if (g_rv_props_bg_override_off >= 8) {
-            memcpy((void *)(props + g_rv_props_bg_override_off - 8), &dart_null, 4);
+        if (g_rv_props_bg_override_off) {
+            memcpy((void *)(props + g_rv_props_bg_override_off), &dart_null, 4);
+            if (g_rv_props_bg_override_off >= 8) {
+                memcpy((void *)(props + g_rv_props_bg_override_off - 8), &dart_null, 4);
+            }
+        }
+        if (g_rv_props_bg_default_off) {
+            memcpy((void *)(props + g_rv_props_bg_default_off), &dart_null, 4);
         }
     }
-    if (flags & LD_RV_FLAG_HIDE_VIEW) {
+    if ((flags & LD_RV_FLAG_HIDE_VIEW) && g_rv_props_visibility_off) {
         uint32_t smi_invisible = LD_RV_SMI_INVISIBLE;
         memcpy((void *)(props + g_rv_props_visibility_off), &smi_invisible, 4);
     }
@@ -343,8 +352,10 @@ static int64_t ld_rv_resolve_anon_id(int64_t app_widget_id, int64_t unique_id, i
 
 static inline int ld_rv_has_bg(struct ld_dart_context *c, uintptr_t props) {
     if (!props) return 0;
-    uintptr_t bg_override = ld_heap_pointer(c, props, g_rv_props_bg_override_off);
-    uintptr_t bg_default = ld_heap_pointer(c, props, g_rv_props_bg_default_off);
+    uintptr_t bg_override = g_rv_props_bg_override_off
+        ? ld_heap_pointer(c, props, g_rv_props_bg_override_off) : 0;
+    uintptr_t bg_default = g_rv_props_bg_default_off
+        ? ld_heap_pointer(c, props, g_rv_props_bg_default_off) : 0;
     uint32_t bg_extra = g_rv_props_bg_override_off >= 8
         ? ld_heap_u32(props, g_rv_props_bg_override_off - 8) : 0;
     return (bg_override != 0 || bg_default != 0 ||
@@ -417,8 +428,12 @@ __attribute__((used)) static void ld_observe_flutter_text(struct ld_dart_context
         text_ctrl && !ld_dart_is_ro_addr(text_ctrl)) {
         uint32_t smi_white = LD_RV_SMI_WHITE_ARGB;
         uint32_t dart_null = (uint32_t)c->x[22];
-        memcpy((void *)(text_ctrl + g_rv_text_color_off), &smi_white, 4);
-        memcpy((void *)(text_ctrl + g_rv_text_csl_off), &dart_null, 4);
+        if (g_rv_text_color_off) {
+            memcpy((void *)(text_ctrl + g_rv_text_color_off), &smi_white, 4);
+        }
+        if (g_rv_text_csl_off) {
+            memcpy((void *)(text_ctrl + g_rv_text_csl_off), &dart_null, 4);
+        }
     }
 }
 
@@ -449,7 +464,7 @@ __attribute__((used)) static void ld_observe_flutter_image(struct ld_dart_contex
     if (!flags) return;
     ld_rv_apply_common(c, props, flags);
     if ((flags & LD_RV_FLAG_WHITEN) && !(flags & LD_RV_FLAG_HIDE_VIEW) &&
-        !ld_dart_is_ro_addr(props)) {
+        g_rv_img_color_off && !ld_dart_is_ro_addr(props)) {
         uint32_t smi_white = LD_RV_SMI_WHITE_ARGB;
         memcpy((void *)(props + g_rv_img_color_off), &smi_white, 4);
     }

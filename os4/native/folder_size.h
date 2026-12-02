@@ -288,9 +288,9 @@ static void ld_folder_toggle_open_title(struct ld_dart_context *c, bool hide)
     if (!icon_ctrl || icon_ctrl == null_obj || (sentinel && icon_ctrl == sentinel)) return;
     uintptr_t model = ld_heap_pointer(c, icon_ctrl, g_icon_model_off);
     if (!model || model == null_obj || (sentinel && model == sentinel)) return;
-    if (ld_heap_i64(model, 0x47) != -100) return;
-    int64_t sx = ld_heap_i64(model, 0x1f);
-    int64_t sy = ld_heap_i64(model, 0x27);
+    if (ld_heap_i64(model, g_ld_off.item_container) != -100) return;
+    int64_t sx = ld_heap_i64(model, g_ld_off.item_span_x);
+    int64_t sy = ld_heap_i64(model, g_ld_off.item_span_y);
     if (sx < 1 || sx > 10 || sy < 1 || sy > 10 || (sx == 1 && sy == 1)) return;
 
     uintptr_t rx_hide = ld_heap_pointer(c, icon_ctrl, g_icon_hide_rx_off);

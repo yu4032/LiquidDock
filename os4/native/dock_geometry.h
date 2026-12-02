@@ -267,8 +267,7 @@ __attribute__((used)) static void ld_on_dock_bg_sync(struct ld_dart_context *c)
         return;
     }
     if (!g_home_options.ws.dock_custom) return;
-    double p_b = 0.0, sw = 0.0, sh = 0.0;
-    ld_read_heap(params + 0xb, &p_b, sizeof p_b);
+    double sw = 0.0, sh = 0.0;
     if (size) {
         ld_read_heap(size + 7, &sw, sizeof sw);
         ld_read_heap(size + 0xf, &sh, sizeof sh);
@@ -279,11 +278,6 @@ __attribute__((used)) static void ld_on_dock_bg_sync(struct ld_dart_context *c)
                 s_last_rec_size = size;
             }
         }
-    }
-    static unsigned diag_logs;
-    if (__atomic_fetch_add(&diag_logs, 1u, __ATOMIC_RELAXED) < 5) {
-        ld_blog("dock_bg_sync_diag: taskbar=%d p_b=%.1f size=(%.1f,%.1f)",
-                g_home_options.ws.taskbar_mode, p_b, sw, sh);
     }
     if (!g_home_options.ws.taskbar_mode) return;
     if (size && g_home_options.ws.dock_height != 0.0) {

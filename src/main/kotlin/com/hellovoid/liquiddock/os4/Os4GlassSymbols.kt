@@ -103,6 +103,8 @@ internal object Os4GlassSymbols {
         "FlutterView.applyViewProperties",
         "FlutterView.background",
     )
+    // [LEGACY-COMPAT] 旧版桌面（如 8.01.02.9261）getter 为 FlutterView.viewId / FlutterView.uniqueId，
+    // 新版桌面 Dart AOT 合并为 FlutterView.<method>:get:viewId / :get:uniqueId；解析时同时兼容两种命名。
     private val remoteViewsExtraSymbolNames = listOf(
         "_FlutterTextViewState.build",
         "_FlutterTextClockState.build",
@@ -111,11 +113,12 @@ internal object Os4GlassSymbols {
         "FlutterTextView.textColor",
         "FlutterTextViewController.setTextColor",
         "FlutterImageView.color",
-        "FlutterView.getXSpaceDrawable:get:viewId",
-        "FlutterView.getXSpaceDrawable:get:uniqueId",
+        "FlutterView.viewId|FlutterView.*:get:viewId",
+        "FlutterView.uniqueId|FlutterView.*:get:uniqueId",
         "FlutterView.parent",
         "FlutterView.layoutParams",
         "FlutterView.elevation",
+        "FlutterView.appWidgetId|FlutterView.*:get:appWidgetId",
     )
     private val folderGridSymbolNames = listOf(
         "GridController.folderGridViewCol",
@@ -480,10 +483,64 @@ internal object Os4GlassSymbols {
     private fun fromMiniElfSymbolList(data: ByteArray, names: List<String>): String {
         val elf = Elf64(data)
         val sections = elf.sections()
-        val pairs = names.mapNotNull { name -> findSingleSymbol(elf, sections, name, maxSize = 65536L) }
+        val pairs = names.mapNotNull { spec -> findSymbolSpec(elf, sections, spec, maxSize = 65536L) }
         return if (pairs.size == names.size && pairs.map { it.first }.distinct().size == names.size) {
             pairs.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }
         } else ""
+    }
+
+    private fun findSymbolSpec(
+        elf: Elf64,
+        sections: List<Elf64.Section>,
+        spec: String,
+        maxSize: Long = 65536L,
+    ): Pair<Long, Long>? {
+        if ('|' !in spec && '*' !in spec) {
+            return findSingleSymbol(elf, sections, spec, maxSize = maxSize)
+        }
+        for (alt in spec.split('|')) {
+            if ('*' !in alt) {
+                findSingleSymbol(elf, sections, alt, maxSize = maxSize)?.let { return it }
+            } else {
+                val star = alt.indexOf('*')
+                val prefix = alt.substring(0, star)
+                val suffix = alt.substring(star + 1)
+                findFirstPrefixSuffixSymbol(elf, sections, prefix, suffix, maxSize = maxSize)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun findFirstPrefixSuffixSymbol(
+        elf: Elf64,
+        sections: List<Elf64.Section>,
+        prefix: String,
+        suffix: String,
+        minSize: Long = 16L,
+        maxSize: Long = 65536L,
+    ): Pair<Long, Long>? {
+        for (table in sections) {
+            if (table.type != 2L || table.link !in sections.indices ||
+                table.entrySize != 24L) continue
+            val strings = sections[table.link]
+            if (strings.type != 3L || table.size / 24L > 200_000L) continue
+            val entries = (table.size / 24L).toInt()
+            for (i in 0 until entries) {
+                val pos = table.offset + i * 24L
+                val strOff = elf.u32(pos)
+                val type = elf.u8(pos + 4) and 15
+                val shndx = elf.u16(pos + 6)
+                val vaddr = elf.u64(pos + 8)
+                val size = elf.u64(pos + 16)
+                if (strOff == 0L || (type != 0 && type != 2) ||
+                    shndx == 0 || vaddr < 0x4000L || vaddr % 4L != 0L ||
+                    size !in minSize..maxSize) continue
+                if (elf.matchesPrefixSuffix(strings, strOff, prefix, suffix)) {
+                    return vaddr to size
+                }
+            }
+        }
+        return null
     }
 
     private fun fromMiniElfPadBypass(data: ByteArray): String {
@@ -793,6 +850,24 @@ internal object Os4GlassSymbols {
             for (i in target.indices)
                 if (data[(start+i).toInt()].toInt() != target[i].code) return false
             return data[(start+target.length).toInt()] == 0.toByte()
+        }
+        fun matchesPrefixSuffix(s: Section, offset: Long, prefix: String, suffix: String): Boolean {
+            if (offset < 0 || offset >= s.size || s.offset < 0 ||
+                s.offset > data.size || s.size > data.size - s.offset) return false
+            val start = s.offset + offset
+            val limit = minOf(s.offset + s.size, data.size.toLong())
+            if (start + prefix.length.toLong() + suffix.length.toLong() >= limit) return false
+            for (i in prefix.indices)
+                if (data[(start + i).toInt()].toInt() != prefix[i].code) return false
+            var end = start + prefix.length.toLong()
+            while (end < limit && end - start < 256L && data[end.toInt()] != 0.toByte()) end++
+            if (end >= limit || data[end.toInt()] != 0.toByte()) return false
+            val len = (end - start).toInt()
+            if (len < prefix.length + suffix.length) return false
+            val sufStart = (end - suffix.length.toLong()).toInt()
+            for (i in suffix.indices)
+                if (data[sufStart + i].toInt() != suffix[i].code) return false
+            return true
         }
         fun sectionName(s: Section): String? {
             val strings = sections().getOrNull(u16(62)) ?: return null

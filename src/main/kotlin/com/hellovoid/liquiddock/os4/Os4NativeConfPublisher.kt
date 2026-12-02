@@ -199,7 +199,7 @@ object Os4NativeConfPublisher {
                 append("dock_geometry_corner=").append(options.dock.corner).append('\n')
             }
             // 启用过或改过数值才下发分隔符块（enabled=0 也要下发，native 才能热关），
-            // 默认状态保持 conf 与旧版本完全一致。
+            // [LEGACY-COMPAT] 默认状态保持 conf 格式与旧版本完全一致。
             val divider = options.divider
             if (divider.enabled || divider != Os4DividerOptions()) {
             append("dock_divider_enabled=").append(if (divider.enabled) 1 else 0).append('\n')

@@ -141,8 +141,8 @@ __attribute__((used, noinline)) static void ld_observe_home_widget(struct ld_dar
     }
     uint8_t config_flags = 0, item_flags = 0;
     int special_phone = device_config
-            && ld_read_heap(device_config + 0xe7, &config_flags, 1)
-            && ld_read_heap(item_info + 0xfb, &item_flags, 1)
+            && ld_read_heap(device_config + g_ld_off.devcfg_is_pad, &config_flags, 1)
+            && ld_read_heap(item_info + g_ld_off.item_widget_flags, &item_flags, 1)
             && (config_flags & 0x10) && (item_flags & 0x10);
 
     int w_changed = memcmp(&base->cell_width, &current_width, sizeof current_width) != 0
@@ -256,9 +256,9 @@ __attribute__((used)) static void ld_observe_home_widget_content(struct ld_dart_
 {
     uintptr_t controller = 0;
     if (!c || c->x[29] < 0x38 || !ld_read_heap(c->x[29] - 8, &controller, sizeof controller)) return;
-    uintptr_t item = ld_heap_pointer(c, controller, 0x9b);
+    uintptr_t item = ld_heap_pointer(c, controller, g_ld_off.widget_ctrl_item);
     if (!g_home_options.widget_prevent_stretch_enabled ||
-            (ld_heap_i64(item, 0x1f) == 1 && ld_heap_i64(item, 0x27) == 1)) return;
+            (ld_heap_i64(item, g_ld_off.item_span_x) == 1 && ld_heap_i64(item, g_ld_off.item_span_y) == 1)) return;
     double width = 0, height = 0;
     if (!ld_home_widget_size(c, item, &width, &height)) return;
     memcpy((void *)(c->x[29] - 0x38), &width, sizeof width);
@@ -267,7 +267,7 @@ __attribute__((used)) static void ld_observe_home_widget_content(struct ld_dart_
     if (__atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) < 8u)
         ld_blog("widget geometry prevention=%d id=%lld size=%.2fx%.2f",
             g_home_options.widget_prevent_stretch_enabled,
-            (long long)ld_heap_i64(item, 0xf), width, height);
+            (long long)ld_heap_i64(item, g_ld_off.item_type_id), width, height);
 }
 
 __attribute__((used)) static void ld_observe_home_widget_spec(struct ld_dart_context *c)
@@ -278,13 +278,14 @@ __attribute__((used)) static void ld_observe_home_widget_spec(struct ld_dart_con
     uint32_t span_x = ld_heap_u32(arguments, 0xf), span_y = ld_heap_u32(arguments, 0x13);
     if ((span_x & 1) || (span_y & 1) || span_x < 2 || span_y < 2 || span_x > 20 || span_y > 20) return;
     int direction = ld_grid_direction(c, grid);
-    uintptr_t variables = ld_heap_pointer(c, grid, 0x8f);
-    uintptr_t icon = ld_heap_pointer(c, grid, 0x6b);
-    uint32_t layout = variables ? ld_heap_u32(variables, 0x27) : 0;
+    uintptr_t variables = ld_heap_pointer(c, grid, g_ld_off.gc_variables);
+    uintptr_t icon = ld_heap_pointer(c, grid, g_ld_off.gc_icons);
+    uint32_t layout = variables ? ld_heap_u32(variables, g_ld_off.gv_layout_mode) : 0;
     if (direction < 0 || direction > 1 || !icon || !ld_is_fullscreen_layout(c, layout)) return;
     double cell_width = 0, cell_height = 0, icon_size = 0;
-    if (!ld_read_heap(grid + 0x2b, &cell_width, 8) || !ld_read_heap(grid + 0x33, &cell_height, 8)
-            || !ld_read_heap(icon + 0x17, &icon_size, 8)
+    if (!ld_read_heap(grid + g_ld_off.gc_cell_w, &cell_width, 8)
+            || !ld_read_heap(grid + g_ld_off.gc_cell_h, &cell_height, 8)
+            || !ld_read_heap(icon + g_ld_off.ic_icon_size, &icon_size, 8)
             || !isfinite(cell_width) || !isfinite(cell_height) || cell_width <= 0 || cell_height <= 0) return;
     const struct ld_home_baseline *base = ld_home_baseline_find(g_home_baseline,
         sizeof g_home_baseline / sizeof *g_home_baseline, direction, cell_width, cell_height, icon_size);

@@ -112,6 +112,7 @@ static inline int ld_layout_load(const char *path,struct ld_layout_memory *out) 
         if(!memcmp(magic,"LDLAY03",8)) {
             if(fread(m,sizeof *m,1,f)==1 && checksum==ld_layout_checksum(m,sizeof *m)) ok=1;
         } else if(!memcmp(magic,"LDLAY02",8)) {
+            /* [LEGACY-COMPAT] 旧版布局持久化格式 LDLAY02 迁移兼容（升级至 LDLAY03）。 */
             struct legacy { int32_t columns,rows; uint32_t count[2]; struct ld_layout_item items[2][LD_LAYOUT_MAX_ITEMS]; };
             struct legacy *old=malloc(sizeof *old);
             if(old && fread(old,sizeof *old,1,f)==1 && checksum==ld_layout_checksum(old,sizeof *old)) {

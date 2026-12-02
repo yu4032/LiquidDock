@@ -300,21 +300,9 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
         }
     }
 
-    int interesting = (rec != NULL) && (dock || kind == 1);
-    if (interesting && call < 24u) {
-        ld_blog("glass superellipse: arena=%p base=%llu count=%llu rec=%p "
-                "kind=%u rect=%.1f,%.1f,%.1f,%.1f wh=%.1fx%.1f "
-                "radii=%.1f,%.1f quad=%.1f,%.1f,%.1f,%.1f n=%.3f dock=%d",
-                (void *)canvas, (unsigned long long)base_idx,
-                (unsigned long long)count, (void *)rec, kind,
-                (double)rect[0], (double)rect[1], (double)rect[2],
-                (double)rect[3], (double)w, (double)h,
-                (double)rad[0], (double)rad[1],
-                (double)quad[0], (double)quad[1],
-                (double)quad[2], (double)quad[3],
-                (double)n_old, dock);
-    }
-
+    (void)call;
+    (void)base_idx;
+    (void)count;
     /* 对所有圆角矩形或超椭圆记录（kind==1，半径>0）按组件圆角更新并合成超椭圆参数。 */
     if (rec && kind == 1 && (rad[0] > 0.5f || rad[1] > 0.5f) && g_ld_gse_compute) {
         float wg_c = g_ld_gse_widget_corner;
@@ -362,17 +350,7 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
                 memcpy(rec + LD_GSE_OFF_PARAMS, params, LD_GSE_PARAMS_SIZE);
                 memcpy(rec + LD_GSE_OFF_N, &n_new, sizeof n_new);
                 patched = 1;
-                if (call < 24u) {
-                    ld_blog("glass superellipse: patched rec=%p n=%.3f->%.3f "
-                            "rect=%.1f,%.1f,%.1f,%.1f radii=%.1f,%.1f",
-                            (void *)rec, (double)n_old, (double)n_new,
-                            (double)rect[0], (double)rect[1], (double)rect[2],
-                            (double)rect[3], (double)rad[0], (double)rad[1]);
-                }
             }
-        } else if (call < 24u) {
-            ld_blog("glass superellipse: logonly, rec=%p not patched",
-                    (void *)rec);
         }
     }
 

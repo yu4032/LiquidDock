@@ -133,6 +133,9 @@ static struct {
     size_t off_wc_item;
     size_t off_obx_wc;
     size_t off_maml_ctrl_item;
+    /* [LEGACY-COMPAT] 旧版桌面（如 8.01.02.9261）Transform.scale 通过 Dart 栈 [x15]
+     * 传装箱 Double，新版桌面通过 d0 传未装箱 double。 */
+    int ts_scale_boxed_stack;
 } g_w1x1_scale;
 
 static struct {
@@ -602,7 +605,7 @@ __attribute__((used)) static int ld_w1x1_on_item_click(struct ld_dart_context *c
 {
     if (!g_home_options.widget_1x1_to_2x2_enabled) return 0;
     uintptr_t item = c->x[3];
-    uintptr_t widget = item ? ld_heap_pointer(c, item, 0x23) : 0;
+    uintptr_t widget = item ? ld_heap_pointer(c, item, g_ld_off.menu_item_widget) : 0;
     int is_1x1 = 0;
     if (!ld_w1x1_is_toggle_target(c, widget, &is_1x1)) return 0;
     uintptr_t ws_ctrl = g_w1x1_ws_ctrl;
@@ -949,7 +952,21 @@ static void ld_w1x1_decode_scale_helpers(void)
     g_w1x1_scale.tlab_top_off = 0x60u;
     g_w1x1_scale.off_wc_item = 0x0bu;
     g_w1x1_scale.off_obx_wc = 0x0fu;
-    g_w1x1_scale.off_maml_ctrl_item = 0xcbu;
+    g_w1x1_scale.off_maml_ctrl_item = g_ld_off.maml_ctrl_item;
+    /* Dynamically refine off_wc_item from WidgetContainerWidget.widgetContainerWidth prologue. */
+    uintptr_t wc_w_rt = (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_CONTAINER_WIDTH];
+    if (wc_w_rt && executable_range(wc_w_rt, 0x48u)) {
+        const uint32_t *wcw = (const uint32_t *)wc_w_rt;
+        for (size_t i = 0; i < 16u; i++) {
+            uint32_t rt = 0, rn = 0;
+            size_t imm = 0;
+            if (ld_dfo_decode_ldur_w(wcw[i], &rt, &rn, &imm) &&
+                rn == 1u && imm >= 0x07u && imm <= 0x3fu) {
+                g_w1x1_scale.off_wc_item = imm;
+                break;
+            }
+        }
+    }
 
     uintptr_t pad_wrap_rt = (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_PAD_WRAP];
     size_t pad_wrap_sz = (size_t)g_home_options.widget_scale_size[LD_WSCALE_PAD_WRAP];
@@ -1097,12 +1114,17 @@ static void ld_w1x1_decode_scale_helpers(void)
                 continue;
             }
             uintptr_t ts_args_pp = 0;
-            for (size_t m = (i1 > 4u ? i1 - 4u : 0); m < i1; m++) {
+            int ts_boxed_stack = 0;
+            for (size_t m = i0 + 1u; m < i1; m++) {
                 uint32_t reg = 0;
                 uintptr_t ppoff = 0;
                 size_t adv = 0;
                 if (ld_w1x1_decode_pp_load(pws, pn, m, &reg, &ppoff, &adv) && reg == 4u) {
                     ts_args_pp = ppoff;
+                }
+                /* [LEGACY-COMPAT] 检测旧版桌面（如 9261）对 [x15] 压入装箱 scale 参数的指令。 */
+                if ((pws[m] & 0xffc003e0u) == 0xf90001e0u) {
+                    ts_boxed_stack = 1;
                 }
             }
             uintptr_t pp_offs[2] = { 0, 0 };
@@ -1130,6 +1152,7 @@ static void ld_w1x1_decode_scale_helpers(void)
                 g_w1x1_scale.ctor_transform_scale = (void *)bl_tgt[k - 1];
                 g_w1x1_scale.alloc_overflow_box = (void *)bl_tgt[k];
                 g_w1x1_scale.ts_args_pp_off = ts_args_pp;
+                g_w1x1_scale.ts_scale_boxed_stack = ts_boxed_stack;
                 g_w1x1_scale.ob_align_pp_off = pp_offs[0];
                 g_w1x1_scale.ob_fit_pp_off = pp_offs[1];
                 g_w1x1_scale.off_ob_align = st_offs[0];
@@ -1194,10 +1217,10 @@ static void ld_w1x1_decode_scale_helpers(void)
                           g_w1x1_scale.phone_obx_rt != 0 &&
                           g_w1x1_scale.maml_obx_rt != 0);
 
-    ld_blog("OS4 widget scale decode ready=%d sb=%p(%zu,%zu,%zu) ts=%p/%p ob=%p(%zu,%zu,%zu,%zu,%zu) obx=%p/%p/%p maml_off=0x%zx",
+    ld_blog("OS4 widget scale decode ready=%d sb=%p(%zu,%zu,%zu) ts=%p/%p(boxed=%d) ob=%p(%zu,%zu,%zu,%zu,%zu) obx=%p/%p/%p maml_off=0x%zx",
             g_w1x1_scale.ready,
             g_w1x1_scale.alloc_sized_box, g_w1x1_scale.off_sb_w, g_w1x1_scale.off_sb_h, g_w1x1_scale.off_sb_child,
-            g_w1x1_scale.alloc_transform, g_w1x1_scale.ctor_transform_scale,
+            g_w1x1_scale.alloc_transform, g_w1x1_scale.ctor_transform_scale, g_w1x1_scale.ts_scale_boxed_stack,
             g_w1x1_scale.alloc_overflow_box, g_w1x1_scale.off_ob_align, g_w1x1_scale.off_ob_maxw,
             g_w1x1_scale.off_ob_maxh, g_w1x1_scale.off_ob_fit, g_w1x1_scale.off_ob_child,
             (void *)g_w1x1_scale.pad_obx_rt, (void *)g_w1x1_scale.phone_obx_rt, (void *)g_w1x1_scale.maml_obx_rt,
@@ -1265,7 +1288,16 @@ static uintptr_t ld_w1x1_wrap_scale_2x(struct ld_dart_context *c, uintptr_t chil
     if (!(tr & 1) || tr == c->x[22]) return 0;
     uint64_t ts_args_desc = *(const uint64_t *)(c->x[27] + g_w1x1_scale.ts_args_pp_off);
     uint64_t ts_args[8] = { 0, tr, sb_in, 0, ts_args_desc, 0, 0, 0 };
-    (void)ld_dart_call_raw_d0(c, g_w1x1_scale.ctor_transform_scale, ts_args, 2.0);
+    if (g_w1x1_scale.ts_scale_boxed_stack) {
+        /* [LEGACY-COMPAT] 旧版桌面（如 8.01.02.9261）：Transform.scale 要求装箱 Double 压入 Dart 栈 [x15]。 */
+        uintptr_t d_scale = (uintptr_t)ld_dart_call_raw(c, g_w1x1_scale.alloc_double_slow, args, 0);
+        if (!(d_scale & 1) || d_scale == c->x[22]) return 0;
+        double sv = 2.0;
+        memcpy((void *)(d_scale + 7), &sv, sizeof sv);
+        (void)ld_dart_call_raw(c, g_w1x1_scale.ctor_transform_scale, ts_args, d_scale);
+    } else {
+        (void)ld_dart_call_raw_d0(c, g_w1x1_scale.ctor_transform_scale, ts_args, 2.0);
+    }
 
     uintptr_t ob = (uintptr_t)ld_dart_call_raw(c, g_w1x1_scale.alloc_overflow_box, args, 0);
     if (!(ob & 1) || ob == c->x[22]) return 0;
@@ -1387,7 +1419,7 @@ __attribute__((used)) static int ld_w1x1_on_maml_obx(struct ld_dart_context *c)
     double h = ld_w1x1_read_boxed_double(
         c, (uintptr_t)ld_dart_call_raw(c, g_w1x1_scale_rt[LD_WSCALE_CONTAINER_HEIGHT], a_wc, 0), 0.0);
     uint32_t is_miui_bool = 0;
-    if (ld_read_heap(item + 0xfbu, &is_miui_bool, sizeof is_miui_bool) && !(is_miui_bool & 0x10u)) {
+    if (ld_read_heap(item + g_ld_off.item_widget_flags, &is_miui_bool, sizeof is_miui_bool) && !(is_miui_bool & 0x10u)) {
         uint64_t a_empty[8] = { 0 };
         double top_pad = ld_dart_call_raw_f64(c, g_w1x1_scale_rt[LD_WSCALE_MIUI_PADDING_TOP], a_empty, 0);
         if (isfinite(top_pad) && top_pad > 0.0 && top_pad < h) h -= top_pad;
@@ -1413,11 +1445,6 @@ __attribute__((used)) static int ld_w1x1_on_wrap_stack_bg(struct ld_dart_context
     uintptr_t wrapped = ld_w1x1_wrap_scale_2x(c, c->x[3], cw, ch);
     if (wrapped) {
         c->x[3] = wrapped;
-        static unsigned logged;
-        if (__atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) < 8u) {
-            ld_blog("OS4 widget scale stack_bg 2x: box=%.1fx%.1f -> child=%.1fx%.1f",
-                    cw, ch, cw * 0.5, ch * 0.5);
-        }
     }
     return 0;
 }
@@ -1498,6 +1525,7 @@ __attribute__((used)) static int ld_w1x1_on_maml_push_update_scale(struct ld_dar
         return 1;
     }
 
+    /* [LEGACY-COMPAT] 未匹配到 MamlController.updateScale 时的旧版回退：伪造原始 span 调用 pushUpdateScale。 */
     int64_t saved_sx = ld_heap_i64(item, g_ld_off.item_span_x);
     int64_t saved_sy = ld_heap_i64(item, g_ld_off.item_span_y);
     g_w1x1_in_maml_push = 1;
@@ -1531,10 +1559,6 @@ __attribute__((used)) static int ld_w1x1_on_maml_update_scale(struct ld_dart_con
     int64_t tsw = (int64_t)c->x[2];
     if (tsw > 0) {
         c->x[2] = (uint64_t)(tsw / 2);
-    }
-    static unsigned logged_us;
-    if (__atomic_fetch_add(&logged_us, 1u, __ATOMIC_RELAXED) < 8u) {
-        ld_blog("OS4 maml updateScale halved: w=%.1f h=%.1f tsw=%lld", w_px, h_px, (long long)c->x[2]);
     }
     return 0;
 }

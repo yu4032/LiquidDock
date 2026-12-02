@@ -104,7 +104,7 @@ __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context 
     int raw_dir=ld_grid_direction(c,c->x[2]);
     /* layout_memory slots: 0=landscape(g_grid_cols x g_grid_rows), 1=portrait; ld_grid_direction is 1=landscape, 0=portrait. */
     int direction=(raw_dir==0 || raw_dir==1)?(1-raw_dir):-1;
-    int livecols=(int)ld_heap_i64(c->x[2],0x1b),liverows=(int)ld_heap_i64(c->x[2],0x23);
+    int livecols=(int)ld_heap_i64(c->x[2],g_ld_off.gc_cols),liverows=(int)ld_heap_i64(c->x[2],g_ld_off.gc_rows);
     if(g_grid_cols>0 && g_grid_rows>0 && g_grid_cols!=g_grid_rows) {
         if(livecols==g_grid_cols && liverows==g_grid_rows) direction=0;
         else if(livecols==g_grid_rows && liverows==g_grid_cols) direction=1;
@@ -130,8 +130,8 @@ __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context 
     }
     int init_state = __atomic_load_n(&g_initial_restore, __ATOMIC_ACQUIRE);
     int initial = init_state==1 && direction==g_initial_direction
-            && ld_heap_i64(c->x[2],0x1b)==g_initial_columns
-            && ld_heap_i64(c->x[2],0x23)==g_initial_rows;
+            && ld_heap_i64(c->x[2],g_ld_off.gc_cols)==g_initial_columns
+            && ld_heap_i64(c->x[2],g_ld_off.gc_rows)==g_initial_rows;
     if (g_layout_hooks_ready && init_state == 1 && !initial && livecols > 0 && liverows > 0 &&
         (livecols != g_initial_columns || liverows != g_initial_rows || direction != g_initial_direction)) {
         __atomic_store_n(&g_initial_restore, 0, __ATOMIC_RELEASE);
@@ -146,31 +146,22 @@ __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context 
          * publish the fully loaded layout through the vendor's save callbacks. */
         int64_t oldcols=stale_old ? prev_cols
             : (square ? (g_grid_cols<LD_LAYOUT_MAX_DIM ? g_grid_cols+1 : g_grid_cols-1)
-                      : ld_heap_i64(c->x[2],0x23));
-        int64_t oldrows=stale_old ? prev_rows : (square?g_grid_rows:ld_heap_i64(c->x[2],0x1b));
+                      : ld_heap_i64(c->x[2],g_ld_off.gc_rows));
+        int64_t oldrows=stale_old ? prev_rows : (square?g_grid_rows:ld_heap_i64(c->x[2],g_ld_off.gc_cols));
         if (!ld_dart_is_ro_addr(receiver)) {
             memcpy((void *)(receiver+7),&oldcols,8); memcpy((void *)(receiver+15),&oldrows,8);
         }
         if(initial) __atomic_store_n(&g_initial_restore, 2, __ATOMIC_RELEASE);
         ld_blog("vendor layout transaction requested direction=%d initial=%d stale_old=%d",direction,initial,stale_old);
     }
-    ld_blog("orientation fields old=%lld,%lld new=%lld,%lld late=%x,%x sentinel=%llx",
-            (long long)ld_heap_i64(receiver, 7), (long long)ld_heap_i64(receiver, 15),
-            (long long)ld_heap_i64(c->x[2], 27), (long long)ld_heap_i64(c->x[2], 35),
-            ld_heap_u32(receiver, 27), ld_heap_u32(receiver, 31),
-            (unsigned long long)ld_heap_i64(c->x[27], 0x40));
 }
 __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
 {
     g_restore_ready=0;
     if(!g_layout_hooks_ready || !g_page_fields.layout) return;
-    ld_blog("process-screen args=%llx,%llx,%lld,%llx,%lld",
-            (unsigned long long)c->x[1], (unsigned long long)c->x[2],
-            (long long)c->x[3], (unsigned long long)c->x[4], (long long)c->x[5]);
     uintptr_t list = ld_heap_pointer(c, c->x[2], g_page_fields.rx_value);
     int n = (int32_t)ld_heap_u32(list, 0xb) >> 1;
     uintptr_t data = ld_heap_pointer(c, list, 0xf);
-    ld_blog("process-screen list=%llx n=%d data=%llx", (unsigned long long)list, n, (unsigned long long)data);
     struct ld_layout_item *source=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *source);
     struct ld_layout_item *target=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *target);
     uintptr_t *cells=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *cells), *models=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *models);
@@ -192,9 +183,9 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
             if(cont!=-100 && cont!=-104) goto done;
             if(!list_cont) list_cont=cont;
             else if(cont!=list_cont) goto done;
-            source[count]=(struct ld_layout_item){ld_heap_i64(model,7),ld_heap_i64(model,0x2f),
+            source[count]=(struct ld_layout_item){ld_heap_i64(model,g_ld_off.item_id),ld_heap_i64(model,g_ld_off.item_screen),
                 (int)ld_heap_i64(cell,0xb),(int)ld_heap_i64(cell,0x13),
-                (int)ld_heap_i64(model,0x1f),(int)ld_heap_i64(model,0x27)};
+                (int)ld_heap_i64(model,g_ld_off.item_span_x),(int)ld_heap_i64(model,g_ld_off.item_span_y)};
             cells[count]=cell; models[count]=model; count++;
         }
     }

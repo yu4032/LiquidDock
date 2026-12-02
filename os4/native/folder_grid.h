@@ -237,6 +237,7 @@ static uintptr_t ld_resolve_folder_entry(const ld_lib_info *lib, size_t sym_idx,
         if (via_out) *via_out = "strict-no-sym";
         return 0;
     }
+    /* [LEGACY-COMPAT] 未下发 folder_grid_targets 符号时的旧版 AOT 指纹回退路径。 */
     if (via_out) *via_out = "aot";
     return ld_find_aot_pattern(lib, hint_vaddr, pat, pat_words);
 }

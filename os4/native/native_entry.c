@@ -841,22 +841,11 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
         }
         if (!fv_fn) fv_fn=ld_find_aot_pattern(lib,0x1059398u,flutter_view_pat,16);
         if(fv_fn) {
-            size_t probed_awid = ld_probe_dart_field_off(fv_fn + 0x28u, 0x48u, 0x80u, 0x140u, 0);
-            if (probed_awid) {
-                int32_t delta = (int32_t)probed_awid - 0xcb;
-                g_rv_props_app_widget_off = probed_awid;
-                g_rv_props_unique_id_off = (size_t)(0xc7 + delta);
-                g_rv_props_view_id_off = (size_t)(0xc3 + delta);
-                g_rv_props_bg_override_off = (size_t)(0xeb + delta);
-                g_rv_props_bg_default_off = (size_t)(0xd7 + delta);
-            }
             int rc=api->hook((void *)fv_fn,(void *)repl_flutter_view_apply,
                     &g_orig_flutter_view_apply);
             if(rc==0 && g_orig_flutter_view_apply && ld_pin_code_pages_soft(fv_fn,16)) {
                 g_rv_hook_installed=true;
-                ld_blog("OS4 RemoteViews component hook installed at %p (awid=0x%zx vid=0x%zx bg=0x%zx/0x%zx)",
-                        (void *)fv_fn, g_rv_props_app_widget_off, g_rv_props_view_id_off,
-                        g_rv_props_bg_override_off, g_rv_props_bg_default_off);
+                ld_blog("OS4 RemoteViews component hook installed at %p",(void *)fv_fn);
             } else {
                 ld_blog("OS4 RemoteViews component hook failed rc=%d",(int)rc);
             }
@@ -881,19 +870,10 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
         }
         if (!fv_bg_fn) fv_bg_fn=ld_find_aot_pattern(lib,0x17f5580u,flutter_view_bg_pat,16);
         if(fv_bg_fn && executable_range(fv_bg_fn, 0x60u)) {
-            int found_bg = 0;
-            for (size_t off = 0; off < 0x50u; off += 4u) {
-                uint32_t insn = *(const uint32_t *)(fv_bg_fn + off);
-                if ((insn & 0x3bc00c00u) == 0x38400000u) {
-                    int32_t imm9 = (int32_t)((insn >> 12) & 0x1ffu);
-                    if (imm9 & 0x100) imm9 -= 512;
-                    if (imm9 >= 0x80 && imm9 <= 0x140) {
-                        if (found_bg == 0) g_rv_props_bg_override_off = (size_t)imm9;
-                        else { g_rv_props_bg_default_off = (size_t)imm9; break; }
-                        found_bg++;
-                    }
-                }
-            }
+            size_t bg_ov = ld_probe_dart_field_off(fv_bg_fn, 0x50u, 0x80u, 0x180u, 0);
+            size_t bg_df = ld_probe_dart_field_off(fv_bg_fn, 0x50u, 0x80u, 0x180u, 1);
+            if (bg_ov) g_rv_props_bg_override_off = bg_ov;
+            if (bg_df) g_rv_props_bg_default_off = bg_df;
             int rc=api->hook((void *)fv_bg_fn,(void *)repl_flutter_view_bg,
                     &g_orig_flutter_view_bg);
             if(rc==0 && g_orig_flutter_view_bg && ld_pin_code_pages_soft(fv_bg_fn,16)) {
@@ -902,20 +882,25 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
             }
         }
         if (g_home_options.rv_extra_targets_present) {
-            /* Probe visibility, textColor, textColorStateList, imageColor, viewId, uniqueId */
+            /* Probe all FlutterView / TextView / ImageView field offsets dynamically from symbols. */
             uintptr_t probe_vis = 0, probe_tc = 0, probe_stc = 0, probe_ic = 0;
             size_t v = 0;
             if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[3], &probe_vis) &&
-                (v = ld_probe_dart_field_off(probe_vis, 0x38u, 0x20u, 0x140u, 0)) != 0) {
+                (v = ld_probe_dart_field_off(probe_vis, 0x38u, 0x20u, 0x180u, 0)) != 0) {
                 g_rv_props_visibility_off = v;
             }
-            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[4], &probe_tc) &&
-                (v = ld_probe_dart_field_off(probe_tc, 0x38u, 0x40u, 0x400u, 0)) != 0) {
-                g_rv_text_color_off = v;
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[5], &probe_stc)) {
+                if ((v = ld_probe_dart_field_off(probe_stc, 0x58u, 0x40u, 0x400u, 0)) != 0) {
+                    g_rv_text_color_off = v;
+                }
+                if ((v = ld_probe_dart_field_off(probe_stc, 0x58u, 0x40u, 0x400u, 1)) != 0) {
+                    g_rv_text_csl_off = v;
+                }
             }
-            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[5], &probe_stc) &&
-                (v = ld_probe_dart_field_off(probe_stc, 0x58u, 0x40u, 0x400u, 1)) != 0) {
-                g_rv_text_csl_off = v;
+            if (!g_rv_text_color_off &&
+                ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[4], &probe_tc) &&
+                (v = ld_probe_dart_field_off(probe_tc, 0x90u, 0x40u, 0x400u, 0)) != 0) {
+                g_rv_text_color_off = v;
             }
             if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[6], &probe_ic) &&
                 (v = ld_probe_dart_field_off(probe_ic, 0x80u, 0x40u, 0x400u, 0)) != 0) {
@@ -924,27 +909,34 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
             if (g_home_options.rv_extra_target_count >= 9u) {
                 uintptr_t probe_vid = 0, probe_uid = 0;
                 if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[7], &probe_vid) &&
-                    (v = ld_probe_dart_field_off(probe_vid, 0x48u, 0x40u, 0x140u, 0)) != 0) {
+                    (v = ld_probe_dart_field_off(probe_vid, 0x48u, 0x40u, 0x180u, 0)) != 0) {
                     g_rv_props_view_id_off = v;
                 }
                 if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[8], &probe_uid) &&
-                    (v = ld_probe_dart_field_off(probe_uid, 0x48u, 0x40u, 0x140u, 0)) != 0) {
+                    (v = ld_probe_dart_field_off(probe_uid, 0x48u, 0x40u, 0x180u, 0)) != 0) {
                     g_rv_props_unique_id_off = v;
                 }
             }
             if (g_home_options.rv_extra_target_count >= 12u) {
                 uintptr_t probe_par = 0, probe_lp = 0, probe_el = 0;
                 if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[9], &probe_par) &&
-                    (v = ld_probe_dart_field_off(probe_par, 0x38u, 0x20u, 0x140u, 0)) != 0) {
+                    (v = ld_probe_dart_field_off(probe_par, 0x38u, 0x20u, 0x180u, 0)) != 0) {
                     g_rv_props_parent_off = v;
                 }
                 if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[10], &probe_lp) &&
-                    (v = ld_probe_dart_field_off(probe_lp, 0x38u, 0x20u, 0x140u, 0)) != 0) {
+                    (v = ld_probe_dart_field_off(probe_lp, 0x38u, 0x20u, 0x180u, 0)) != 0) {
                     g_rv_props_lp_off = v;
                 }
                 if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[11], &probe_el) &&
-                    (v = ld_probe_dart_field_off(probe_el, 0x38u, 0x20u, 0x140u, 0)) != 0) {
+                    (v = ld_probe_dart_field_off(probe_el, 0x38u, 0x20u, 0x180u, 0)) != 0) {
                     g_rv_props_elevation_off = v;
+                }
+            }
+            if (g_home_options.rv_extra_target_count >= 13u) {
+                uintptr_t probe_awid = 0;
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.rv_extra_vaddr[12], &probe_awid) &&
+                    (v = ld_probe_dart_field_off(probe_awid, 0x48u, 0x40u, 0x180u, 0)) != 0) {
+                    g_rv_props_app_widget_off = v;
                 }
             }
             uintptr_t fn_txt = 0, fn_clk = 0, fn_img = 0;
@@ -964,8 +956,12 @@ static void ld_install_os4_widget_hooks(const struct native_api *api, const ld_l
                 int rc = api->hook((void *)fn_img, (void *)repl_flutter_image_build, &g_orig_flutter_image_build);
                 ok_img = (rc == 0 && g_orig_flutter_image_build && ld_pin_code_pages_soft(fn_img, 16));
             }
-            ld_blog("OS4 RemoteViews extra hooks txt=%d clk=%d img=%d (vis=0x%zx tc=0x%zx csl=0x%zx ic=0x%zx)",
-                    ok_txt, ok_clk, ok_img, g_rv_props_visibility_off, g_rv_text_color_off,
+            ld_blog("OS4 RemoteViews extra hooks txt=%d clk=%d img=%d "
+                    "(awid=0x%zx vid=0x%zx uid=0x%zx par=0x%zx lp=0x%zx el=0x%zx vis=0x%zx tc=0x%zx csl=0x%zx ic=0x%zx)",
+                    ok_txt, ok_clk, ok_img,
+                    g_rv_props_app_widget_off, g_rv_props_view_id_off, g_rv_props_unique_id_off,
+                    g_rv_props_parent_off, g_rv_props_lp_off, g_rv_props_elevation_off,
+                    g_rv_props_visibility_off, g_rv_text_color_off,
                     g_rv_text_csl_off, g_rv_img_color_off);
         }
     }
@@ -1942,7 +1938,9 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_dart_offsets_decode(&lib, g_home_options.home_opt_targets_present,
                            g_home_options.home_opt_vaddr, g_home_options.home_opt_size,
                            g_home_options.layout_extra_targets_present,
-                           g_home_options.layout_extra_vaddr, g_home_options.layout_extra_size);
+                           g_home_options.layout_extra_vaddr, g_home_options.layout_extra_size,
+                           g_home_options.widget_scale_targets_present,
+                           g_home_options.widget_scale_vaddr, g_home_options.widget_scale_size);
     if (g_ld_off.grid_ctrl_global_off && !g_grid_ctrl_offset) {
         g_grid_ctrl_offset = g_ld_off.grid_ctrl_global_off;
     }
@@ -2659,19 +2657,7 @@ static void *trace_thread(void *unused)
                 ld_blog("OS4 glass pipeline %s calls=%u",labels[i],now);
             }
         }
-        if(!light_sample_reported && (g_os4_pipeline_mask & (1u<<3))) {
-            unsigned state=__atomic_load_n(&g_os4_light_sample_status,__ATOMIC_ACQUIRE);
-            if(state==2) {
-                light_sample_reported=1;
-                ld_blog("OS4 glass light sample register=x%d doubles=%.4f,%.4f,%.4f,%.4f,%.4f (diagnostic, semantic unknown)",
-                    g_os4_light_sample_register,g_os4_light_sample_fields[0],
-                    g_os4_light_sample_fields[1],g_os4_light_sample_fields[2],
-                    g_os4_light_sample_fields[3],g_os4_light_sample_fields[4]);
-            } else if(__atomic_load_n(&g_os4_light_sample_attempts,__ATOMIC_RELAXED)>=12) {
-                light_sample_reported=1;
-                ld_blog("OS4 glass light sample unavailable: 12 applyTo calls inspected; no plausible 5-double record");
-            }
-        }
+        (void)light_sample_reported;
         usleep(500000);
     }
     return NULL;

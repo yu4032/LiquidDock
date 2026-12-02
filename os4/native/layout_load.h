@@ -66,12 +66,7 @@ static int ld_read_dto_item_ex(struct ld_dart_context *c,uintptr_t dto,struct ld
     if(!(dto&1)) return 0;
     uint32_t header=ld_heap_u32(dto,(size_t)-1);
     uint32_t cid=(header>>12)&0xfffff;
-    uint32_t size_tag=(header>>8)&0xf;
-    static unsigned logged_dto_cid=0;
-    if(__atomic_fetch_add(&logged_dto_cid,1u,__ATOMIC_RELAXED)<5u) {
-        ld_blog("layout DTO item: dto=%p header=0x%x cid=0x%x size_tag=%u",(void*)dto,header,cid,size_tag);
-    }
-    /* ItemInfoDto: 8604 was 0xf26. Allow 0xf26 or valid CID > 0x100 */
+    /* [LEGACY-COMPAT] ItemInfoDto CID：旧版 8.01.02.8604 为 0xf26，新版按有效 CID (>0x100) 放行。 */
     if(cid!=0xf26 && cid<0x100) return 0;
     int64_t id=ld_dto_number(c,dto,7),container=ld_dto_number(c,dto,0x2b);
     if(id<0 || container==INT64_MIN) return 0;
@@ -99,7 +94,6 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     uintptr_t list=c->x[2];
     int n=(int32_t)ld_heap_u32(list,0xb)/2;
     uintptr_t data=ld_heap_pointer(c,list,0xf);
-    ld_blog("load-items list cid=%x n=%d data=%llx grid=%dx%d",ld_heap_u32(list,(size_t)-1)>>12&0xfffff,n,(unsigned long long)data,g_load_columns,g_load_rows);
     if(n<0 || n>LD_LAYOUT_MAX_ITEMS || !data || (ld_heap_u32(list,(size_t)-1)>>12&0xfffff)!=LD_CID_GROWABLE_LIST) return;
     /* Active GOC geometry wins over filter calls for inactive configurations.
      * During cold boot both orientations may be enumerated after GOC is ready. */

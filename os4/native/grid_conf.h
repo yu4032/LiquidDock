@@ -255,8 +255,8 @@ struct ld_grid_conf {
     size_t rv_size[2];
     int rv_extra_targets_present;
     size_t rv_extra_target_count;
-    uint64_t rv_extra_vaddr[12];
-    size_t rv_extra_size[12];
+    uint64_t rv_extra_vaddr[16];
+    size_t rv_extra_size[16];
     int big_folder_enabled;
     int big_folder_align_icon;
     int big_folder_title_enabled;
@@ -883,7 +883,7 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                 } else if (strcmp(key, "rv_extra_targets") == 0) {
                     size_t n = 1;
                     for (const char *q = val; *q; q++) if (*q == ',') n++;
-                    if (c.rv_extra_targets_present || (n != 7u && n != 9u && n != 12u) ||
+                    if (c.rv_extra_targets_present || (n != 7u && n != 9u && n != 12u && n != 13u) ||
                         !ld_grid_parse_aot_targets_max(val, c.rv_extra_vaddr, c.rv_extra_size, n, 65536)) {
                         bad=1; break;
                     }
@@ -1123,9 +1123,8 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     ws_seen |= 1u << 26;
                 } else if (strcmp(key, "workstation_allapps_list_padding_target") == 0) {
-                    /* Legacy config compatibility: this hook was never reached
-                     * by the active app-drawer grid. Accept and discard its
-                     * old target so an upgrade does not invalidate all settings. */
+                    /* [LEGACY-COMPAT] 旧版配置键兼容：原 app-drawer 列表 padding hook 已废弃，
+                     * 接受并丢弃该键以防旧配置在升级后整份失效。 */
                     uint64_t ignored_vaddr = 0;
                     size_t ignored_size = 0;
                     if ((ws_seen & (1u << 27)) ||

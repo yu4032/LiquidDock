@@ -325,7 +325,7 @@ static inline int ld_ws_direction(const struct ld_ws_ctx *c)
     uintptr_t controller = ld_get_grid_controller(&dc);
     if (controller) {
         uintptr_t rx = ld_heap_pointer(&dc, controller, ld_get_grid_rx_offset());
-        uintptr_t grid = rx ? ld_heap_pointer(&dc, rx, 0x13) : 0;
+        uintptr_t grid = rx ? ld_heap_pointer(&dc, rx, g_ld_off.rx_value) : 0;
         if (grid) {
             int dir = ld_grid_direction(&dc, grid);
             if (dir == 0 || dir == 1) {
@@ -620,6 +620,32 @@ __attribute__((used)) static void ld_ws_post_indicator_pos(struct ld_ws_ctx *c)
     memcpy((void *)(offset_obj + 0xf), &dy, 8);
 }
 
+static size_t g_ws_layout_dw_off = 0;
+static size_t g_ws_layout_mb_off = 0;
+
+static void ld_ws_decode_dock_layout_offsets(uintptr_t fn, size_t sz)
+{
+    if (!fn || sz < 0x30u || !executable_range(fn, sz)) return;
+    const uint32_t *w = (const uint32_t *)fn;
+    size_t n = sz / 4u;
+    if (n > 32u) n = 32u;
+    uint32_t layout_rn = 32u;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t rt = 0, rn = 0;
+        size_t imm = 0;
+        if (!ld_dfo_decode_ldur_d(w[i], &rt, &rn, &imm)) continue;
+        if (rn == 29u || imm < 0x07u || imm > 0x7fu) continue;
+        if (layout_rn == 32u) {
+            layout_rn = rn;
+            g_ws_layout_dw_off = imm;
+        } else if (rn == layout_rn && imm != g_ws_layout_dw_off) {
+            g_ws_layout_mb_off = imm;
+            break;
+        }
+    }
+    ld_blog("ws_dock_layout_offsets: dw=%#zx mb=%#zx", g_ws_layout_dw_off, g_ws_layout_mb_off);
+}
+
 __attribute__((used)) static void ld_ws_on_dock_build_content(struct ld_ws_ctx *c)
 {
     uintptr_t layout = (uintptr_t)c->x[2];
@@ -627,12 +653,15 @@ __attribute__((used)) static void ld_ws_on_dock_build_content(struct ld_ws_ctx *
     struct ld_dart_context dc;
     memcpy(dc.x, c->x, sizeof(dc.x));
     double dw = 0.0, mb = 0.0;
-    if (ld_read_heap(layout + 7, &dw, sizeof dw) && isfinite(dw) && dw > 100.0 && dw < 8192.0) {
+    if (g_ws_layout_dw_off &&
+        ld_read_heap(layout + g_ws_layout_dw_off, &dw, sizeof dw) &&
+        isfinite(dw) && dw > 100.0 && dw < 8192.0) {
         uint64_t bits = 0;
         memcpy(&bits, &dw, sizeof bits);
         __atomic_store_n(&g_ws_device_width_bits, bits, __ATOMIC_RELAXED);
     }
-    if (!ld_read_heap(layout + 0x17, &mb, sizeof mb) || !isfinite(mb)) return;
+    if (!g_ws_layout_mb_off ||
+        !ld_read_heap(layout + g_ws_layout_mb_off, &mb, sizeof mb) || !isfinite(mb)) return;
     static uintptr_t last_layout;
     static double last_orig_mb;
     if (layout != last_layout) {
@@ -657,17 +686,10 @@ __attribute__((used)) static void ld_ws_on_dock_build_content(struct ld_ws_ctx *
     static double s_prev_new_mb = -9999.0;
     if (mb != s_prev_new_mb) {
         s_prev_new_mb = mb;
-        double d43=0, d4b=0, d53=0, d5b=0, d63=0;
-        ld_read_heap(layout + 0x43, &d43, 8);
-        ld_read_heap(layout + 0x4b, &d4b, 8);
-        ld_read_heap(layout + 0x53, &d53, 8);
-        ld_read_heap(layout + 0x5b, &d5b, 8);
-        ld_read_heap(layout + 0x63, &d63, 8);
-        ld_blog("ws_dock_build_content: orig_mb=%.1f new_mb=%.1f taskbar=%d v_off=%.1f ext=(%.1f,%.1f,%.1f,%.1f,%.1f)",
-                orig_mb, mb, g_home_options.ws.taskbar_mode, g_home_options.ws.dock_v_offset,
-                d43, d4b, d53, d5b, d63);
+        ld_blog("ws_dock_build_content: orig_mb=%.1f new_mb=%.1f taskbar=%d v_off=%.1f",
+                orig_mb, mb, g_home_options.ws.taskbar_mode, g_home_options.ws.dock_v_offset);
     }
-    memcpy((void *)(layout + 0x17), &mb, sizeof mb);
+    memcpy((void *)(layout + g_ws_layout_mb_off), &mb, sizeof mb);
 }
 
 __attribute__((used)) static void ld_ws_post_dock_build_content(struct ld_ws_ctx *c)
@@ -1138,6 +1160,9 @@ static void ld_workstation_install(const struct native_api *api, ld_lib_info *li
         if (!ld_vaddr_to_runtime(lib, g_home_options.workstation_vaddr[specs[i].idx], &fn)) continue;
         if (sz < 24 || !executable_range(fn, sz)) continue;
         if (specs[i].check_safe && !ld_hook_site_safe(fn, specs[i].label)) continue;
+        if (specs[i].idx == 5u) {
+            ld_ws_decode_dock_layout_offsets(fn, sz);
+        }
         if (api->hook((void *)fn, specs[i].repl, specs[i].orig) == 0) {
             ok_count++;
         }

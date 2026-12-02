@@ -198,11 +198,6 @@ __attribute__((used)) static void ld_post_sc_dim_site(struct ld_ws_ctx *c, size_
     if (is_dock) {
         ratio = ld_dock_icon_ratio(&is_laptop, &pct);
     } else if (container > 0) {
-        static unsigned skip_logs;
-        if (skip_logs++ < 8u) {
-            ld_blog("dock_icon_size: sc[%zu] skip folder item container=%lld",
-                    idx, (long long)container);
-        }
         return;
     } else {
         ratio = ld_ws_icon_ratio(&pct);

@@ -369,6 +369,7 @@ static int ld_maml_install(const struct native_api *api)
             if(strstr(maps,LD_MAML_SDK_PATH) && sscanf(maps,"%lx-%*lx %4s %lx",&start,perms,&off)==3 && off==0) {base=(uintptr_t)start;break;}
         }
         fclose(f); if(!base) return 0;
+        /* [LEGACY-COMPAT] dynsym 动态符号解析不可用时的旧版固定偏移回退路径。 */
         target=base+LD_MAML_INIT_OFFSET;
         target_size=LD_MAML_INIT_SIZE;
         ld_blog("MAML target fallback offset 0x%lx -> %p", (unsigned long)LD_MAML_INIT_OFFSET, (void *)target);
