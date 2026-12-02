@@ -19,6 +19,9 @@
   <a href="https://github.com/user-attachments/assets/cca03437-d897-45ed-adcc-149d07f1c7f6"><img width="680" alt="桌面总览" src="https://github.com/user-attachments/assets/cca03437-d897-45ed-adcc-149d07f1c7f6" /></a>
 </p>
 
+
+<img width="3008" height="1880" alt="Screenshot_2026-12-02-12-36-10-325_com miui home" src="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414" />
+
 <details>
 <summary><strong>更多效果展示</strong></summary>
 
