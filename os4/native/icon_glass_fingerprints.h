@@ -223,4 +223,12 @@ static const uint32_t ld_pat_getstream_add[26] = {
     0xa8c179fdu, 0xd65f03c0u,
 };
 
+/* PlatformDispatcher._beginFrame (0x8fd5c4, 10 words) — runs on UI isolate before build(). */
+#define LD_ICON_GLASS_BEGIN_FRAME_START 0x8fd5c4u
+static const uint32_t ld_pat_begin_frame[10] = {
+    0xa9bf79fdu, 0xaa0f03fdu, 0xd100e1efu, 0xf81e83a2u,
+    0xb842f020u, 0x8b1c8000u, 0xf81f03a0u, 0xb8433023u,
+    0x8b1c8063u, 0xf81f83a3u,
+};
+
 #endif

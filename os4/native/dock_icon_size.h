@@ -199,15 +199,10 @@ static inline double ld_sc_select_ratio(int64_t container, int *is_dock_out,
 
 __attribute__((used)) static void ld_post_dock_calc_scaled(struct ld_ws_ctx *c)
 {
-    if (!c) return;
-    double ratio = ld_dock_icon_ratio(NULL, NULL);
-    if (ratio == 1.0) return;
-    double orig = 0.0;
-    memcpy(&orig, &c->ret_d0, sizeof(double));
-    if (!isfinite(orig) || orig <= 10.0 || orig > 500.0) return;
-    double adj = orig * ratio;
-    if (!isfinite(adj) || adj <= 10.0 || adj > 500.0) return;
-    memcpy(&c->ret_d0, &adj, sizeof(double));
+    /* calcScaledIconSize(avail_w) already receives the slot width scaled by
+     * _getItemActualWidth; multiplying its output by ratio again double-scales
+     * Dock containers (ratio^2) and overflows squeezed portrait slots. */
+    (void)c;
 }
 
 __attribute__((used)) static void ld_pre_sc_dim_site(struct ld_ws_ctx *c, size_t idx)
@@ -316,6 +311,59 @@ __attribute__((naked, used)) static void name(void) { \
     ); \
 }
 
+#define LD_DIS_GATED_SC_VSYNC(name, inner, gate, orig) \
+__attribute__((naked, used)) static void name(void) { \
+    __asm__ volatile( \
+        "adrp x17, g_dock_size_dirty\n" \
+        "add  x17, x17, :lo12:g_dock_size_dirty\n" \
+        "ldar w16, [x17]\n" \
+        "cbz  w16, 2f\n" \
+        "stlr wzr, [x17]\n" \
+        "stp x0,  x1,  [sp, #-16]!\n" \
+        "stp x2,  x3,  [sp, #-16]!\n" \
+        "stp x4,  x5,  [sp, #-16]!\n" \
+        "stp x6,  x7,  [sp, #-16]!\n" \
+        "stp q0,  q1,  [sp, #-32]!\n" \
+        "stp q2,  q3,  [sp, #-32]!\n" \
+        "stp q4,  q5,  [sp, #-32]!\n" \
+        "stp q6,  q7,  [sp, #-32]!\n" \
+        "stp x14, x15, [sp, #-16]!\n" \
+        "stp x19, x20, [sp, #-16]!\n" \
+        "stp x21, x22, [sp, #-16]!\n" \
+        "stp x23, x24, [sp, #-16]!\n" \
+        "stp x25, x26, [sp, #-16]!\n" \
+        "stp x27, x28, [sp, #-16]!\n" \
+        "stp x29, x30, [sp, #-16]!\n" \
+        "mov x0, sp\n" \
+        "bl  ld_icon_refresh_cached_rx_from_regs\n" \
+        "ldp x29, x30, [sp], #16\n" \
+        "ldp x27, x28, [sp], #16\n" \
+        "ldp x25, x26, [sp], #16\n" \
+        "ldp x23, x24, [sp], #16\n" \
+        "ldp x21, x22, [sp], #16\n" \
+        "ldp x19, x20, [sp], #16\n" \
+        "ldp x14, x15, [sp], #16\n" \
+        "ldp q6,  q7,  [sp], #32\n" \
+        "ldp q4,  q5,  [sp], #32\n" \
+        "ldp q2,  q3,  [sp], #32\n" \
+        "ldp q0,  q1,  [sp], #32\n" \
+        "ldp x6,  x7,  [sp], #16\n" \
+        "ldp x4,  x5,  [sp], #16\n" \
+        "ldp x2,  x3,  [sp], #16\n" \
+        "ldp x0,  x1,  [sp], #16\n" \
+        "2:\n" \
+        "adrp x16, " #gate "\n" \
+        "add  x16, x16, :lo12:" #gate "\n" \
+        "ldar w16, [x16]\n" \
+        "cbz  w16, 1f\n" \
+        "b    " #inner "\n" \
+        "1:\n" \
+        "adrp x16, " #orig "\n" \
+        "ldr  x16, [x16, :lo12:" #orig "]\n" \
+        "br   x16\n" \
+    ); \
+}
+
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_icon_scale, ld_post_dock_icon_scale, g_orig_dock_icon_scale)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_w, ld_post_dock_item_dim, g_orig_dock_item_w)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_h, ld_post_dock_item_dim, g_orig_dock_item_h)
@@ -331,8 +379,8 @@ LD_DIS_GATED_SC_DIM(repl_sc_dim_0, repl_sc_dim_0_inner, g_sc_dim_active, g_orig_
 LD_DIS_GATED_SC_DIM(repl_sc_dim_1, repl_sc_dim_1_inner, g_sc_dim_active, g_orig_sc_dim_1)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_2, repl_sc_dim_2_inner, g_sc_dim_active, g_orig_sc_dim_2)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_3, repl_sc_dim_3_inner, g_sc_dim_active, g_orig_sc_dim_3)
-LD_DIS_GATED_SC_DIM(repl_sc_vsync_0, repl_sc_vsync_0_inner, g_sc_dim_active, g_orig_sc_vsync_0)
-LD_DIS_GATED_SC_DIM(repl_sc_vsync_1, repl_sc_vsync_1_inner, g_sc_dim_active, g_orig_sc_vsync_1)
+LD_DIS_GATED_SC_VSYNC(repl_sc_vsync_0, repl_sc_vsync_0_inner, g_sc_dim_active, g_orig_sc_vsync_0)
+LD_DIS_GATED_SC_VSYNC(repl_sc_vsync_1, repl_sc_vsync_1_inner, g_sc_dim_active, g_orig_sc_vsync_1)
 
 /* Verify ShortCutCommonMixin.launcherIconWidth/Height prologue and decode
  * ctrl_info_off, info_container_off & cached field offset. */

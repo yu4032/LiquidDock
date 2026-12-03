@@ -1543,6 +1543,18 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
                         (void *)g_getstream_add_rt);
             }
         }
+        if (g_getstream_add_rt && !g_orig_icon_glass_begin_frame && !g_home_options.hook_safety_enabled) {
+            uintptr_t bf_rt = ld_find_aot_pattern(lib, LD_ICON_GLASS_BEGIN_FRAME_START,
+                    ld_pat_begin_frame, sizeof(ld_pat_begin_frame) / sizeof(ld_pat_begin_frame[0]));
+            if (bf_rt && ld_pin_code_pages_soft(bf_rt, 16)) {
+                void *backup = NULL;
+                if (api->hook((void *)bf_rt, (void *)repl_icon_glass_begin_frame, &backup) == 0 && backup) {
+                    g_orig_icon_glass_begin_frame = backup;
+                    ld_blog("icon glass beginFrame hook installed at %p (vaddr 0x%lx)",
+                            (void *)bf_rt, (unsigned long)(bf_rt - lib->elf_base));
+                }
+            }
+        }
     }
     if(g_icon_glass_installed && g_home_options.glass_icon_corner > 0.0 && !g_icon_glass_radius_installed) {
         struct { uintptr_t site; void *replace; void **orig; } rad[] = {

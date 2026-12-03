@@ -269,6 +269,62 @@ static void ld_hotseat_cache_rx(struct ld_dart_context *c, uintptr_t owner)
     }
 }
 
+static volatile uint32_t g_dock_size_dirty __attribute__((used));
+
+/* regs layout: [0]=x29, [1]=x30(ret_pc), [2]=x27, [3]=x28, [4]=x25, [5]=x26,
+ *              [6]=x23, [7]=x24, [8]=x21, [9]=x22, [10]=x19, [11]=x20, [12]=x14, [13]=x15 */
+static void ld_call_dart_2_gc_safe(uintptr_t fn, uintptr_t arg1, uintptr_t arg2,
+                                   const uint64_t *regs)
+{
+    if (!fn || !arg1 || !arg2 || !regs) return;
+    volatile uint64_t args[4] = { fn, arg1, arg2, (uint64_t)(uintptr_t)regs };
+    register volatile uint64_t *a __asm__("x9") = args;
+    __asm__ volatile(
+        "stp x19, x20, [sp, #-16]!\n"
+        "stp x21, x22, [sp, #-16]!\n"
+        "stp x23, x24, [sp, #-16]!\n"
+        "stp x25, x26, [sp, #-16]!\n"
+        "stp x27, x28, [sp, #-16]!\n"
+        "stp x29, x30, [sp, #-16]!\n"
+        "stp d8,  d9,  [sp, #-16]!\n"
+        "stp d10, d11, [sp, #-16]!\n"
+        "stp d12, d13, [sp, #-16]!\n"
+        "stp d14, d15, [sp, #-16]!\n"
+        "ldr x10, [%[a], #24]\n"
+        "ldp x29, x11, [x10, #0]\n"
+        "ldp x27, x28, [x10, #16]\n"
+        "ldp x25, x26, [x10, #32]\n"
+        "ldp x23, x24, [x10, #48]\n"
+        "ldp x21, x22, [x10, #64]\n"
+        "ldp x19, x20, [x10, #80]\n"
+        "ldr x15, [x10, #104]\n"
+        "stp x29, x11, [x15, #-16]!\n"
+        "mov x29, x15\n"
+        "ldr x16, [%[a], #0]\n"
+        "ldp x1,  x2,  [%[a], #8]\n"
+        "blr x16\n"
+        "ldp x29, x11, [x15], #16\n"
+        "ldp d14, d15, [sp], #16\n"
+        "ldp d12, d13, [sp], #16\n"
+        "ldp d10, d11, [sp], #16\n"
+        "ldp d8,  d9,  [sp], #16\n"
+        "ldp x29, x30, [sp], #16\n"
+        "ldp x27, x28, [sp], #16\n"
+        "ldp x25, x26, [sp], #16\n"
+        "ldp x23, x24, [sp], #16\n"
+        "ldp x21, x22, [sp], #16\n"
+        "ldp x19, x20, [sp], #16\n"
+        : [a] "+r"(a)
+        :
+        : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8",
+          "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
+          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+          "memory", "cc"
+    );
+}
+
 static int ld_icon_refresh_cached_rx(struct ld_dart_context *c)
 {
     if (!g_getstream_add_rt) return 0;
@@ -290,6 +346,85 @@ static int ld_icon_refresh_cached_rx(struct ld_dart_context *c)
     return refreshed;
 }
 
+__attribute__((used)) static void ld_icon_refresh_cached_rx_from_regs(const uint64_t *regs)
+{
+    if (!g_getstream_add_rt || !regs) return;
+    struct ld_dart_context fake_c;
+    fake_c.x[26] = regs[5];
+    fake_c.x[27] = regs[2];
+    fake_c.x[28] = regs[3];
+    int refreshed = 0;
+    for (int i = 0; i < LD_HOTSEAT_RX_MAX; i++) {
+        uintptr_t rx = g_hotseat_rx_cache[i].rx;
+        if (!rx) continue;
+        if ((rx & 7u) != 1u || ld_icon_owner_class_id(rx) != g_hotseat_rx_cache[i].rx_cid) {
+            g_hotseat_rx_cache[i].rx = 0;
+            continue;
+        }
+        uintptr_t subject = ld_heap_pointer(&fake_c, rx, g_off_rx_subject);
+        uintptr_t val = ld_heap_pointer(&fake_c, rx, g_off_rx_val);
+        if (!subject || !val) continue;
+        if ((subject & 7u) != 1u || ld_icon_owner_class_id(subject) != g_hotseat_rx_cache[i].subj_cid) continue;
+        ld_call_dart_2_gc_safe(g_getstream_add_rt, subject, val, regs);
+        refreshed++;
+    }
+    if (refreshed > 0) {
+        static unsigned logs;
+        if (logs++ < 8u) {
+            ld_blog("icon glass refreshed %d cached rx listeners", refreshed);
+        }
+    }
+}
+
+static void *g_orig_icon_glass_begin_frame __attribute__((used));
+
+__attribute__((naked, used)) static void repl_icon_glass_begin_frame(void)
+{
+    __asm__ volatile(
+        "adrp x17, g_dock_size_dirty\n"
+        "add  x17, x17, :lo12:g_dock_size_dirty\n"
+        "ldar w16, [x17]\n"
+        "cbz  w16, 1f\n"
+        "stlr wzr, [x17]\n"
+        "stp x0,  x1,  [sp, #-16]!\n"
+        "stp x2,  x3,  [sp, #-16]!\n"
+        "stp x4,  x5,  [sp, #-16]!\n"
+        "stp x6,  x7,  [sp, #-16]!\n"
+        "stp q0,  q1,  [sp, #-32]!\n"
+        "stp q2,  q3,  [sp, #-32]!\n"
+        "stp q4,  q5,  [sp, #-32]!\n"
+        "stp q6,  q7,  [sp, #-32]!\n"
+        "stp x14, x15, [sp, #-16]!\n"
+        "stp x19, x20, [sp, #-16]!\n"
+        "stp x21, x22, [sp, #-16]!\n"
+        "stp x23, x24, [sp, #-16]!\n"
+        "stp x25, x26, [sp, #-16]!\n"
+        "stp x27, x28, [sp, #-16]!\n"
+        "stp x29, x30, [sp, #-16]!\n"
+        "mov x0, sp\n"
+        "bl  ld_icon_refresh_cached_rx_from_regs\n"
+        "ldp x29, x30, [sp], #16\n"
+        "ldp x27, x28, [sp], #16\n"
+        "ldp x25, x26, [sp], #16\n"
+        "ldp x23, x24, [sp], #16\n"
+        "ldp x21, x22, [sp], #16\n"
+        "ldp x19, x20, [sp], #16\n"
+        "ldp x14, x15, [sp], #16\n"
+        "ldp q6,  q7,  [sp], #32\n"
+        "ldp q4,  q5,  [sp], #32\n"
+        "ldp q2,  q3,  [sp], #32\n"
+        "ldp q0,  q1,  [sp], #32\n"
+        "ldp x6,  x7,  [sp], #16\n"
+        "ldp x4,  x5,  [sp], #16\n"
+        "ldp x2,  x3,  [sp], #16\n"
+        "ldp x0,  x1,  [sp], #16\n"
+        "1:\n"
+        "adrp x16, g_orig_icon_glass_begin_frame\n"
+        "ldr  x16, [x16, :lo12:g_orig_icon_glass_begin_frame]\n"
+        "br   x16\n"
+    );
+}
+
 __attribute__((used)) static void ld_icon_record_dock_size(struct ld_dart_context *c)
 {
     double d = 0.0;
@@ -298,7 +433,11 @@ __attribute__((used)) static void ld_icon_record_dock_size(struct ld_dart_contex
     /* Only record the dock icon size. Do NOT call back into Dart (g_getstream_add_rt)
      * from inside LD_DART_OBSERVER: Dart code can trim/zero CSP pages or trigger GC,
      * corrupting callee-saved registers and retained Rx heap pointers. */
+    double prev = ld_icon_get_dock_size();
     ld_icon_store_dock_size(d);
+    if (prev > 1.0 && fabs(d - prev) > 0.25) {
+        __atomic_store_n(&g_dock_size_dirty, 1u, __ATOMIC_RELEASE);
+    }
     (void)ld_icon_refresh_cached_rx;
 }
 
@@ -425,6 +564,12 @@ __attribute__((used)) static void ld_icon_adjust_native_size(struct ld_dart_cont
         }
     }
     double min_s = (d113 > 0.0 && d10f > 0.0) ? ((d113 < d10f) ? d113 : d10f) : 1.0;
+    double prev_dim = 0.0, prev_scale = 1.0;
+    double cur_dim = (width < height) ? width : height;
+    if (ld_icon_lookup_size(owner, &prev_dim, &prev_scale) &&
+        prev_dim > 1.0 && cur_dim > 1.0 && fabs(cur_dim - prev_dim) > 0.25) {
+        __atomic_store_n(&g_dock_size_dirty, 1u, __ATOMIC_RELEASE);
+    }
     ld_icon_cache_size(owner, width, height, min_s);
 }
 
