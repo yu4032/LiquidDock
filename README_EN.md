@@ -89,7 +89,7 @@ An LSPosed module for **HyperOS 4 / HyperOS 3** tablets that customizes the home
 | HyperOS | **HyperOS 4 (OS4)** / **HyperOS 3 (3.0.307+)** | `OS4.0.3.0.XAOCNXM` |
 | Android | Android 13+ (`minSdk = 33`) | Android 17 (SDK `37`) |
 | Architecture | `arm64-v8a` (16KB page-aligned) | `arm64-v8a` |
-| System Launcher | • **OS4**: Flutter/Dart + Rust AOT<br>• **OS3**: `release-4.50.x.x` | `RELEASE-8.01.02.8583` / `8602` / `9239` |
+| System Launcher | • **OS4**: Flutter/Dart + Rust AOT<br>• **OS3**: `release-4.50.x.x` | `RELEASE-8.01.02.8583` / `8602` / `9239` / `8.01.03.308` |
 | Framework & Root | LSPosed (libxposed API 102) + Root (`su`) | LSPosed `v2.2.1` + Zygisk Next `1.5.3` |
 
 ## Quick Start
@@ -110,6 +110,65 @@ An LSPosed module for **HyperOS 4 / HyperOS 3** tablets that customizes the home
 4. Open **LiquidDock4** to enable and customize features.
 
 > **Tip**: After updating or clearing Launcher data, tap **Restart Launcher** in the app to re-sync native settings. If safe mode is triggered, you can exit it manually from the app.
+
+## Building from Source
+
+> **Important**: `./gradlew assembleDebug` alone does **not** bundle `libliquiddock4.so`. You must compile the OS4 native library, inject it into the APK as an uncompressed `STORED` entry with **16 KiB page alignment**, and re-sign with `--alignment-preserved true`; otherwise LSPosed will fail with `libliquiddock4.so not found`.
+
+### Prerequisites
+
+- **JDK 17+** and **Android SDK** (with `build-tools` / `apksigner` supporting `--alignment-preserved`)
+- **Android NDK** (NDK 27 / 28 verified; configurable via `ANDROID_NDK_HOME`)
+- **Python 3**
+
+### Build & Package Steps (Debug)
+
+```bash
+# 1. Build the OS4 native backend (outputs os4/out/libliquiddock4.so)
+bash os4/native/build.sh
+
+# 2. Build the base Debug APK
+./gradlew assembleDebug
+
+# 3. Package libliquiddock4.so with 16 KiB page alignment
+python3 os4/tools/package_native.py \
+  build/outputs/apk/debug/LiquidDock-debug.apk \
+  os4/out/libliquiddock4.so \
+  os4/out/LiquidDock4-unsigned.apk
+
+# 4. Sign with the public debug keystore (V2 only, alignment preserved)
+TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+"$TOOLS/apksigner" sign \
+  --ks signing/hellovoid-debug.keystore \
+  --ks-key-alias hellovoid-debug \
+  --ks-pass pass:hellovoid-debug \
+  --key-pass pass:hellovoid-debug \
+  --v1-signing-enabled false \
+  --v2-signing-enabled true \
+  --alignment-preserved true \
+  --out os4/out/LiquidDock-os4-debug.apk \
+  os4/out/LiquidDock4-unsigned.apk
+
+# 5. Verify signature and native entry alignment/SHA-256
+"$TOOLS/apksigner" verify --verbose --print-certs os4/out/LiquidDock-os4-debug.apk
+python3 os4/tools/verify_installer.py \
+  os4/out/LiquidDock-os4-debug.apk \
+  os4/out/libliquiddock4.so
+```
+
+Install the signed APK:
+
+```bash
+adb install -r os4/out/LiquidDock-os4-debug.apk
+```
+
+Run unit tests:
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+> See [docs/release-signing.md](docs/release-signing.md) for release signing details.
 
 ## Documentation
 

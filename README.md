@@ -92,7 +92,7 @@
 | HyperOS 版本 | **HyperOS 4（OS4）** / **HyperOS 3（3.0.307+）** | `OS4.0.3.0.XAOCNXM` |
 | Android 版本 | Android 13+（`minSdk = 33`） | Android 17（SDK `37`） |
 | 架构 | `arm64-v8a`（支持 16KB 页面对齐） | `arm64-v8a` |
-| 系统桌面 | • **OS4**：Flutter/Dart + Rust AOT 桌面<br>• **OS3**：`release-4.50.x.x` | `RELEASE-8.01.02.8583` / `8602` / `9239` |
+| 系统桌面 | • **OS4**：Flutter/Dart + Rust AOT 桌面<br>• **OS3**：`release-4.50.x.x` | `RELEASE-8.01.02.8583` / `8602` / `9239` / `8.01.03.308` |
 | 框架与权限 | 支持 libxposed API 102 的 LSPosed + Root（`su`） | LSPosed `v2.2.1` + Zygisk Next `1.5.3` |
 
 ## 快速开始
@@ -113,6 +113,65 @@
 4. 打开 **LiquidDock4** 按需开启功能并调整参数。
 
 > **提示**：更新或清空过桌面数据后，建议在模块内点击「重启系统桌面」以重新同步配置；若触发安全模式，可在模块内手动退出。
+
+## 本地构建
+
+> **注意**：`./gradlew assembleDebug` 生成的 APK **不包含** `libliquiddock4.so`。OS4 原生后端需先独立编译，再通过打包脚本按 **16 KiB 页对齐 + 未压缩 STORED** 注入并签名，否则 LSPosed 会报错 `libliquiddock4.so not found`。
+
+### 环境要求
+
+- **JDK 17+**、**Android SDK**（含 `build-tools` 与 `apksigner`，需支持 `--alignment-preserved`）
+- **Android NDK**（已验证 NDK 27 / 28，可通过 `ANDROID_NDK_HOME` 指定）
+- **Python 3**
+
+### 构建与打包步骤（Debug）
+
+```bash
+# 1. 编译 OS4 Native 库（产出 os4/out/libliquiddock4.so）
+bash os4/native/build.sh
+
+# 2. 构建基础 Debug APK
+./gradlew assembleDebug
+
+# 3. 将 libliquiddock4.so 按 16 KiB 对齐打包进 APK
+python3 os4/tools/package_native.py \
+  build/outputs/apk/debug/LiquidDock-debug.apk \
+  os4/out/libliquiddock4.so \
+  os4/out/LiquidDock4-unsigned.apk
+
+# 4. 使用公开调试密钥进行 V2 签名（保留对齐）
+TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+"$TOOLS/apksigner" sign \
+  --ks signing/hellovoid-debug.keystore \
+  --ks-key-alias hellovoid-debug \
+  --ks-pass pass:hellovoid-debug \
+  --key-pass pass:hellovoid-debug \
+  --v1-signing-enabled false \
+  --v2-signing-enabled true \
+  --alignment-preserved true \
+  --out os4/out/LiquidDock-os4-debug.apk \
+  os4/out/LiquidDock4-unsigned.apk
+
+# 5. 校验 APK 签名与 Native 库对齐/哈希
+"$TOOLS/apksigner" verify --verbose --print-certs os4/out/LiquidDock-os4-debug.apk
+python3 os4/tools/verify_installer.py \
+  os4/out/LiquidDock-os4-debug.apk \
+  os4/out/libliquiddock4.so
+```
+
+安装构建产物到设备：
+
+```bash
+adb install -r os4/out/LiquidDock-os4-debug.apk
+```
+
+运行单元测试：
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+> Release 签名与密钥规范请参阅 [docs/release-signing.md](docs/release-signing.md)。
 
 ## 相关文档
 
