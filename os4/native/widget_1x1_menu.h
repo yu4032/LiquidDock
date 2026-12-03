@@ -1620,9 +1620,28 @@ __attribute__((used)) static int ld_w1x1_on_maml_corner_radius(struct ld_dart_co
                     ld_w1x1_is_enlarged_item(c, item, &osx, &osy));
     if (!(override_dp > 0.0) && !enlarged) return 0;
 
-    g_w1x1_in_maml_corner_radius = 1;
     uint64_t args[8] = { c->x[0], ctrl, c->x[2], c->x[3], c->x[4], c->x[5], c->x[6], c->x[7] };
-    double r = ld_dart_call_raw_f64(c, g_orig_w1x1_maml_corner_radius, args, 0);
+    double r = 0.0;
+    if (enlarged && item && osx == 1 && osy == 1 && !ld_dart_is_ro_addr(item)) {
+        int64_t saved_sx = ld_heap_i64(item, g_ld_off.item_span_x);
+        int64_t saved_sy = ld_heap_i64(item, g_ld_off.item_span_y);
+        g_w1x1_in_maml_corner_radius = 1;
+        memcpy((void *)(item + g_ld_off.item_span_x), &osx, sizeof osx);
+        memcpy((void *)(item + g_ld_off.item_span_y), &osy, sizeof osy);
+        double r_1x1 = ld_dart_call_raw_f64(c, g_orig_w1x1_maml_corner_radius, args, 0);
+        memcpy((void *)(item + g_ld_off.item_span_x), &saved_sx, sizeof saved_sx);
+        memcpy((void *)(item + g_ld_off.item_span_y), &saved_sy, sizeof saved_sy);
+        g_w1x1_in_maml_corner_radius = 0;
+        if (isfinite(r_1x1) && r_1x1 >= 23.5) {
+            /* Circular 1x1 MAML widget: preserve full circle in the halved 2x2 box. */
+            r = r_1x1 * 2.0;
+            memcpy(c->q[0], &r, sizeof r);
+            return 1;
+        }
+    }
+
+    g_w1x1_in_maml_corner_radius = 1;
+    r = ld_dart_call_raw_f64(c, g_orig_w1x1_maml_corner_radius, args, 0);
     g_w1x1_in_maml_corner_radius = 0;
     if (override_dp > 0.0 && isfinite(r) && r > 0.0 && r < 55.0) {
         r = override_dp;

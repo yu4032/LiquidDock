@@ -819,7 +819,8 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
         min_glass_dim >= 80.0f && max_glass_dim <= 340.0f && fabsf(eff_gx - eff_gy) < 12.0f) {
         target_corner_px = b->small_folder_corner_px;
     }
-    if (target_corner_px > 0.0f) {
+    if (target_corner_px > 0.0f &&
+        !(kind == LD_GLASS_KIND_WIDGET && gz >= min_glass_dim * 0.45f)) {
         float cr_px = fminf(target_corner_px, min_glass_dim * 0.5f);
         ld_write_f32(ubo, 0x18u, cr_px);
     }
