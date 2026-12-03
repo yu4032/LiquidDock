@@ -296,6 +296,17 @@ data class Os4MainScreenOptions(
             }
             add(GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.BACKLIT_ENABLED))
             add(GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.OUTER_SHADOW_ENABLED))
+            listOf(
+                GlassEdgeEffects.DOCK,
+                GlassEdgeEffects.WIDGET,
+                GlassEdgeEffects.FOLDER,
+            ).forEach { edgeScope ->
+                GlassEdgeEffects.KEYS.forEach { key ->
+                    val k = GlassEdgeEffects.key(edgeScope, key)
+                    add(k)
+                    if (key.storageMode() == ConfigKey.StorageMode.DP_TENTHS) add("${k}_tenths")
+                }
+            }
             add(ConfigSchema.Glass.OS4_NATIVE_OVERRIDES.name())
             add(ConfigSchema.Glass.OS4_DOCK_GLASS_CUSTOM.name())
             add(ConfigSchema.Glass.OS4_DOCK_GLASS_OVERRIDES.name())
@@ -400,18 +411,28 @@ data class Os4MainScreenOptions(
                 val dividerEnabled = boolean(ConfigSchema.Divider.ENABLED)
                 val glassEnabled = boolean(ConfigSchema.Glass.ENABLED)
                 val softGlassEnabled = boolean(ConfigSchema.Glass.SOFT_GLASS_ENABLED)
+                fun edgeEffectScope(scope: String): String? = when (scope) {
+                    com.hellovoid.liquiddock.ScopedGlassOptics.DOCK -> GlassEdgeEffects.DOCK
+                    com.hellovoid.liquiddock.ScopedGlassOptics.WIDGET -> GlassEdgeEffects.WIDGET
+                    com.hellovoid.liquiddock.ScopedGlassOptics.LARGE_FOLDER -> GlassEdgeEffects.FOLDER
+                    else -> null
+                }
                 fun collectPrismalMap(scope: String?): Map<String, Double> = buildMap {
                     val scopedSet = scope?.let { com.hellovoid.liquiddock.ScopedGlassOptics.keysForScope(it).toSet() }
+                    val edgeScope = scope?.let(::edgeEffectScope)
                     for (spec in prismalSpecs) {
-                        if (scope != null && spec.configKey !in scopedSet!! &&
-                            spec.configKey != ConfigSchema.Glass.PRISMAL_SHOW_NORMALS) continue
-                        val name = if (scope == null) {
-                            spec.configKey.name()
-                        } else if (spec.configKey == ConfigSchema.Glass.PRISMAL_SHOW_NORMALS) {
-                            com.hellovoid.liquiddock.ScopedGlassOptics.normalsKey(scope)
-                        } else {
-                            @Suppress("UNCHECKED_CAST")
-                            com.hellovoid.liquiddock.ScopedGlassOptics.key(scope, spec.configKey as ConfigKey<Int>)
+                        val isScopedOptic = scope != null && spec.configKey in scopedSet!!
+                        val isScopedEdge = edgeScope != null && spec.configKey in GlassEdgeEffects.KEYS
+                        val isNormals = scope != null && spec.configKey == ConfigSchema.Glass.PRISMAL_SHOW_NORMALS
+                        if (scope != null && !isScopedOptic && !isScopedEdge && !isNormals) continue
+                        val name = when {
+                            scope == null -> spec.configKey.name()
+                            isNormals -> com.hellovoid.liquiddock.ScopedGlassOptics.normalsKey(scope)
+                            isScopedEdge -> GlassEdgeEffects.key(edgeScope!!, spec.configKey)
+                            else -> {
+                                @Suppress("UNCHECKED_CAST")
+                                com.hellovoid.liquiddock.ScopedGlassOptics.key(scope, spec.configKey as ConfigKey<Int>)
+                            }
                         }
                         val tenthsName = "${name}_tenths"
                         if (spec.isBool) {

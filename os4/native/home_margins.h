@@ -279,8 +279,8 @@ static int ld_hm_decode_current_config_fields(uintptr_t cc, size_t bytes)
     found_ctrl = found_ctrl && !ambiguous_ctrl;
     found_rx = found_rx && !ambiguous_rx;
     g_hm_ctrl_offset = found_ctrl ? ctrl : 0;
-    g_grid_ctrl_offset = g_hm_ctrl_offset;
-    g_grid_rx_offset = found_rx ? rx : 0;
+    if (found_ctrl) g_grid_ctrl_offset = g_hm_ctrl_offset;
+    if (found_rx) g_grid_rx_offset = rx;
     ld_blog("home margin currentConfig semantic decode ctrl=%s0x%lx rx=%s0x%lx",
             found_ctrl ? "" : "unavailable/", (unsigned long)g_hm_ctrl_offset,
             found_rx ? "" : "unavailable/", (unsigned long)g_grid_rx_offset);

@@ -2062,7 +2062,9 @@ static void install_grid_hook_unlocked(const struct native_api *api)
             ld_blog("home widget observer skipped: site scan miss hook=%p alloc=%p", (void *)hw_hook, (void *)hw_alloc);
         }
     }
-    if (g_home_options.widget_geometry_targets_present && g_home_options.widget_prevent_stretch_enabled) {
+    if (g_home_options.widget_geometry_targets_present &&
+        g_home_options.widget_prevent_stretch_enabled &&
+        !g_orig_home_widget_height && !g_orig_home_widget_content && !g_orig_home_widget_spec) {
         uintptr_t height_fn = 0, content_fn = 0, spec_fn = 0;
         uintptr_t height_site = 0, height_alloc = 0, content_site = 0, spec_site = 0;
         if (ld_vaddr_to_runtime(&lib, g_home_options.widget_geometry_vaddr[0], &height_fn) &&
@@ -2566,6 +2568,8 @@ static void install_grid_hook(const struct native_api *api) {
             || g_home_options.ws_dock_icon_size_percent != 100
             || g_home_options.glass_enabled || g_home_options.soft_glass_enabled
             || g_home_options.prismal.continuous_corners
+            || g_home_options.prismal.widget_corner > 0.0
+            || g_home_options.widget_prevent_stretch_enabled
             || g_home_options.hide_mirror_shortcut
             || g_home_options.widget_overrides || g_home_options.recents_blur_percent != 100
             || g_home_options.allapps_blur_percent != 100

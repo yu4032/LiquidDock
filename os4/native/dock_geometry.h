@@ -148,19 +148,21 @@ static void *g_orig_dock_container_height __attribute__((used));
 static void *g_orig_dock_window_height __attribute__((used));
 static inline double ld_dock_effective_height_delta(struct ld_dart_context *c)
 {
-    if (__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED) &&
-        g_home_options.ws.dock_custom && g_home_options.ws.taskbar_mode &&
-        g_home_options.ws.dock_height != 0.0) {
-        return g_home_options.ws.dock_height;
-    }
-    if (g_home_options.dock.enabled && ld_dock_active(c)) {
-        double dh = g_home_options.dock.height > 0.0 ? g_home_options.dock.height : 0.0;
-        if (g_home_options.dock_icon_size_percent > 100) {
-            dh += 58.1 * ((double)(g_home_options.dock_icon_size_percent - 100) / 100.0);
+    if (__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) {
+        if (g_home_options.ws.dock_custom && g_home_options.ws.taskbar_mode &&
+            g_home_options.ws.dock_height != 0.0) {
+            return g_home_options.ws.dock_height;
         }
-        return dh;
+        return 0.0;
     }
-    return 0.0;
+    if (!g_hook_pin_ok || !ld_dock_active(c)) return 0.0;
+    double dh = (g_home_options.dock.enabled && g_home_options.dock.height > 0.0)
+        ? g_home_options.dock.height
+        : 0.0;
+    if (g_home_options.icon_size_enabled && g_home_options.dock_icon_size_percent > 100) {
+        dh += 58.1 * ((double)(g_home_options.dock_icon_size_percent - 100) / 100.0);
+    }
+    return dh;
 }
 __attribute__((used)) static void ld_observe_dock_container_height(struct ld_dart_context *c)
 {
@@ -206,20 +208,25 @@ __attribute__((used)) static void ld_on_dock_pad_height(struct ld_dart_context *
             g_home_options.ws.dock_height > 0.0 && isfinite(g_home_options.ws.dock_height)) {
             need = orig_h + g_home_options.ws.dock_height;
         }
-    } else if (g_hook_pin_ok && g_home_options.dock.enabled) {
-        double dh = g_home_options.dock.height > 0.0 ? g_home_options.dock.height : 0.0;
-        double icon_extra = g_home_options.dock_icon_size_percent > 100
+    } else if (g_hook_pin_ok) {
+        double dh = (g_home_options.dock.enabled && g_home_options.dock.height > 0.0)
+            ? g_home_options.dock.height
+            : 0.0;
+        double icon_extra = (g_home_options.icon_size_enabled &&
+                             g_home_options.dock_icon_size_percent > 100)
             ? 58.1 * ((double)(g_home_options.dock_icon_size_percent - 100) / 100.0)
             : 0.0;
         if (dh > 0.0 || icon_extra > 0.0) {
             need = fmax(need, orig_h + dh + icon_extra);
         }
-        uint64_t bg_bits = __atomic_load_n(&g_dock_last_norm_bg_h_bits, __ATOMIC_RELAXED);
-        if (bg_bits) {
-            double bg_h = 0.0;
-            memcpy(&bg_h, &bg_bits, sizeof bg_h);
-            if (isfinite(bg_h) && bg_h > need && bg_h < 320.0) {
-                need = bg_h;
+        if (g_home_options.dock.enabled) {
+            uint64_t bg_bits = __atomic_load_n(&g_dock_last_norm_bg_h_bits, __ATOMIC_RELAXED);
+            if (bg_bits) {
+                double bg_h = 0.0;
+                memcpy(&bg_h, &bg_bits, sizeof bg_h);
+                if (isfinite(bg_h) && bg_h > need && bg_h < 320.0) {
+                    need = bg_h;
+                }
             }
         }
     }
@@ -244,14 +251,15 @@ __attribute__((used)) static void ld_on_dock_bg_sync(struct ld_dart_context *c)
             !ld_read_heap(size + 0xf, &sh, sizeof sh) ||
             !ld_read_heap(params + 0xb, &cr, sizeof cr)) return;
         static uintptr_t s_last_norm_size;
+        static uintptr_t s_last_norm_params;
         static double s_last_norm_w, s_last_norm_h;
-        if (size == s_last_norm_size && fabs(sw - s_last_norm_w) < 0.01 && fabs(sh - s_last_norm_h) < 0.01) {
-            return;
-        }
+        int size_done = (size == s_last_norm_size &&
+                         fabs(sw - s_last_norm_w) < 0.01 &&
+                         fabs(sh - s_last_norm_h) < 0.01);
         double nw = sw + o->width, nh = sh + o->height, nr = cr + o->corner;
         if (!isfinite(nw) || !isfinite(nh) || !isfinite(nr) || nw < 1.0 || nh < 1.0) return;
         if (o->corner != 0.0 && nr < 1.0) nr = 1.0;
-        if (!ld_ws_is_const_ro(size)) {
+        if (!size_done && !ld_ws_is_const_ro(size)) {
             memcpy((void *)(size + 7), &nw, sizeof nw);
             memcpy((void *)(size + 0xf), &nh, sizeof nh);
             s_last_norm_size = size;
@@ -261,8 +269,10 @@ __attribute__((used)) static void ld_on_dock_bg_sync(struct ld_dart_context *c)
             memcpy(&nh_bits, &nh, sizeof nh_bits);
             __atomic_store_n(&g_dock_last_norm_bg_h_bits, nh_bits, __ATOMIC_RELAXED);
         }
-        if (o->corner != 0.0 && !ld_ws_is_const_ro(params)) {
+        if (o->corner != 0.0 && (!size_done || params != s_last_norm_params) &&
+            !ld_ws_is_const_ro(params)) {
             memcpy((void *)(params + 0xb), &nr, sizeof nr);
+            s_last_norm_params = params;
         }
         return;
     }

@@ -42,7 +42,8 @@ static void ld_widget_resize_install(const struct native_api *api, ld_lib_info *
     if (state || !api || !api->hook || !lib) return;
     if (access(LD_WIDGET_RESIZE_MARKER, F_OK) != 0 &&
         !g_home_options.widget_overrides &&
-        !(g_home_options.glass_enabled && g_home_options.glass_widgets)) {
+        !((g_home_options.glass_enabled || g_home_options.soft_glass_enabled) &&
+          g_home_options.glass_widgets)) {
         state = 2;
         return;
     }

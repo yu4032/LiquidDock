@@ -359,8 +359,8 @@ struct ld_grid_conf {
     size_t folder_open_fix_size[6];
     int dock_icon_size_target_present;
     size_t dock_icon_size_target_count;
-    uint64_t dock_icon_size_vaddr[8];
-    size_t dock_icon_size_size[8];
+    uint64_t dock_icon_size_vaddr[12];
+    size_t dock_icon_size_size[12];
     int folder_preview_dim_present;
     uint64_t folder_preview_dim_vaddr[2];
     size_t folder_preview_dim_size[2];
@@ -1179,7 +1179,7 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                 } else if (strcmp(key, "dock_icon_size_target") == 0) {
                     size_t n = 1;
                     for (const char *q = val; *q; q++) if (*q == ',') n++;
-                    if (n > 8 || (extra_seen & (1u << 1)) ||
+                    if (n > 12 || (extra_seen & (1u << 1)) ||
                         !ld_grid_parse_aot_targets_max(val, c.dock_icon_size_vaddr,
                                                        c.dock_icon_size_size, n, 4096)) {
                         bad=1; break;

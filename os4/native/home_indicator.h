@@ -16,7 +16,7 @@ static void *g_orig_home_indicator __attribute__((used));
 
 __attribute__((used)) static void ld_observe_home_indicator(struct ld_dart_context *c)
 {
-    if (g_grid_cols <= 0 || g_count_cols <= 0 || !g_hook_pin_ok) return;
+    if (!g_hook_pin_ok) return;
     uintptr_t controller = ld_get_grid_controller(c);
     if (!controller) return;
     uintptr_t rx=ld_heap_pointer(c,controller,ld_get_grid_rx_offset());

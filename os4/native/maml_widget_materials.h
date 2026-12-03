@@ -281,7 +281,9 @@ static void ld_maml_init_replacement(const void *request)
     }
     int matched=0;
     size_t map_count=0;
-    if(is_widget && (g_home_options.widget_overrides || (g_home_options.glass_enabled && g_home_options.glass_widgets))) {
+    if(is_widget && (g_home_options.widget_overrides ||
+                     ((g_home_options.glass_enabled || g_home_options.soft_glass_enabled) &&
+                      g_home_options.glass_widgets))) {
         pthread_mutex_lock(&g_widget_materials_lock);
         matched=ld_widget_match(source,shadow_path,sizeof shadow_path);
         map_count=g_widget_map_count;

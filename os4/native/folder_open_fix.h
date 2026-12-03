@@ -755,26 +755,38 @@ __attribute__((used)) static void ld_fof_on_cal_pos_mid(struct ld_dart_context *
     }
 }
 
+static __thread struct ld_fof_geom g_fof_calc_geom[LD_WS_SHADOW_MAX];
+static __thread uint8_t g_fof_calc_geom_valid[LD_WS_SHADOW_MAX];
+
 __attribute__((used)) static void ld_fof_pre_calc_pos_x(struct ld_ws_ctx *w) {
+    uint32_t slot = (g_ws_shadow_depth - 1u) & (LD_WS_SHADOW_MAX - 1u);
+    g_fof_calc_geom_valid[slot] = 0u;
     struct ld_dart_context ctx;
     ld_fof_ws_to_dart(w, &ctx);
     (void)ld_fof_read_or_sync_cols(&ctx, true);
+
+    uintptr_t cling = (uintptr_t)w->x[1];
+    if (!ld_fof_ptr_ok(cling, &ctx)) return;
+    uintptr_t fgvc = ld_fof_uncompress(*(const uint32_t *)(cling + g_fof.cling_fgvc_off), ctx.x[28]);
+    if (!ld_fof_ptr_ok(fgvc, &ctx)) return;
+    if (ld_fof_compute_geom(&ctx, fgvc, -1.0, 0.0, 0.0, &g_fof_calc_geom[slot]) &&
+        g_fof_calc_geom[slot].scaled && g_fof_calc_geom[slot].cols > 0) {
+        g_fof_calc_geom_valid[slot] = 1u;
+    }
 }
 __attribute__((used)) static void ld_fof_post_calc_pos_x(struct ld_ws_ctx *w) {
+    uint32_t slot = g_ws_shadow_depth & (LD_WS_SHADOW_MAX - 1u);
+    if (!g_fof_calc_geom_valid[slot]) return;
+    struct ld_fof_geom g = g_fof_calc_geom[slot];
+    g_fof_calc_geom_valid[slot] = 0u;
+
     struct ld_dart_context ctx;
     ld_fof_ws_to_dart(w, &ctx);
 
     uintptr_t off_obj = (uintptr_t)w->ret_x0;
-    uintptr_t cling = (uintptr_t)w->x[1];
     int64_t idx = (int64_t)w->x[2]; /* unboxed int64 cell index */
     if (!ld_fof_ptr_ok(off_obj, &ctx) || ld_dart_is_ro_addr(off_obj) ||
-        !ld_fof_ptr_ok(cling, &ctx) || idx < 0) return;
-
-    uintptr_t fgvc = ld_fof_uncompress(*(const uint32_t *)(cling + g_fof.cling_fgvc_off), ctx.x[28]);
-    if (!ld_fof_ptr_ok(fgvc, &ctx)) return;
-
-    struct ld_fof_geom g;
-    if (!ld_fof_compute_geom(&ctx, fgvc, -1.0, 0.0, 0.0, &g) || !g.scaled || g.cols <= 0) return;
+        idx < 0 || !g.scaled || g.cols <= 0) return;
 
     int64_t col = idx % g.cols;
     int64_t row = idx / g.cols;
@@ -799,7 +811,10 @@ __attribute__((used)) static void ld_fof_post_refresh_cached(struct ld_ws_ctx *w
     ld_fof_ws_to_dart(w, &ctx);
 
     uintptr_t anim = (uintptr_t)w->x[1];
-    if (!ld_fof_ptr_ok(anim, &ctx)) return;
+    if (!ld_fof_ptr_ok(anim, &ctx) || anim == (uintptr_t)w->x[22]) return;
+    uint32_t anim_hdr = 0;
+    if (!ld_read_heap(anim - 1u, &anim_hdr, sizeof anim_hdr) ||
+        ((anim_hdr >> 12) & 0xfffffu) < 0x20u) return;
 
     uintptr_t cw_box = ld_fof_uncompress(*(const uint32_t *)(anim + g_fof.anim_cell_w_off), ctx.x[28]);
     uintptr_t ch_box = ld_fof_uncompress(*(const uint32_t *)(anim + g_fof.anim_cell_h_off), ctx.x[28]);
@@ -834,8 +849,8 @@ LD_WS_POST_OBSERVER(repl_fof_cell_w, ld_fof_post_cell_w, g_orig_fof_cell_w)
 LD_WS_POST_OBSERVER(repl_fof_cell_h, ld_fof_post_cell_h, g_orig_fof_cell_h)
 LD_WS_POST_OBSERVER(repl_fof_calibrate_h, ld_fof_post_calibrate_h, g_orig_fof_calibrate_h)
 LD_DART_OBSERVER(repl_fof_cal_pos_mid, ld_fof_on_cal_pos_mid, g_orig_fof_cal_pos_mid)
-LD_WS_PRE_POST_OBSERVER(repl_fof_calc_pos_x, ld_fof_pre_calc_pos_x, ld_fof_post_calc_pos_x, g_orig_fof_calc_pos_x)
-LD_WS_POST_OBSERVER(repl_fof_refresh_cached, ld_fof_post_refresh_cached, g_orig_fof_refresh_cached)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fof_calc_pos_x, ld_fof_pre_calc_pos_x, ld_fof_post_calc_pos_x, g_orig_fof_calc_pos_x)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_fof_refresh_cached, ld_fof_post_refresh_cached, g_orig_fof_refresh_cached)
 
 static void ld_folder_open_fix_install(const struct native_api *api, const ld_lib_info *lib) {
     static bool s_attempted = false;

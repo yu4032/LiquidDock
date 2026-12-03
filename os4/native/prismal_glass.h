@@ -691,6 +691,9 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
             __atomic_store_n(&g_prismal_no_downsample,
                              conf.prismal.disable_stationary_downsample ? 1 : 0,
                              __ATOMIC_RELEASE);
+            __atomic_store_n(&g_home_options.prismal.disable_stationary_downsample,
+                             conf.prismal.disable_stationary_downsample ? 1 : 0,
+                             __ATOMIC_RELEASE);
             __atomic_store_n(&g_prismal_motion_downsample,
                              conf.prismal.motion_downsample ? 1 : 0,
                              __ATOMIC_RELEASE);
@@ -1267,7 +1270,9 @@ static uint8_t repl_bind_mask_tex(void *binder, ld_sp_t *tex_sp, void *sampler)
             ld_sp_t sharp_sp = bg_sp;
             ld_sp_add_shared(sharp_sp.ctrl);
             g_tls_bound_sharp_tex = 1;
-            return g_orig_bind_mask_tex(binder, &sharp_sp, sampler);
+            uint8_t ret = g_orig_bind_mask_tex(binder, &sharp_sp, sampler);
+            ld_sp_release_shared(sharp_sp.ctrl);
+            return ret;
         }
     }
     g_tls_bound_sharp_tex = 0;

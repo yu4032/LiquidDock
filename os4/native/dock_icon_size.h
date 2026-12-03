@@ -29,12 +29,18 @@
 static void *g_orig_dock_icon_scale __attribute__((used));
 static void *g_orig_dock_item_w __attribute__((used));
 static void *g_orig_dock_item_h __attribute__((used));
+static void *g_orig_dock_calc_scaled __attribute__((used));
 static void *g_orig_sc_dim_0 __attribute__((used));
 static void *g_orig_sc_dim_1 __attribute__((used));
 static void *g_orig_sc_dim_2 __attribute__((used));
 static void *g_orig_sc_dim_3 __attribute__((used));
+static void *g_orig_sc_vsync_0 __attribute__((used));
+static void *g_orig_sc_vsync_1 __attribute__((used));
 static uint32_t g_ws_sc_info_off[4] __attribute__((used)) = { 0x157u, 0x157u, 0x157u, 0x157u };
 static uint32_t g_ws_sc_cont_off[4] __attribute__((used)) = { 0x47u, 0x47u, 0x47u, 0x47u };
+static uint32_t g_ws_sc_field_off[4] __attribute__((used)) = { 0u, 0u, 0u, 0u };
+static uint32_t g_ws_sc_vsync_info_off[2] __attribute__((used)) = { 0x157u, 0x13fu };
+static uint32_t g_ws_sc_vsync_cont_off[2] __attribute__((used)) = { 0x47u, 0x47u };
 static __thread int64_t g_sc_dim_cont[LD_WS_SHADOW_MAX];
 static __thread uint8_t g_sc_dim_cont_valid[LD_WS_SHADOW_MAX];
 static int g_sc_dim_active __attribute__((used));
@@ -167,20 +173,51 @@ static inline int ld_sc_dim_is_dock_container(int64_t container)
            container == -105 || container == -106;
 }
 
+static inline int ld_sc_read_container(const struct ld_ws_ctx *c,
+                                       uint32_t info_off, uint32_t cont_off,
+                                       int64_t *out_cont)
+{
+    if (!c || !out_cont) return 0;
+    uintptr_t self = (uintptr_t)c->x[1];
+    if (!(self & 1u) || self <= 0x100000u || self == (uintptr_t)c->x[22]) return 0;
+    uint32_t info_w = 0;
+    if (!ld_read_heap(self + info_off, &info_w, sizeof info_w) ||
+        !(info_w & 1u) || info_w == (uint32_t)c->x[22]) return 0;
+    uintptr_t info = (uintptr_t)info_w + (c->x[28] << 32);
+    return ld_read_heap(info + cont_off, out_cont, sizeof *out_cont) ? 1 : 0;
+}
+
+static inline double ld_sc_select_ratio(int64_t container, int *is_dock_out,
+                                        int *is_laptop_out, int *pct_out)
+{
+    int is_dock = ld_sc_dim_is_dock_container(container);
+    if (is_dock_out) *is_dock_out = is_dock;
+    if (is_dock) return ld_dock_icon_ratio(is_laptop_out, pct_out);
+    if (container > 0) return 1.0;
+    return ld_ws_icon_ratio(pct_out);
+}
+
+__attribute__((used)) static void ld_post_dock_calc_scaled(struct ld_ws_ctx *c)
+{
+    if (!c) return;
+    double ratio = ld_dock_icon_ratio(NULL, NULL);
+    if (ratio == 1.0) return;
+    double orig = 0.0;
+    memcpy(&orig, &c->ret_d0, sizeof(double));
+    if (!isfinite(orig) || orig <= 10.0 || orig > 500.0) return;
+    double adj = orig * ratio;
+    if (!isfinite(adj) || adj <= 10.0 || adj > 500.0) return;
+    memcpy(&c->ret_d0, &adj, sizeof(double));
+}
+
 __attribute__((used)) static void ld_pre_sc_dim_site(struct ld_ws_ctx *c, size_t idx)
 {
     uint32_t slot = (g_ws_shadow_depth - 1u) & (LD_WS_SHADOW_MAX - 1u);
     g_sc_dim_cont_valid[slot] = 0u;
     g_sc_dim_cont[slot] = 0;
     if (!c || idx >= 4u) return;
-    uintptr_t self = (uintptr_t)c->x[1];
-    if (!(self & 1u) || self <= 0x100000u || self == (uintptr_t)c->x[22]) return;
-    uint32_t info_w = 0;
-    if (!ld_read_heap(self + g_ws_sc_info_off[idx], &info_w, sizeof info_w) ||
-        !(info_w & 1u) || info_w == (uint32_t)c->x[22]) return;
-    uintptr_t info = (uintptr_t)info_w + (c->x[28] << 32);
     int64_t container = 0;
-    if (!ld_read_heap(info + g_ws_sc_cont_off[idx], &container, sizeof container)) return;
+    if (!ld_sc_read_container(c, g_ws_sc_info_off[idx], g_ws_sc_cont_off[idx], &container)) return;
     g_sc_dim_cont[slot] = container;
     g_sc_dim_cont_valid[slot] = 1u;
 }
@@ -193,16 +230,8 @@ __attribute__((used)) static void ld_post_sc_dim_site(struct ld_ws_ctx *c, size_
     int64_t container = g_sc_dim_cont[slot];
     g_sc_dim_cont_valid[slot] = 0u;
 
-    int is_dock = ld_sc_dim_is_dock_container(container);
-    double ratio = 1.0;
-    int is_laptop = 0, pct = 100;
-    if (is_dock) {
-        ratio = ld_dock_icon_ratio(&is_laptop, &pct);
-    } else if (container > 0) {
-        return;
-    } else {
-        ratio = ld_ws_icon_ratio(&pct);
-    }
+    int is_dock = 0, is_laptop = 0, pct = 100;
+    double ratio = ld_sc_select_ratio(container, &is_dock, &is_laptop, &pct);
     if (ratio == 1.0) return;
 
     double orig = 0.0;
@@ -227,6 +256,41 @@ __attribute__((used)) static void ld_post_sc_dim_site(struct ld_ws_ctx *c, size_
                 idx, is_dock, is_laptop, pct, orig, adj);
     }
 }
+
+__attribute__((used)) static void ld_pre_sc_vsync_site(struct ld_ws_ctx *c, size_t idx)
+{
+    if (!c || idx >= 2u) return;
+    int64_t container = 0;
+    if (!ld_sc_read_container(c, g_ws_sc_vsync_info_off[idx],
+                              g_ws_sc_vsync_cont_off[idx], &container)) return;
+    int is_dock = 0, is_laptop = 0, pct = 100;
+    double ratio = ld_sc_select_ratio(container, &is_dock, &is_laptop, &pct);
+    if (ratio == 1.0) return;
+
+    uintptr_t sz_obj = (uintptr_t)c->x[2];
+    if (!(sz_obj & 1u) || sz_obj <= 0x100000u || sz_obj == (uintptr_t)c->x[22] ||
+        ld_dart_is_ro_addr(sz_obj)) return;
+    double w = 0.0, h = 0.0;
+    if (!ld_read_heap(sz_obj + 7u, &w, sizeof w) ||
+        !ld_read_heap(sz_obj + 15u, &h, sizeof h)) return;
+    if (!isfinite(w) || w <= 10.0 || w > 500.0 ||
+        !isfinite(h) || h <= 10.0 || h > 500.0) return;
+    double adj_w = w * ratio;
+    double adj_h = h * ratio;
+    if (!isfinite(adj_w) || adj_w <= 10.0 || adj_w > 500.0 ||
+        !isfinite(adj_h) || adj_h <= 10.0 || adj_h > 500.0) return;
+    memcpy((void *)(sz_obj + 7u), &adj_w, sizeof adj_w);
+    memcpy((void *)(sz_obj + 15u), &adj_h, sizeof adj_h);
+    static unsigned logs;
+    if (logs++ < 8u) {
+        ld_blog("dock_icon_size: vsync[%zu] dock=%d laptop=%d pct=%d%% size=(%.2f,%.2f)->(%.2f,%.2f)",
+                idx, is_dock, is_laptop, pct, w, h, adj_w, adj_h);
+    }
+}
+
+__attribute__((used)) static void ld_pre_sc_vsync_0(struct ld_ws_ctx *c) { ld_pre_sc_vsync_site(c, 0u); }
+__attribute__((used)) static void ld_pre_sc_vsync_1(struct ld_ws_ctx *c) { ld_pre_sc_vsync_site(c, 1u); }
+__attribute__((used)) static void ld_post_sc_vsync_noop(struct ld_ws_ctx *c) { (void)c; }
 
 __attribute__((used)) static void ld_pre_sc_dim_0(struct ld_ws_ctx *c) { ld_pre_sc_dim_site(c, 0u); }
 __attribute__((used)) static void ld_pre_sc_dim_1(struct ld_ws_ctx *c) { ld_pre_sc_dim_site(c, 1u); }
@@ -255,19 +319,26 @@ __attribute__((naked, used)) static void name(void) { \
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_icon_scale, ld_post_dock_icon_scale, g_orig_dock_icon_scale)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_w, ld_post_dock_item_dim, g_orig_dock_item_w)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_h, ld_post_dock_item_dim, g_orig_dock_item_h)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_calc_scaled_inner, ld_post_dock_calc_scaled, g_orig_dock_calc_scaled)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_0_inner, ld_pre_sc_dim_0, ld_post_sc_dim_0, g_orig_sc_dim_0)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_1_inner, ld_pre_sc_dim_1, ld_post_sc_dim_1, g_orig_sc_dim_1)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_2_inner, ld_pre_sc_dim_2, ld_post_sc_dim_2, g_orig_sc_dim_2)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_3_inner, ld_pre_sc_dim_3, ld_post_sc_dim_3, g_orig_sc_dim_3)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_vsync_0_inner, ld_pre_sc_vsync_0, ld_post_sc_vsync_noop, g_orig_sc_vsync_0)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_vsync_1_inner, ld_pre_sc_vsync_1, ld_post_sc_vsync_noop, g_orig_sc_vsync_1)
+LD_DIS_GATED_SC_DIM(repl_dock_calc_scaled, repl_dock_calc_scaled_inner, g_sc_dim_active, g_orig_dock_calc_scaled)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_0, repl_sc_dim_0_inner, g_sc_dim_active, g_orig_sc_dim_0)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_1, repl_sc_dim_1_inner, g_sc_dim_active, g_orig_sc_dim_1)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_2, repl_sc_dim_2_inner, g_sc_dim_active, g_orig_sc_dim_2)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_3, repl_sc_dim_3_inner, g_sc_dim_active, g_orig_sc_dim_3)
+LD_DIS_GATED_SC_DIM(repl_sc_vsync_0, repl_sc_vsync_0_inner, g_sc_dim_active, g_orig_sc_vsync_0)
+LD_DIS_GATED_SC_DIM(repl_sc_vsync_1, repl_sc_vsync_1_inner, g_sc_dim_active, g_orig_sc_vsync_1)
 
 /* Verify ShortCutCommonMixin.launcherIconWidth/Height prologue and decode
- * ctrl_info_off & info_container_off (no mid-function site scanning). */
+ * ctrl_info_off, info_container_off & cached field offset. */
 static bool ld_decode_sc_dim_prologue(uintptr_t fn, size_t size,
-                                      uint32_t *out_info_off, uint32_t *out_cont_off)
+                                      uint32_t *out_info_off, uint32_t *out_cont_off,
+                                      uint32_t *out_field_off)
 {
     if (!fn || size < 64u || !executable_range(fn, size)) return false;
     const uint32_t *w = (const uint32_t *)fn;
@@ -279,10 +350,51 @@ static bool ld_decode_sc_dim_prologue(uintptr_t fn, size_t size,
             (w[i + 3] & 0xffe00fffu) == 0xf8400002u) { /* ldur x2, [x0, #container_off] */
             if (out_info_off) *out_info_off = (w[i] >> 5) & 0xffffu;
             if (out_cont_off) *out_cont_off = (w[i + 3] >> 12) & 0x1ffu;
+            if (out_field_off) {
+                *out_field_off = 0u;
+                for (size_t j = i + 4u; j < n && j < 48u; j++) {
+                    if ((w[j] & 0xffe003ffu) == 0xb8000020u) { /* stur w0, [x1, #field_off] */
+                        *out_field_off = (w[j] >> 12) & 0x1ffu;
+                        break;
+                    }
+                }
+            }
             return true;
         }
     }
     return false;
+}
+
+static bool ld_decode_calc_scaled_prologue(uintptr_t fn, size_t size)
+{
+    if (!fn || size < 64u || !executable_range(fn, size)) return false;
+    const uint32_t *w = (const uint32_t *)fn;
+    size_t n = size / 4u;
+    for (size_t i = 0; i < n && i < 8u; i++) {
+        if (w[i] == 0xfc1f83a0u) return true; /* stur d0, [x29, #-8] */
+    }
+    return false;
+}
+
+static bool ld_decode_sc_vsync_prologue(uintptr_t fn, size_t size, uint32_t *out_field_off)
+{
+    if (!fn || size < 128u || !executable_range(fn, size)) return false;
+    const uint32_t *w = (const uint32_t *)fn;
+    size_t n = size / 4u;
+    bool has_d0 = false;
+    for (size_t i = 0; i < n && i < 12u; i++) {
+        if (w[i] == 0xfc1d83a0u) { has_d0 = true; break; } /* stur d0, [x29, #-0x28] */
+    }
+    if (!has_d0) return false;
+    if (out_field_off) {
+        *out_field_off = 0u;
+        for (size_t i = 12u; i < n && i < 64u; i++) {
+            if ((w[i] & 0xffe003ffu) == 0xb8000060u) { /* stur w0, [x3, #field_off] */
+                *out_field_off = (w[i] >> 12) & 0x1ffu;
+            }
+        }
+    }
+    return true;
 }
 
 static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib_info *lib)
@@ -315,21 +427,55 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
         &g_orig_sc_dim_0, &g_orig_sc_dim_1,
         &g_orig_sc_dim_2, &g_orig_sc_dim_3,
     };
+    void *vsync_repls[2] = { (void *)repl_sc_vsync_0, (void *)repl_sc_vsync_1 };
+    void **vsync_origs[2] = { &g_orig_sc_vsync_0, &g_orig_sc_vsync_1 };
     size_t sc_idx = 0;
-    for (size_t i = 1; i < g_home_options.dock_icon_size_target_count && i < 8; i++) {
+    size_t vsync_idx = 0;
+    int calc_scaled_ok = 0;
+    for (size_t i = 1; i < g_home_options.dock_icon_size_target_count && i < 12; i++) {
         uintptr_t fn = 0;
+        size_t fsz = g_home_options.dock_icon_size_size[i];
         if (!ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.dock_icon_size_vaddr[i], &fn)) continue;
-        uint32_t info_off = 0x157u, cont_off = 0x47u;
-        if (ld_decode_sc_dim_prologue(fn, g_home_options.dock_icon_size_size[i],
-                                      &info_off, &cont_off) &&
+        uint32_t info_off = 0x157u, cont_off = 0x47u, field_off = 0u;
+        if (ld_decode_sc_dim_prologue(fn, fsz, &info_off, &cont_off, &field_off) &&
             sc_idx < 4u) {
             if (executable_range(fn, 16u) &&
                 api->hook((void *)fn, sc_repls[sc_idx], sc_origs[sc_idx]) == 0 &&
                 *sc_origs[sc_idx]) {
                 g_ws_sc_info_off[sc_idx] = info_off;
                 g_ws_sc_cont_off[sc_idx] = cont_off;
+                g_ws_sc_field_off[sc_idx] = field_off;
                 pin_installed_hook(fn);
                 sc_idx++;
+                ok++;
+            }
+        } else if (ld_decode_sc_vsync_prologue(fn, fsz, &field_off) && vsync_idx < 2u) {
+            if (executable_range(fn, 16u) &&
+                api->hook((void *)fn, vsync_repls[vsync_idx], vsync_origs[vsync_idx]) == 0 &&
+                *vsync_origs[vsync_idx]) {
+                uint32_t matched_info = g_ws_sc_info_off[vsync_idx];
+                uint32_t matched_cont = g_ws_sc_cont_off[vsync_idx];
+                if (field_off != 0u) {
+                    for (size_t s = 0; s < sc_idx; s++) {
+                        if (g_ws_sc_field_off[s] == field_off) {
+                            matched_info = g_ws_sc_info_off[s];
+                            matched_cont = g_ws_sc_cont_off[s];
+                            break;
+                        }
+                    }
+                }
+                g_ws_sc_vsync_info_off[vsync_idx] = matched_info;
+                g_ws_sc_vsync_cont_off[vsync_idx] = matched_cont;
+                pin_installed_hook(fn);
+                vsync_idx++;
+                ok++;
+            }
+        } else if (!calc_scaled_ok && ld_decode_calc_scaled_prologue(fn, fsz)) {
+            if (executable_range(fn, 16u) &&
+                api->hook((void *)fn, (void *)repl_dock_calc_scaled, &g_orig_dock_calc_scaled) == 0 &&
+                g_orig_dock_calc_scaled) {
+                pin_installed_hook(fn);
+                calc_scaled_ok = 1;
                 ok++;
             }
         } else if (executable_range(fn, 16u) && item_idx < 2u) {
@@ -347,9 +493,10 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
                     g_home_options.ws_dock_icon_size_percent != 100)) ? 1 : 0;
     __atomic_store_n(&g_sc_dim_active, any_pct, __ATOMIC_RELEASE);
     g_dock_icon_scale_installed = ok;
-    ld_blog("dock_icon_size: installed %d prologue hooks (item=%zu sc=%zu info=[0x%x,0x%x,0x%x,0x%x] cont=0x%x)",
-            ok, item_idx, sc_idx,
+    ld_blog("dock_icon_size: installed %d prologue hooks (item=%zu sc=%zu calc=%d vsync=%zu info=[0x%x,0x%x,0x%x,0x%x] vinfo=[0x%x,0x%x] cont=0x%x)",
+            ok, item_idx, sc_idx, calc_scaled_ok, vsync_idx,
             g_ws_sc_info_off[0], g_ws_sc_info_off[1], g_ws_sc_info_off[2], g_ws_sc_info_off[3],
+            g_ws_sc_vsync_info_off[0], g_ws_sc_vsync_info_off[1],
             g_ws_sc_cont_off[0]);
 }
 

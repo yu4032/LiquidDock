@@ -561,7 +561,7 @@ __attribute__((used)) static void ld_fls_post_cal_item_size(struct ld_ws_ctx *c)
     if (!isfinite(cw) || !isfinite(ch) || cw <= 10.0 || ch <= 10.0) return;
 
     uintptr_t strat = (uintptr_t)c->x[1];
-    if (!(strat & 1u) || strat < 0x100000u) return;
+    if (!(strat & 1u) || strat < 0x100000u || strat == (uintptr_t)c->x[22]) return;
     uint32_t hdr = 0;
     if (!ld_read_heap(strat - 1u, &hdr, sizeof hdr)) return;
     uint32_t cid = (hdr >> 12) & 0xfffffu;

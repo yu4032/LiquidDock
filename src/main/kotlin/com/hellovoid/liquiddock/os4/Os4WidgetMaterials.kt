@@ -104,7 +104,8 @@ object Os4WidgetMaterials {
 
     internal fun isGlassRequested(preferences: SharedPreferences): Boolean =
         preferences.getBoolean(ConfigSchema.Core.ENABLED.name(), ConfigSchema.Core.ENABLED.uiDefault()) &&
-            preferences.getBoolean(ConfigSchema.Glass.ENABLED.name(), ConfigSchema.Glass.ENABLED.uiDefault()) &&
+            (preferences.getBoolean(ConfigSchema.Glass.ENABLED.name(), ConfigSchema.Glass.ENABLED.uiDefault()) ||
+                preferences.getBoolean(ConfigSchema.Glass.SOFT_GLASS_ENABLED.name(), ConfigSchema.Glass.SOFT_GLASS_ENABLED.uiDefault())) &&
             preferences.getBoolean(ConfigSchema.Glass.WIDGET_GLASS.name(), ConfigSchema.Glass.WIDGET_GLASS.uiDefault())
 
     private fun rememberPublication(state: SharedPreferences, fingerprint: String) {

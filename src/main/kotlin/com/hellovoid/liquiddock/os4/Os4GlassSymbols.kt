@@ -266,6 +266,8 @@ internal object Os4GlassSymbols {
         "HotseatLayerGetxControllerPadNew._getItemActualHeight",
         "ShortCutCommonMixin.launcherIconWidth",
         "ShortCutCommonMixin.launcherIconHeight",
+        "HotSeatsConstants2.calcScaledIconSize",
+        "ShortCutCommonMixin.updateSizeOfNextVsync",
     )
 
     private val queryIndexSchema by lazy {
@@ -698,12 +700,16 @@ internal object Os4GlassSymbols {
             ?: idx.findSingle("HotseatLayerGetxControllerPadNew._getItemActualHeight", minSize = 64L)
         val iconWs = idx.findAll("ShortCutCommonMixin.launcherIconWidth", minSize = 128L).take(2)
         val iconHs = idx.findAll("ShortCutCommonMixin.launcherIconHeight", minSize = 128L).take(2)
+        val calcScaled = idx.findSingle("HotSeatsConstants2.calcScaledIconSize", minSize = 64L)
+        val vsyncUpdates = idx.findAll("ShortCutCommonMixin.updateSizeOfNextVsync", minSize = 128L).take(2)
         val out = buildList {
             add(scale)
             if (actW != null) add(actW)
             if (actH != null) add(actH)
             addAll(iconWs)
             addAll(iconHs)
+            if (calcScaled != null) add(calcScaled)
+            addAll(vsyncUpdates)
         }
         return out.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }
     }

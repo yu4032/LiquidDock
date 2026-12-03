@@ -108,7 +108,7 @@ static int ld_dp_read(uintptr_t address, void *out, size_t len)
 static void ld_dp_load_cfg_locked(int force)
 {
     if (g_dp_cfg.loaded && !force) return;
-    char buf[8192];
+    char buf[LD_GRID_CONF_MAX_BYTES];
     const char *conf_path = LD_DP_CONF;
     FILE *f = fopen(conf_path, "r");
     if (!f) {

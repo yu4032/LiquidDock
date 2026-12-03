@@ -367,9 +367,15 @@ static inline bool ld_icon_fast_read(uintptr_t addr, void *dst, size_t n)
     return true;
 }
 
+static inline int ld_icon_any_glass_enabled(void)
+{
+    return (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) &&
+           g_home_options.glass_icons;
+}
+
 __attribute__((used)) static void ld_icon_force_folder_flag(struct ld_dart_context *c)
 {
-    if(!g_hook_pin_ok || !g_icon_glass_installed || !g_home_options.glass_enabled || !g_home_options.glass_icons) return;
+    if(!g_hook_pin_ok || !g_icon_glass_installed || !ld_icon_any_glass_enabled()) return;
     uintptr_t frame=(uintptr_t)c->x[29];
     uint32_t ref=0;
     if(!ld_icon_fast_read(frame-8,&ref,sizeof ref)) return;
@@ -385,7 +391,7 @@ __attribute__((used)) static void ld_icon_force_folder_flag(struct ld_dart_conte
 
 __attribute__((used)) static void ld_icon_adjust_native_size(struct ld_dart_context *c)
 {
-    if(!g_hook_pin_ok || !g_icon_glass_installed || !g_home_options.glass_enabled || !g_home_options.glass_icons) return;
+    if(!g_hook_pin_ok || !g_icon_glass_installed || !ld_icon_any_glass_enabled()) return;
     uintptr_t frame=(uintptr_t)c->x[29];
     uint32_t ref=0;
     if(!ld_icon_fast_read(frame-8,&ref,sizeof ref)) return;
@@ -424,7 +430,7 @@ __attribute__((used)) static void ld_icon_adjust_native_size(struct ld_dart_cont
 
 static void ld_icon_adjust_radius_site(struct ld_dart_context *c,unsigned site)
 {
-    if(!g_hook_pin_ok || !g_icon_glass_radius_installed || !g_home_options.glass_enabled || !g_home_options.glass_icons) return;
+    if(!g_hook_pin_ok || !g_icon_glass_radius_installed || !ld_icon_any_glass_enabled()) return;
     if(!isfinite(g_home_options.glass_icon_corner) || g_home_options.glass_icon_corner<=0.0) return;
     /* This site is inside the existing background closure. The saved Dart
      * context is retained by the observer; only its scalar result is changed. */
