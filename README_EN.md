@@ -113,30 +113,16 @@ An LSPosed module for **HyperOS 4 / HyperOS 3** tablets that customizes the home
 
 ## Building from Source
 
-> **Important**: `./gradlew assembleDebug` alone does **not** bundle `libliquiddock4.so`. You must compile the OS4 native library, inject it into the APK as an uncompressed `STORED` entry with **16 KiB page alignment**, and re-sign with `--alignment-preserved true`; otherwise LSPosed will fail with `libliquiddock4.so not found`.
-
-### Prerequisites
-
-- **JDK 17+** and **Android SDK** (with `build-tools` / `apksigner` supporting `--alignment-preserved`)
-- **Android NDK** (NDK 27 / 28 verified; configurable via `ANDROID_NDK_HOME`)
-- **Python 3**
-
-### Build & Package Steps (Debug)
+Build `libliquiddock4.so`, inject it into the APK, and sign with the repository debug keystore (`./gradlew assembleDebug` alone does not include the native library):
 
 ```bash
-# 1. Build the OS4 native backend (outputs os4/out/libliquiddock4.so)
 bash os4/native/build.sh
-
-# 2. Build the base Debug APK
 ./gradlew assembleDebug
-
-# 3. Package libliquiddock4.so with 16 KiB page alignment
 python3 os4/tools/package_native.py \
   build/outputs/apk/debug/LiquidDock-debug.apk \
   os4/out/libliquiddock4.so \
   os4/out/LiquidDock4-unsigned.apk
 
-# 4. Sign with the public debug keystore (V2 only, alignment preserved)
 TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
 "$TOOLS/apksigner" sign \
   --ks signing/hellovoid-debug.keystore \
@@ -148,24 +134,6 @@ TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | so
   --alignment-preserved true \
   --out os4/out/LiquidDock-os4-debug.apk \
   os4/out/LiquidDock4-unsigned.apk
-
-# 5. Verify signature and native entry alignment/SHA-256
-"$TOOLS/apksigner" verify --verbose --print-certs os4/out/LiquidDock-os4-debug.apk
-python3 os4/tools/verify_installer.py \
-  os4/out/LiquidDock-os4-debug.apk \
-  os4/out/libliquiddock4.so
-```
-
-Install the signed APK:
-
-```bash
-adb install -r os4/out/LiquidDock-os4-debug.apk
-```
-
-Run unit tests:
-
-```bash
-./gradlew testDebugUnitTest
 ```
 
 > See [docs/release-signing.md](docs/release-signing.md) for release signing details.

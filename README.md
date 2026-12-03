@@ -116,30 +116,16 @@
 
 ## 本地构建
 
-> **注意**：`./gradlew assembleDebug` 生成的 APK **不包含** `libliquiddock4.so`。OS4 原生后端需先独立编译，再通过打包脚本按 **16 KiB 页对齐 + 未压缩 STORED** 注入并签名，否则 LSPosed 会报错 `libliquiddock4.so not found`。
-
-### 环境要求
-
-- **JDK 17+**、**Android SDK**（含 `build-tools` 与 `apksigner`，需支持 `--alignment-preserved`）
-- **Android NDK**（已验证 NDK 27 / 28，可通过 `ANDROID_NDK_HOME` 指定）
-- **Python 3**
-
-### 构建与打包步骤（Debug）
+需先编译 `libliquiddock4.so` 再注入 APK 并使用仓库调试密钥签名（仅运行 `./gradlew assembleDebug` 不会包含 Native 库）：
 
 ```bash
-# 1. 编译 OS4 Native 库（产出 os4/out/libliquiddock4.so）
 bash os4/native/build.sh
-
-# 2. 构建基础 Debug APK
 ./gradlew assembleDebug
-
-# 3. 将 libliquiddock4.so 按 16 KiB 对齐打包进 APK
 python3 os4/tools/package_native.py \
   build/outputs/apk/debug/LiquidDock-debug.apk \
   os4/out/libliquiddock4.so \
   os4/out/LiquidDock4-unsigned.apk
 
-# 4. 使用公开调试密钥进行 V2 签名（保留对齐）
 TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
 "$TOOLS/apksigner" sign \
   --ks signing/hellovoid-debug.keystore \
@@ -151,27 +137,9 @@ TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | so
   --alignment-preserved true \
   --out os4/out/LiquidDock-os4-debug.apk \
   os4/out/LiquidDock4-unsigned.apk
-
-# 5. 校验 APK 签名与 Native 库对齐/哈希
-"$TOOLS/apksigner" verify --verbose --print-certs os4/out/LiquidDock-os4-debug.apk
-python3 os4/tools/verify_installer.py \
-  os4/out/LiquidDock-os4-debug.apk \
-  os4/out/libliquiddock4.so
 ```
 
-安装构建产物到设备：
-
-```bash
-adb install -r os4/out/LiquidDock-os4-debug.apk
-```
-
-运行单元测试：
-
-```bash
-./gradlew testDebugUnitTest
-```
-
-> Release 签名与密钥规范请参阅 [docs/release-signing.md](docs/release-signing.md)。
+> Release 签名请参阅 [docs/release-signing.md](docs/release-signing.md)。
 
 ## 相关文档
 
