@@ -261,7 +261,7 @@ internal fun GridBasicsPage(
                     prefs,
                     ConfigSchema.Grid.WIDGET_1X1_TO_2X2_ENABLED,
                     "小组件放大",
-                    "解锁小组件尺寸限制，长按小组件通过弹出菜单切换 1×1 ↔ 2×2 与 2×1 ↔ 4×2；重启桌面后生效",
+                    "解锁小组件尺寸限制，长按小组件通过弹出菜单切换 1×1 ↔ 2×2、2×1 ↔ 4×2 与 2×2 ↔ 4×4（仅不支持原生缩放的 2×2）；重启桌面后生效",
                     masterEnabled,
                 )
             }

@@ -300,7 +300,11 @@ internal object Os4GlassSymbols {
         exact.add(WIDGET_RESIZE_CLEAR_TARGET)
         folderPadBypassTargets.forEach { (n, _) -> registerSpec(n) }
         widgetResizeSymbolNames.forEach(::registerSpec)
+        exact.add("LauncherAppWidgetInfoModel.copy")
         widgetScaleSymbolNames.forEach(::registerSpec)
+        exact.add("MamlWidgetGetxController.computeRoundedCornersRadius")
+        exact.add("GadgetWidgetContainer._wrapEditModeAbsorbPointer")
+        exact.add("GadgetGetxController.getResizeScale")
         remoteViewsSymbolNames.forEach(::registerSpec)
         remoteViewsExtraSymbolNames.forEach(::registerSpec)
         folderGridSymbolNames.forEach(::registerSpec)
@@ -444,7 +448,13 @@ internal object Os4GlassSymbols {
         val folderPadTargets = fromIndexedPadBypass(idx)
         val folderSizeTargets = fromIndexedSymbolList(idx, folderSizeSymbolNames)
         val folderTitleAnimTargets = fromIndexedSymbolList(idx, folderTitleAnimSymbolNames)
-        val widgetResizeTargets = fromIndexedSymbolList(idx, widgetResizeSymbolNames)
+        val widgetResizeTargets = run {
+            val base = fromIndexedSymbolList(idx, widgetResizeSymbolNames)
+            if (base.isEmpty()) "" else {
+                val appCopy = fromIndexedSingle(idx, "LauncherAppWidgetInfoModel.copy")
+                if (appCopy.isNotEmpty()) "$base,$appCopy" else base
+            }
+        }
         val folderGridTargets = fromIndexedSymbolList(idx, folderGridSymbolNames)
         val getStreamAddTarget = fromIndexedSingle(idx, GETSTREAM_ADD_TARGET)
         val glassScopeTargets = fromIndexedSymbolSpecs(idx, glassScopeSymbolSpecs)
@@ -518,10 +528,32 @@ internal object Os4GlassSymbols {
             fromIndexedSingle(idx, "MirrorIconManager.onDockVisible"),
             fromIndexedSymbolList(idx, remoteViewsExtraSymbolNames),
             run {
-                val base = fromIndexedSymbolList(idx, widgetScaleSymbolNames)
-                if (base.isEmpty()) "" else {
+                val parts = ArrayList<String>(widgetScaleSymbolNames.size + 1)
+                var ok = true
+                for (i in widgetScaleSymbolNames.indices) {
+                    val hit = idx.findSpec(widgetScaleSymbolNames[i])
+                    if (hit != null) {
+                        parts += "0x${hit.first.toString(16)}:${hit.second}"
+                    } else if (i == 7) {
+                        // MamlWidgetGetxController.pushUpdateScale is absent on older OS4 builds (e.g. 8604)
+                        parts += "0x0:0"
+                    } else {
+                        ok = false
+                        break
+                    }
+                }
+                if (!ok) "" else {
                     val mamlRad = fromIndexedSingle(idx, "MamlWidgetGetxController.computeRoundedCornersRadius")
-                    if (mamlRad.isNotEmpty()) "$base,$mamlRad" else base
+                    val gadgetWrap = fromIndexedSingle(idx, "GadgetWidgetContainer._wrapEditModeAbsorbPointer")
+                    val gadgetScale = fromIndexedSingle(idx, "GadgetGetxController.getResizeScale")
+                    if (mamlRad.isNotEmpty() || gadgetWrap.isNotEmpty() || gadgetScale.isNotEmpty()) {
+                        parts += mamlRad.ifEmpty { "0x0:0" }
+                        if (gadgetWrap.isNotEmpty() || gadgetScale.isNotEmpty()) {
+                            parts += gadgetWrap.ifEmpty { "0x0:0" }
+                            if (gadgetScale.isNotEmpty()) parts += gadgetScale
+                        }
+                    }
+                    parts.joinToString(",")
                 }
             },
         )

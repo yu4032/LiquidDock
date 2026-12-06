@@ -27,14 +27,31 @@
 #define LD_WIDGET_RESIZE_MARKER \
     "/data/user_de/0/com.miui.home/files/liquiddock-widget-resize"
 
-/* Returning the Dart TRUE singleton is a leaf: no stack frame, no saved regs. */
-__attribute__((naked, used)) static void ld_widget_can_resize_always(void)
-{
-    __asm__ volatile(
-        "add x0, x22, #0x20\n"
-        "ret\n"
-    );
+static volatile uint8_t g_ld_widget_native_resize_probe __attribute__((used));
+static void *g_orig_widget_can_resize __attribute__((used));
+static void *g_orig_widget_can_resize_v __attribute__((used));
+static void *g_orig_widget_can_resize_h __attribute__((used));
+
+#define LD_WIDGET_CAN_RESIZE_GATE(name, orig_sym) \
+__attribute__((naked, used)) static void name(void) { \
+    __asm__ volatile( \
+        "adrp x16, g_ld_widget_native_resize_probe\n" \
+        "ldrb w16, [x16, :lo12:g_ld_widget_native_resize_probe]\n" \
+        "cbnz w16, 1f\n" \
+        "add x0, x22, #0x20\n" \
+        "ret\n" \
+        "1: adrp x16, " #orig_sym "\n" \
+        "ldr x16, [x16, :lo12:" #orig_sym "]\n" \
+        "cbz x16, 2f\n" \
+        "br x16\n" \
+        "2: add x0, x22, #0x30\n" \
+        "ret\n" \
+    ); \
 }
+
+LD_WIDGET_CAN_RESIZE_GATE(ld_widget_can_resize_always, g_orig_widget_can_resize)
+LD_WIDGET_CAN_RESIZE_GATE(ld_widget_can_resize_v_always, g_orig_widget_can_resize_v)
+LD_WIDGET_CAN_RESIZE_GATE(ld_widget_can_resize_h_always, g_orig_widget_can_resize_h)
 
 static void ld_widget_resize_install(const struct native_api *api, ld_lib_info *lib)
 {
@@ -73,8 +90,7 @@ static void ld_widget_resize_install(const struct native_api *api, ld_lib_info *
         ld_blog("widget resize: prologue mismatch at %p", (void *)fn);
         return;
     }
-    void *backup = NULL;
-    if (api->hook((void *)fn, (void *)ld_widget_can_resize_always, &backup) == 0) {
+    if (api->hook((void *)fn, (void *)ld_widget_can_resize_always, &g_orig_widget_can_resize) == 0) {
         state = 1;
         ld_blog("widget resize: 1x1 enlarge enabled at %p", (void *)fn);
     } else {
@@ -100,13 +116,11 @@ static void ld_widget_resize_install(const struct native_api *api, ld_lib_info *
         }
     }
     if (fv) {
-        void *b = NULL;
-        if (api->hook((void *)fv, (void *)ld_widget_can_resize_always, &b) == 0)
+        if (api->hook((void *)fv, (void *)ld_widget_can_resize_v_always, &g_orig_widget_can_resize_v) == 0)
             ld_blog("widget resize: vertical axis predicate forced at %p", (void *)fv);
     }
     if (fh) {
-        void *b = NULL;
-        if (api->hook((void *)fh, (void *)ld_widget_can_resize_always, &b) == 0)
+        if (api->hook((void *)fh, (void *)ld_widget_can_resize_h_always, &g_orig_widget_can_resize_h) == 0)
             ld_blog("widget resize: horizontal axis predicate forced at %p", (void *)fh);
     }
 }

@@ -35,7 +35,9 @@ enum {
     LD_W1X1_GET_CELL_LAYOUT_BY_ID = 17,
     LD_W1X1_REQUEST_UPDATE_GRID_CELLS = 18,
     LD_W1X1_UPDATE_ITEM_DATABASE = 19,
-    LD_W1X1_TARGET_COUNT = 20,
+    LD_W1X1_APP_WIDGET_COPY = 20,
+    LD_W1X1_REQUIRED_COUNT = 20,
+    LD_W1X1_TARGET_COUNT = 21,
 };
 
 static void *g_w1x1_rt[LD_W1X1_TARGET_COUNT];
@@ -57,6 +59,7 @@ static volatile uint32_t g_w1x1_ws_ctrl_cid;
 static volatile uint32_t g_w1x1_size_adapt_cid;
 static volatile uint32_t g_w1x1_stock_title_comp;
 static uint32_t g_w1x1_app_widget_cid = 0x877;
+static volatile uint32_t g_w1x1_maml_cid;
 
 static struct {
     int active;
@@ -95,8 +98,10 @@ enum {
     LD_WSCALE_MIUI_PADDING_TOP = 11,
     LD_WSCALE_PAD_SPLIT_SCALE = 12,
     LD_WSCALE_MAML_CORNER_RADIUS = 13,
+    LD_WSCALE_GADGET_WRAP = 14,
+    LD_WSCALE_GADGET_GET_RESIZE_SCALE = 15,
     LD_WSCALE_REQUIRED_COUNT = 13,
-    LD_WSCALE_TARGET_COUNT = 14,
+    LD_WSCALE_TARGET_COUNT = 16,
 };
 
 static void *g_w1x1_scale_rt[LD_WSCALE_TARGET_COUNT];
@@ -110,6 +115,8 @@ static void *g_orig_w1x1_maml_get_resize_scale __attribute__((used));
 static void *g_orig_w1x1_maml_push_update_scale __attribute__((used));
 static void *g_orig_w1x1_maml_update_scale __attribute__((used));
 static void *g_orig_w1x1_maml_corner_radius __attribute__((used));
+static void *g_orig_w1x1_gadget_wrap __attribute__((used));
+static void *g_orig_w1x1_gadget_get_resize_scale __attribute__((used));
 static bool g_w1x1_scale_installed;
 
 static struct {
@@ -456,6 +463,8 @@ enum {
     LD_WRESIZE_2X2_TO_1X1 = 2,
     LD_WRESIZE_2X1_TO_4X2 = 3,
     LD_WRESIZE_4X2_TO_2X1 = 4,
+    LD_WRESIZE_2X2_TO_4X4 = 5,
+    LD_WRESIZE_4X4_TO_2X2 = 6,
 };
 
 static inline int ld_w1x1_is_enlarged_item(struct ld_dart_context *c, uintptr_t widget,
@@ -470,6 +479,8 @@ static inline int ld_w1x1_is_enlarged_item(struct ld_dart_context *c, uintptr_t 
         osx = 1; osy = 1;
     } else if (sx == 4 && sy == 2) {
         osx = 2; osy = 1;
+    } else if (sx == 4 && sy == 4) {
+        osx = 2; osy = 2;
     } else {
         return 0;
     }
@@ -497,10 +508,7 @@ static inline int ld_w1x1_is_toggle_target(struct ld_dart_context *c, uintptr_t 
         int64_t cx = ld_heap_i64(widget, g_ld_off.item_cell_x);
         int64_t cy = ld_heap_i64(widget, g_ld_off.item_cell_y);
         int64_t id = ld_heap_i64(widget, g_ld_off.item_id);
-        int64_t min_sx = ld_heap_i64(widget, g_ld_off.item_min_span_x);
-        int64_t min_sy = ld_heap_i64(widget, g_ld_off.item_min_span_y);
-        if (ld_w1x1_find_enlarged(ld_w1x1_pos_key(sid, cx, cy), id, NULL, NULL)
-                || (min_sx == 1 && min_sy == 1)) {
+        if (ld_w1x1_find_enlarged(ld_w1x1_pos_key(sid, cx, cy), id, NULL, NULL)) {
             if (mode_out) *mode_out = LD_WRESIZE_2X2_TO_1X1;
             return 1;
         }
@@ -522,8 +530,40 @@ static inline int ld_w1x1_is_toggle_target(struct ld_dart_context *c, uintptr_t 
             if (mode_out) *mode_out = LD_WRESIZE_4X2_TO_2X1;
             return 1;
         }
+        return 0;
+    }
+    if (sx == 4 && sy == 4) {
+        int64_t sid = ld_heap_i64(widget, g_ld_off.item_screen);
+        int64_t cx = ld_heap_i64(widget, g_ld_off.item_cell_x);
+        int64_t cy = ld_heap_i64(widget, g_ld_off.item_cell_y);
+        int64_t id = ld_heap_i64(widget, g_ld_off.item_id);
+        if (ld_w1x1_find_enlarged(ld_w1x1_pos_key(sid, cx, cy), id, NULL, NULL)) {
+            if (mode_out) *mode_out = LD_WRESIZE_4X4_TO_2X2;
+            return 1;
+        }
     }
     return 0;
+}
+
+static inline int ld_w1x1_resolve_toggle_mode(struct ld_dart_context *c, uintptr_t widget, int *mode_out)
+{
+    if (ld_w1x1_is_toggle_target(c, widget, mode_out)) return 1;
+    if (widget && widget == g_w1x1_last_widget && g_w1x1_last_valid &&
+            g_w1x1_last_is_1x1 == LD_WRESIZE_2X2_TO_4X4) {
+        if (mode_out) *mode_out = LD_WRESIZE_2X2_TO_4X4;
+        return 1;
+    }
+    return 0;
+}
+
+static int ld_w1x1_native_supports_resize(struct ld_dart_context *c, uintptr_t menu, uintptr_t widget)
+{
+    if (!g_orig_w1x1_support) return 0;
+    __atomic_store_n(&g_ld_widget_native_resize_probe, 1u, __ATOMIC_RELEASE);
+    uint64_t args[8] = { 0, menu, widget, 0, 0, 0, 0, 0 };
+    uint64_t res = ld_dart_call_raw(c, g_orig_w1x1_support, args, 0);
+    __atomic_store_n(&g_ld_widget_native_resize_probe, 0u, __ATOMIC_RELEASE);
+    return (res && (res & 1u) && res != c->x[22] && !(res & 0x10u)) ? 1 : 0;
 }
 
 __attribute__((used)) static int ld_w1x1_on_is_valid(struct ld_dart_context *c)
@@ -556,6 +596,26 @@ __attribute__((used)) static int ld_w1x1_on_support(struct ld_dart_context *c)
         c->x[0] = c->x[22] + 0x20; /* Dart TRUE */
         return 1;
     }
+    /* Native 2x2 widget (not enlarged from 1x1): inject 2x2 -> 4x4 ONLY if it does not
+     * support native HyperOS resizing. */
+    if (widget && (widget & 1) && widget != c->x[22]) {
+        int64_t sx = ld_heap_i64(widget, g_ld_off.item_span_x);
+        int64_t sy = ld_heap_i64(widget, g_ld_off.item_span_y);
+        if (sx == 2 && sy == 2) {
+            int native_ok = ld_w1x1_native_supports_resize(c, c->x[1], widget);
+            g_w1x1_last_widget = widget;
+            if (!native_ok) {
+                g_w1x1_last_valid = 1;
+                g_w1x1_last_is_1x1 = LD_WRESIZE_2X2_TO_4X4;
+                c->x[0] = c->x[22] + 0x20; /* Dart TRUE */
+                return 1;
+            }
+            g_w1x1_last_valid = 0;
+            g_w1x1_last_is_1x1 = 0;
+            c->x[0] = c->x[22] + 0x20; /* Native TRUE — let HyperOS handle stock resize */
+            return 1;
+        }
+    }
     return 0;
 }
 LD_DART_INTERCEPTOR(repl_w1x1_support, ld_w1x1_on_support, g_orig_w1x1_support)
@@ -563,15 +623,19 @@ LD_DART_INTERCEPTOR(repl_w1x1_support, ld_w1x1_on_support, g_orig_w1x1_support)
 static uintptr_t ld_w1x1_make_dart_string(struct ld_dart_context *c, int mode)
 {
     if (!g_w1x1_rt[LD_W1X1_ALLOC_TWO_BYTE_STRING]) return 0;
-    /* UTF-16LE (7 chars each): "放大到 2×2" / "还原为 1×1" / "放大到 4×2" / "还原为 2×1" */
+    /* UTF-16LE (7 chars each): "放大到 2×2" / "还原为 1×1" / "放大到 4×2" / "还原为 2×1" / "放大到 4×4" / "还原为 2×2" */
     static const uint16_t k_expand_2x2[7] = { 0x653E, 0x5927, 0x5230, 0x0020, 0x0032, 0x00D7, 0x0032 };
     static const uint16_t k_shrink_1x1[7] = { 0x8FD8, 0x539F, 0x4E3A, 0x0020, 0x0031, 0x00D7, 0x0031 };
     static const uint16_t k_expand_4x2[7] = { 0x653E, 0x5927, 0x5230, 0x0020, 0x0034, 0x00D7, 0x0032 };
     static const uint16_t k_shrink_2x1[7] = { 0x8FD8, 0x539F, 0x4E3A, 0x0020, 0x0032, 0x00D7, 0x0031 };
+    static const uint16_t k_expand_4x4[7] = { 0x653E, 0x5927, 0x5230, 0x0020, 0x0034, 0x00D7, 0x0034 };
+    static const uint16_t k_shrink_2x2[7] = { 0x8FD8, 0x539F, 0x4E3A, 0x0020, 0x0032, 0x00D7, 0x0032 };
     const uint16_t *chars = k_expand_2x2;
     if (mode == LD_WRESIZE_2X2_TO_1X1) chars = k_shrink_1x1;
     else if (mode == LD_WRESIZE_2X1_TO_4X2) chars = k_expand_4x2;
     else if (mode == LD_WRESIZE_4X2_TO_2X1) chars = k_shrink_2x1;
+    else if (mode == LD_WRESIZE_2X2_TO_4X4) chars = k_expand_4x4;
+    else if (mode == LD_WRESIZE_4X4_TO_2X2) chars = k_shrink_2x2;
     uint64_t args[8] = {0};
     uintptr_t s = (uintptr_t)ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_ALLOC_TWO_BYTE_STRING], args, (uint64_t)(7u << 1));
     if (!s || !(s & 1)) return 0;
@@ -645,7 +709,7 @@ __attribute__((used)) static int ld_w1x1_on_item_click(struct ld_dart_context *c
     uintptr_t item = c->x[3];
     uintptr_t widget = item ? ld_heap_pointer(c, item, g_ld_off.menu_item_widget) : 0;
     int is_1x1 = 0;
-    if (!ld_w1x1_is_toggle_target(c, widget, &is_1x1)) return 0;
+    if (!ld_w1x1_resolve_toggle_mode(c, widget, &is_1x1)) return 0;
     uintptr_t ws_ctrl = g_w1x1_ws_ctrl;
     if (!ws_ctrl || !g_w1x1_rt[LD_W1X1_I_ON_ITEM_CLICK] ||
         (g_w1x1_ws_ctrl_cid && ld_dart_cid(ws_ctrl) != g_w1x1_ws_ctrl_cid)) {
@@ -717,10 +781,11 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
     int64_t cx = ld_heap_i64(widget, g_ld_off.item_cell_x);
     int64_t cy = ld_heap_i64(widget, g_ld_off.item_cell_y);
 
-    int is_expand = (mode == LD_WRESIZE_1X1_TO_2X2 || mode == LD_WRESIZE_2X1_TO_4X2);
+    int is_expand = (mode == LD_WRESIZE_1X1_TO_2X2 || mode == LD_WRESIZE_2X1_TO_4X2 || mode == LD_WRESIZE_2X2_TO_4X4);
     int is_4x2_pair = (mode == LD_WRESIZE_2X1_TO_4X2 || mode == LD_WRESIZE_4X2_TO_2X1);
-    int64_t target_sx = is_expand ? (is_4x2_pair ? 4 : 2) : (is_4x2_pair ? 2 : 1);
-    int64_t target_sy = is_expand ? 2 : 1;
+    int is_4x4_pair = (mode == LD_WRESIZE_2X2_TO_4X4 || mode == LD_WRESIZE_4X4_TO_2X2);
+    int64_t target_sx = is_expand ? ((is_4x2_pair || is_4x4_pair) ? 4 : 2) : ((is_4x2_pair || is_4x4_pair) ? 2 : 1);
+    int64_t target_sy = is_expand ? (is_4x4_pair ? 4 : 2) : (is_4x4_pair ? 2 : 1);
     int64_t target_x = cx, target_y = cy;
 
     uintptr_t cl = ld_w1x1_find_cell_layout(c, ws_ctrl, widget);
@@ -734,9 +799,11 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
         static const int dy_2x2[4] = { 0, 0, -1, -1 };
         static const int dx_4x2[6] = { 0, -1, -2, 0, -1, -2 };
         static const int dy_4x2[6] = { 0, 0, 0, -1, -1, -1 };
-        const int *dx = is_4x2_pair ? dx_4x2 : dx_2x2;
-        const int *dy = is_4x2_pair ? dy_4x2 : dy_2x2;
-        int n_cand = is_4x2_pair ? 6 : 4;
+        static const int dx_4x4[9] = { 0, -1, 0, -1, -2, 0, -2, -1, -2 };
+        static const int dy_4x4[9] = { 0, 0, -1, -1, 0, -2, -1, -2, -2 };
+        const int *dx = is_4x4_pair ? dx_4x4 : (is_4x2_pair ? dx_4x2 : dx_2x2);
+        const int *dy = is_4x4_pair ? dy_4x4 : (is_4x2_pair ? dy_4x2 : dy_2x2);
+        int n_cand = is_4x4_pair ? 9 : (is_4x2_pair ? 6 : 4);
         int found = 0;
         for (int i = 0; i < n_cand; i++) {
             int64_t nx = cx + dx[i];
@@ -766,15 +833,19 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
         int64_t item_id = ld_heap_i64(widget, g_ld_off.item_id);
         int32_t ox = (int32_t)cx, oy = (int32_t)cy;
         int has_saved = ld_w1x1_find_enlarged(cur_key, item_id, &ox, &oy);
-        const int64_t restore_cand[6][2] = {
+        const int64_t restore_cand[10][2] = {
             { has_saved ? (int64_t)ox : cx, has_saved ? (int64_t)oy : cy },
             { cx, cy },
             { cx + 1, cy },
             { cx + 2, cy },
             { cx, cy + 1 },
-            { cx + 1, cy + 1 }
+            { cx + 1, cy + 1 },
+            { cx + 2, cy + 1 },
+            { cx, cy + 2 },
+            { cx + 1, cy + 2 },
+            { cx + 2, cy + 2 }
         };
-        int n_restore = is_4x2_pair ? 6 : 5;
+        int n_restore = is_4x4_pair ? 10 : (is_4x2_pair ? 6 : 5);
         if (cl && g_w1x1_rt[LD_W1X1_IS_LEGAL_XY] && g_w1x1_rt[LD_W1X1_IS_CELL_OCCUPIED_EXCEPT]) {
             for (int i = 0; i < n_restore; i++) {
                 int64_t rx = restore_cand[i][0], ry = restore_cand[i][1];
@@ -794,6 +865,9 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
     }
 
     uint32_t cid = ld_dart_cid(widget);
+    int64_t type_id = ld_heap_i64(widget, g_ld_off.item_type_id);
+    uint32_t maml_cid = __atomic_load_n(&g_w1x1_maml_cid, __ATOMIC_RELAXED);
+    int is_maml = (maml_cid != 0 && cid == maml_cid) || (cid != g_w1x1_app_widget_cid && type_id == 19);
     if (cid == g_w1x1_app_widget_cid) {
         uintptr_t mgr = ld_heap_pointer(c, ws_ctrl, g_ld_off.ws_ctrl_resize_mgr);
         if (!mgr || !g_w1x1_rt[LD_W1X1_ADD_RESIZE_FRAME] || !g_w1x1_rt[LD_W1X1_COMMIT_WIDGET_RESIZE]) {
@@ -836,9 +910,10 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
             uint64_t a_req[8] = { 0, cl, 0, 0, 0, 0, 0, 0 };
             (void)ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_REQUEST_UPDATE_GRID_CELLS], a_req, 0);
         }
-        if (g_w1x1_rt[LD_W1X1_MAML_WIDGET_COPY] && g_w1x1_rt[LD_W1X1_UPDATE_ITEM_DATABASE]) {
+        void *copy_fn = is_maml ? g_w1x1_rt[LD_W1X1_MAML_WIDGET_COPY] : g_w1x1_rt[LD_W1X1_APP_WIDGET_COPY];
+        if (copy_fn && g_w1x1_rt[LD_W1X1_UPDATE_ITEM_DATABASE]) {
             uint64_t a_copy[8] = { 0, widget, 0, 0, 0, 0, 0, 0 };
-            uint64_t bundle = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_MAML_WIDGET_COPY], a_copy, 0);
+            uint64_t bundle = ld_dart_call_raw(c, copy_fn, a_copy, 0);
             if (bundle && (bundle & 1) && bundle != c->x[22]) {
                 uint64_t a_db[8] = { 0, widget, bundle, 0, 0, 0, 0, 0 };
                 (void)ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_UPDATE_ITEM_DATABASE], a_db, 0);
@@ -846,9 +921,9 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
         }
     }
 
-    ld_blog("widget 1x1<->2x2 toggled (%lld,%lld) -> (%lld,%lld) span %lldx%lld",
+    ld_blog("widget 1x1<->2x2 toggled (%lld,%lld) -> (%lld,%lld) span %lldx%lld cid=0x%x type=%lld maml=%d",
             (long long)cx, (long long)cy, (long long)target_x, (long long)target_y,
-            (long long)target_sx, (long long)target_sy);
+            (long long)target_sx, (long long)target_sy, (unsigned)cid, (long long)type_id, is_maml);
 }
 
 __attribute__((used)) static int ld_w1x1_on_drop(struct ld_dart_context *c)
@@ -867,7 +942,7 @@ __attribute__((used)) static int ld_w1x1_on_drop(struct ld_dart_context *c)
 
     uintptr_t widget = c->x[2];
     int is_1x1 = 0;
-    if (!ld_w1x1_is_toggle_target(c, widget, &is_1x1)) return 0;
+    if (!ld_w1x1_resolve_toggle_mode(c, widget, &is_1x1)) return 0;
 
     ld_w1x1_execute_toggle(c, ws_ctrl, widget, is_1x1);
     c->x[0] = c->x[22];
@@ -1201,6 +1276,67 @@ static void ld_w1x1_decode_scale_helpers(void)
                 break;
             }
         }
+        /* [LEGACY-COMPAT] 旧版桌面（如 8.01.02.8604）：OverflowBox 在 Transform.scale 之前构造，
+         * BL 序列为 (alloc_overflow_box, alloc_transform, ctor_transform_scale, alloc_sized_box)。 */
+        if (!g_w1x1_scale.alloc_overflow_box) {
+            for (size_t k = 2; k + 1 < nb; k++) {
+                size_t i0 = bl_idx[k - 2], i1 = bl_idx[k - 1], i2 = bl_idx[k], i3 = bl_idx[k + 1];
+                if (i3 != i2 + 1 || i2 <= i1 + 1 || (i2 - i1) > 12u || i1 <= i0 + 5 || (i1 - i0) > 24u) continue;
+                if (!executable_range(bl_tgt[k - 2], 16u) ||
+                    !executable_range(bl_tgt[k - 1], 16u) ||
+                    !executable_range(bl_tgt[k], 16u)) {
+                    continue;
+                }
+                uintptr_t pp_offs[2] = { 0, 0 };
+                size_t st_offs[5] = { 0, 0, 0, 0, 0 };
+                int st_cnt = 0;
+                int pp_cnt = 0;
+                for (size_t m = i0 + 1u; m < i1; ) {
+                    uint32_t reg = 0;
+                    uintptr_t ppoff = 0;
+                    size_t adv = 0;
+                    if (pp_cnt < 2 && ld_w1x1_decode_pp_load(pws, pn, m, &reg, &ppoff, &adv)) {
+                        pp_offs[pp_cnt++] = ppoff;
+                        m += adv;
+                        continue;
+                    }
+                    uint32_t srt = 0, srn = 0;
+                    size_t soff = 0;
+                    if (st_cnt < 5 && ld_w1x1_decode_stur_w(pws[m], &srt, &srn, &soff)) {
+                        st_offs[st_cnt++] = soff;
+                    }
+                    m++;
+                }
+                uintptr_t ts_args_pp = 0;
+                int ts_boxed_stack = 0;
+                for (size_t m = i1 + 1u; m < i2; m++) {
+                    uint32_t reg = 0;
+                    uintptr_t ppoff = 0;
+                    size_t adv = 0;
+                    if (ld_w1x1_decode_pp_load(pws, pn, m, &reg, &ppoff, &adv) && reg == 4u) {
+                        ts_args_pp = ppoff;
+                    }
+                    if ((pws[m] & 0xffc003e0u) == 0xf90001e0u) {
+                        ts_boxed_stack = 1;
+                    }
+                }
+                if (ts_args_pp && pp_cnt == 2 && st_cnt == 5) {
+                    g_w1x1_scale.alloc_overflow_box = (void *)bl_tgt[k - 2];
+                    g_w1x1_scale.alloc_transform = (void *)bl_tgt[k - 1];
+                    g_w1x1_scale.ctor_transform_scale = (void *)bl_tgt[k];
+                    g_w1x1_scale.ts_args_pp_off = ts_args_pp;
+                    g_w1x1_scale.ts_scale_boxed_stack = ts_boxed_stack;
+                    g_w1x1_scale.ob_align_pp_off = pp_offs[0];
+                    g_w1x1_scale.ob_fit_pp_off = pp_offs[1];
+                    g_w1x1_scale.off_ob_align = st_offs[0];
+                    g_w1x1_scale.off_ob_maxw = st_offs[1];
+                    g_w1x1_scale.off_ob_maxh = st_offs[2];
+                    g_w1x1_scale.off_ob_fit = st_offs[3];
+                    g_w1x1_scale.off_ob_child = st_offs[4];
+                    break;
+                }
+            }
+        }
     }
 
     /* 4. Obx closure prologues for Phone/Pad AppWidget and MAML Widget */
@@ -1276,7 +1412,7 @@ static inline size_t ld_w1x1_tlab_avail(const struct ld_dart_context *c)
 static inline void ld_w1x1_prewarm_tlab(struct ld_dart_context *c, size_t min_bytes)
 {
     if (!g_w1x1_scale.ready || !g_w1x1_scale.alloc_double_slow) return;
-    size_t target = min_bytes < 1024u ? min_bytes : 1024u;
+    size_t target = min_bytes < 4096u ? min_bytes : 4096u;
     if (ld_w1x1_tlab_avail(c) >= target) return;
     uint64_t dummy_args[8] = { 0 };
     for (int i = 0; i < 64 && ld_w1x1_tlab_avail(c) < target; i++) {
@@ -1522,6 +1658,10 @@ __attribute__((used)) static int ld_w1x1_on_maml_get_resize_scale(struct ld_dart
 {
     if (!g_home_options.widget_1x1_to_2x2_enabled || g_w1x1_in_maml_scale || !g_orig_w1x1_maml_get_resize_scale) return 0;
     uintptr_t item = c->x[2];
+    if (item && (item & 1) && item != c->x[22]) {
+        uint32_t mcid = ld_dart_cid(item);
+        if (mcid) __atomic_store_n(&g_w1x1_maml_cid, mcid, __ATOMIC_RELAXED);
+    }
     int64_t osx = 0, osy = 0;
     if (!ld_w1x1_is_enlarged_item(c, item, &osx, &osy)) return 0;
 
@@ -1546,7 +1686,7 @@ __attribute__((used)) static int ld_w1x1_on_maml_push_update_scale(struct ld_dar
 {
     if (!g_home_options.widget_1x1_to_2x2_enabled || g_w1x1_in_maml_push || !g_orig_w1x1_maml_push_update_scale) return 0;
     uintptr_t ctrl = c->x[1];
-    uintptr_t item = (ctrl && (ctrl & 1) && ctrl != c->x[22])
+    uintptr_t item = (ctrl && (ctrl & 1) && ctrl != c->x[22] && g_w1x1_scale.off_maml_ctrl_item)
         ? ld_heap_pointer(c, ctrl, g_w1x1_scale.off_maml_ctrl_item) : 0;
     int64_t osx = 0, osy = 0;
     if (!ld_w1x1_is_enlarged_item(c, item, &osx, &osy)) return 0;
@@ -1604,6 +1744,63 @@ __attribute__((used)) static int ld_w1x1_on_maml_update_scale(struct ld_dart_con
 }
 LD_DART_INTERCEPTOR_GATED(repl_w1x1_maml_update_scale, g_w1x1_halve_maml_update_scale, ld_w1x1_on_maml_update_scale, g_orig_w1x1_maml_update_scale)
 
+static int g_w1x1_in_gadget_scale;
+
+__attribute__((used)) static int ld_w1x1_on_gadget_wrap(struct ld_dart_context *c)
+{
+    if (!g_home_options.widget_1x1_to_2x2_enabled || !g_w1x1_scale.ready) return 0;
+    uintptr_t wc = c->x[1];
+    if (!wc || !(wc & 1) || wc == c->x[22]) return 0;
+    uintptr_t item = ld_heap_pointer(c, wc, g_w1x1_scale.off_wc_item);
+    int64_t osx = 0, osy = 0;
+    if (!ld_w1x1_is_enlarged_item(c, item, &osx, &osy)) return 0;
+
+    ld_w1x1_prewarm_tlab(c, 4096u);
+    uint64_t a_wc[8] = { 0, wc, 0, 0, 0, 0, 0, 0 };
+    double w = ld_w1x1_read_boxed_double(
+        c, (uintptr_t)ld_dart_call_raw(c, g_w1x1_scale_rt[LD_WSCALE_CONTAINER_WIDTH], a_wc, 0), 0.0);
+    double h = ld_w1x1_read_boxed_double(
+        c, (uintptr_t)ld_dart_call_raw(c, g_w1x1_scale_rt[LD_WSCALE_CONTAINER_HEIGHT], a_wc, 0), 0.0);
+    double top_pad = ld_dart_call_raw_f64(c, g_w1x1_scale_rt[LD_WSCALE_TOP_PADDING], a_wc, 0);
+    if (isfinite(top_pad) && top_pad > 0.0 && top_pad < h) h -= top_pad;
+    if (w <= 0.0 || h <= 0.0) return 0;
+
+    uintptr_t wrapped = ld_w1x1_wrap_scale_2x(c, c->x[2], w, h);
+    if (!wrapped) return 0;
+    static unsigned logged;
+    if (__atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) < 8u) {
+        ld_blog("OS4 widget scale gadget 2x: orig=%lldx%lld box=%.1fx%.1f -> child=%.1fx%.1f",
+                (long long)osx, (long long)osy, w, h, w * 0.5, h * 0.5);
+    }
+    c->x[2] = wrapped;
+    return 0;
+}
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_gadget_wrap, g_w1x1_has_enlarged, ld_w1x1_on_gadget_wrap, g_orig_w1x1_gadget_wrap)
+
+__attribute__((used)) static int ld_w1x1_on_gadget_get_resize_scale(struct ld_dart_context *c)
+{
+    if (!g_home_options.widget_1x1_to_2x2_enabled || g_w1x1_in_gadget_scale || !g_orig_w1x1_gadget_get_resize_scale) return 0;
+    uintptr_t item = c->x[2];
+    int64_t osx = 0, osy = 0;
+    if (!ld_w1x1_is_enlarged_item(c, item, &osx, &osy)) return 0;
+
+    ld_w1x1_prewarm_tlab(c, 2048u);
+    int64_t saved_sx = ld_heap_i64(item, g_ld_off.item_span_x);
+    int64_t saved_sy = ld_heap_i64(item, g_ld_off.item_span_y);
+    g_w1x1_in_gadget_scale = 1;
+    memcpy((void *)(item + g_ld_off.item_span_x), &osx, sizeof osx);
+    memcpy((void *)(item + g_ld_off.item_span_y), &osy, sizeof osy);
+    uint64_t args[8] = { c->x[0], c->x[1], item, c->x[3], c->x[4], c->x[5], c->x[6], c->x[7] };
+    double scale = ld_dart_call_raw_f64(c, g_orig_w1x1_gadget_get_resize_scale, args, 0);
+    memcpy((void *)(item + g_ld_off.item_span_x), &saved_sx, sizeof saved_sx);
+    memcpy((void *)(item + g_ld_off.item_span_y), &saved_sy, sizeof saved_sy);
+    g_w1x1_in_gadget_scale = 0;
+
+    memcpy(c->q[0], &scale, sizeof scale);
+    return 1;
+}
+LD_DART_INTERCEPTOR_GATED(repl_w1x1_gadget_get_resize_scale, g_w1x1_has_enlarged, ld_w1x1_on_gadget_get_resize_scale, g_orig_w1x1_gadget_get_resize_scale)
+
 static int g_w1x1_in_maml_corner_radius;
 
 __attribute__((used)) static int ld_w1x1_on_maml_corner_radius(struct ld_dart_context *c)
@@ -1613,8 +1810,12 @@ __attribute__((used)) static int ld_w1x1_on_maml_corner_radius(struct ld_dart_co
     }
     double override_dp = g_home_options.prismal.widget_corner;
     uintptr_t ctrl = c->x[1];
-    uintptr_t item = (ctrl && (ctrl & 1) && ctrl != c->x[22])
+    uintptr_t item = (ctrl && (ctrl & 1) && ctrl != c->x[22] && g_w1x1_scale.off_maml_ctrl_item)
         ? ld_heap_pointer(c, ctrl, g_w1x1_scale.off_maml_ctrl_item) : 0;
+    if (item && (item & 1) && item != c->x[22]) {
+        uint32_t mcid = ld_dart_cid(item);
+        if (mcid) __atomic_store_n(&g_w1x1_maml_cid, mcid, __ATOMIC_RELAXED);
+    }
     int64_t osx = 0, osy = 0;
     int enlarged = (g_home_options.widget_1x1_to_2x2_enabled &&
                     ld_w1x1_is_enlarged_item(c, item, &osx, &osy));
@@ -1659,6 +1860,10 @@ static void ld_w1x1_scale_install(const struct native_api *api, const ld_lib_inf
     if (!g_home_options.widget_1x1_to_2x2_enabled || !g_home_options.widget_scale_targets_present) return;
 
     for (size_t i = 0; i < LD_WSCALE_REQUIRED_COUNT; i++) {
+        if (i == LD_WSCALE_MAML_PUSH_UPDATE_SCALE && g_home_options.widget_scale_vaddr[i] == 0) {
+            g_w1x1_scale_rt[i] = NULL;
+            continue;
+        }
         uintptr_t rt = 0;
         if (!ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_scale_vaddr[i], &rt) ||
             !executable_range(rt, (size_t)g_home_options.widget_scale_size[i])) {
@@ -1667,12 +1872,14 @@ static void ld_w1x1_scale_install(const struct native_api *api, const ld_lib_inf
         }
         g_w1x1_scale_rt[i] = (void *)rt;
     }
-    g_w1x1_scale_rt[LD_WSCALE_MAML_CORNER_RADIUS] = NULL;
-    if (g_home_options.widget_scale_target_count > LD_WSCALE_MAML_CORNER_RADIUS) {
-        uintptr_t rt = 0;
-        if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_scale_vaddr[LD_WSCALE_MAML_CORNER_RADIUS], &rt) &&
-            executable_range(rt, (size_t)g_home_options.widget_scale_size[LD_WSCALE_MAML_CORNER_RADIUS])) {
-            g_w1x1_scale_rt[LD_WSCALE_MAML_CORNER_RADIUS] = (void *)rt;
+    for (size_t opt = LD_WSCALE_MAML_CORNER_RADIUS; opt < LD_WSCALE_TARGET_COUNT; opt++) {
+        g_w1x1_scale_rt[opt] = NULL;
+        if (g_home_options.widget_scale_target_count > opt && g_home_options.widget_scale_vaddr[opt] != 0) {
+            uintptr_t rt = 0;
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_scale_vaddr[opt], &rt) &&
+                executable_range(rt, (size_t)g_home_options.widget_scale_size[opt])) {
+                g_w1x1_scale_rt[opt] = (void *)rt;
+            }
         }
     }
 
@@ -1680,7 +1887,7 @@ static void ld_w1x1_scale_install(const struct native_api *api, const ld_lib_inf
     if (!g_w1x1_scale.ready) return;
 
     int ok = 0;
-    struct { uintptr_t rt; void *repl; void **orig; } hooks[10] = {
+    struct { uintptr_t rt; void *repl; void **orig; } hooks[12] = {
         { (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_PAD_WRAP], (void *)repl_w1x1_pad_wrap, &g_orig_w1x1_pad_wrap },
         { g_w1x1_scale.pad_obx_rt, (void *)repl_w1x1_pad_obx, &g_orig_w1x1_pad_obx },
         { g_w1x1_scale.phone_obx_rt, (void *)repl_w1x1_phone_obx, &g_orig_w1x1_phone_obx },
@@ -1691,9 +1898,11 @@ static void ld_w1x1_scale_install(const struct native_api *api, const ld_lib_inf
         { (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_MAML_PUSH_UPDATE_SCALE], (void *)repl_w1x1_maml_push_update_scale, &g_orig_w1x1_maml_push_update_scale },
         { g_w1x1_scale.maml_update_scale_rt, (void *)repl_w1x1_maml_update_scale, &g_orig_w1x1_maml_update_scale },
         { (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_MAML_CORNER_RADIUS], (void *)repl_w1x1_maml_corner_radius, &g_orig_w1x1_maml_corner_radius },
+        { (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_GADGET_WRAP], (void *)repl_w1x1_gadget_wrap, &g_orig_w1x1_gadget_wrap },
+        { (uintptr_t)g_w1x1_scale_rt[LD_WSCALE_GADGET_GET_RESIZE_SCALE], (void *)repl_w1x1_gadget_get_resize_scale, &g_orig_w1x1_gadget_get_resize_scale },
     };
     size_t total = 0;
-    for (size_t i = 0; i < 10; i++) {
+    for (size_t i = 0; i < 12; i++) {
         if (!hooks[i].rt) continue;
         total++;
         if (*hooks[i].orig) {
@@ -1718,7 +1927,7 @@ static void ld_w1x1_menu_install(const struct native_api *api, const ld_lib_info
     if (g_w1x1_menu_installed || !api || !api->hook || !lib) return;
     if (!g_home_options.widget_1x1_to_2x2_enabled || !g_home_options.widget_resize_targets_present) return;
 
-    for (size_t i = 0; i < LD_W1X1_TARGET_COUNT; i++) {
+    for (size_t i = 0; i < LD_W1X1_REQUIRED_COUNT; i++) {
         uintptr_t rt = 0;
         if (!ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_resize_vaddr[i], &rt) ||
             !executable_range(rt, (size_t)g_home_options.widget_resize_size[i])) {
@@ -1726,6 +1935,14 @@ static void ld_w1x1_menu_install(const struct native_api *api, const ld_lib_info
             return;
         }
         g_w1x1_rt[i] = (void *)rt;
+    }
+    g_w1x1_rt[LD_W1X1_APP_WIDGET_COPY] = NULL;
+    if (g_home_options.widget_resize_target_count > LD_W1X1_APP_WIDGET_COPY) {
+        uintptr_t rt = 0;
+        if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_resize_vaddr[LD_W1X1_APP_WIDGET_COPY], &rt) &&
+            executable_range(rt, (size_t)g_home_options.widget_resize_size[LD_W1X1_APP_WIDGET_COPY])) {
+            g_w1x1_rt[LD_W1X1_APP_WIDGET_COPY] = (void *)rt;
+        }
     }
 
     /* Decode LauncherAppWidgetInfoModel cid dynamically from supportSizeAdapt (cmp x1, #imm12) */

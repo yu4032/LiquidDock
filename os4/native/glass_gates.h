@@ -292,6 +292,9 @@ __attribute__((used,naked)) static void fn(void) { \
         "adrp x16, g_os4_widget_1x1_to_2x2_enabled\n" \
         "ldrb w16, [x16, :lo12:g_os4_widget_1x1_to_2x2_enabled]\n" \
         "cbz w16, 1f\n" \
+        "adrp x16, g_ld_widget_native_resize_probe\n" \
+        "ldrb w16, [x16, :lo12:g_ld_widget_native_resize_probe]\n" \
+        "cbnz w16, 1f\n" \
         "mov x0, #" #val "\n" \
         "ret\n" \
         "1: adrp x16, g_orig_widget_resize\n" \

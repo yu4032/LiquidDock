@@ -286,8 +286,9 @@ struct ld_grid_conf {
     uint64_t widget_geometry_vaddr[3];
     size_t widget_geometry_size[3];
     int widget_resize_targets_present;
-    uint64_t widget_resize_vaddr[20];
-    size_t widget_resize_size[20];
+    size_t widget_resize_target_count;
+    uint64_t widget_resize_vaddr[21];
+    size_t widget_resize_size[21];
     int widget_scale_targets_present;
     size_t widget_scale_target_count;
     uint64_t widget_scale_vaddr[16];
@@ -626,7 +627,7 @@ static inline int ld_grid_parse_plain_decimal(const char *s, double lo, double h
 /* AOT addresses extracted from the installed Launcher .gnu_debugdata by the
  * module app. Address bounds are checked against mapped executable segments;
  * optional exact-build checks are controlled by hook_safety_enabled. */
-static inline int ld_grid_parse_aot_targets_max(const char *s,uint64_t *vaddr,size_t *bytes,size_t count,size_t max_bytes)
+static inline int ld_grid_parse_aot_targets_ex(const char *s,uint64_t *vaddr,size_t *bytes,size_t count,size_t max_bytes,int allow_zero)
 {
     if(!s || !*s) return 0;
     const char *p=s;
@@ -639,8 +640,7 @@ static inline int ld_grid_parse_aot_targets_max(const char *s,uint64_t *vaddr,si
         errno=0;
         char *end=NULL;
         unsigned long long address=strtoull(p,&end,16);
-        if(errno || end==p || *end!=':' || address<0x4000 || address%4
-                || (size_t)(end-start)>12) return 0;
+        if(errno || end==p || *end!=':' || (size_t)(end-start)>12) return 0;
         p=end+1;
         size_t length=0;
         const char *last=p;
@@ -649,12 +649,18 @@ static inline int ld_grid_parse_aot_targets_max(const char *s,uint64_t *vaddr,si
             length=length*10+(size_t)(*p-'0');
             p++;
         }
-        if(p==last || (*last=='0' && p-last>1) || length<8 || length>max_bytes
-                || address>UINTPTR_MAX
-                || (uintptr_t)length>UINTPTR_MAX-(uintptr_t)address)
-            return 0;
-        vaddr[i]=(uint64_t)address;
-        bytes[i]=length;
+        if(p==last || (*last=='0' && p-last>1)) return 0;
+        if(allow_zero && address==0 && length==0) {
+            vaddr[i]=0;
+            bytes[i]=0;
+        } else {
+            if(address<0x4000 || address%4 || length<8 || length>max_bytes
+                    || address>UINTPTR_MAX
+                    || (uintptr_t)length>UINTPTR_MAX-(uintptr_t)address)
+                return 0;
+            vaddr[i]=(uint64_t)address;
+            bytes[i]=length;
+        }
         if(i+1<count) {
             if(*p!=',') return 0;
             p++;
@@ -662,8 +668,12 @@ static inline int ld_grid_parse_aot_targets_max(const char *s,uint64_t *vaddr,si
     }
     for(size_t i=0;i<count;i++)
         for(size_t j=i+1;j<count;j++)
-            if(vaddr[i]==vaddr[j]) return 0;
+            if(vaddr[i]!=0 && vaddr[i]==vaddr[j]) return 0;
     return 1;
+}
+static inline int ld_grid_parse_aot_targets_max(const char *s,uint64_t *vaddr,size_t *bytes,size_t count,size_t max_bytes)
+{
+    return ld_grid_parse_aot_targets_ex(s,vaddr,bytes,count,max_bytes,0);
 }
 static inline int ld_grid_parse_aot_targets(const char *s,uint64_t *vaddr,size_t *bytes,size_t count)
 {
@@ -1004,8 +1014,14 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                         c.widget_geometry_targets_present = 1;
                     }
                 } else if (strcmp(key, "widget_resize_targets") == 0) {
-                    if ((seen & (1ull << 46)) ||
-                        !ld_grid_parse_aot_targets_max(val, c.widget_resize_vaddr, c.widget_resize_size, 20, 65536)) {
+                    if (seen & (1ull << 46)) {
+                        bad=1; break;
+                    }
+                    if (ld_grid_parse_aot_targets_max(val, c.widget_resize_vaddr, c.widget_resize_size, 21, 65536)) {
+                        c.widget_resize_target_count=21;
+                    } else if (ld_grid_parse_aot_targets_max(val, c.widget_resize_vaddr, c.widget_resize_size, 20, 65536)) {
+                        c.widget_resize_target_count=20;
+                    } else {
                         bad=1; break;
                     }
                     c.widget_resize_targets_present=1;
@@ -1014,9 +1030,13 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     if (extra_seen & (1u << 16)) {
                         bad=1; break;
                     }
-                    if (ld_grid_parse_aot_targets_max(val, c.widget_scale_vaddr, c.widget_scale_size, 14, 65536)) {
+                    if (ld_grid_parse_aot_targets_ex(val, c.widget_scale_vaddr, c.widget_scale_size, 16, 65536, 1)) {
+                        c.widget_scale_target_count=16;
+                    } else if (ld_grid_parse_aot_targets_ex(val, c.widget_scale_vaddr, c.widget_scale_size, 15, 65536, 1)) {
+                        c.widget_scale_target_count=15;
+                    } else if (ld_grid_parse_aot_targets_ex(val, c.widget_scale_vaddr, c.widget_scale_size, 14, 65536, 1)) {
                         c.widget_scale_target_count=14;
-                    } else if (ld_grid_parse_aot_targets_max(val, c.widget_scale_vaddr, c.widget_scale_size, 13, 65536)) {
+                    } else if (ld_grid_parse_aot_targets_ex(val, c.widget_scale_vaddr, c.widget_scale_size, 13, 65536, 1)) {
                         c.widget_scale_target_count=13;
                     } else {
                         bad=1; break;

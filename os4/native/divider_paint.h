@@ -61,7 +61,6 @@ struct ld_dp_cfg {
 static struct ld_dp_cfg g_dp_cfg = {0, -1, -1, 0, -1, -1, -1, -1, 0, 0, 0};
 static pthread_mutex_t g_dp_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_dp_enabled_fast __attribute__((used));  /* atomic publication for disabled paint hot path */
-static volatile unsigned g_dp_reload_ticks;
 static uint64_t g_dp_const_color;
 /* Read-only liveness check: never repatch a live Dart function from the
  * background thread. A changed trampoline is recorded for diagnosis. */
@@ -301,27 +300,6 @@ static void ld_dp_start_poller(void)
     } else ld_blog("divider: poller thread failed");
 }
 
-/* GUI 改完 conf 后热加载：绘制路径每 120 次再兜底检查一次 mtime。 */
-static void ld_dp_maybe_reload(void)
-{
-    unsigned n = __atomic_fetch_add(&g_dp_reload_ticks, 1u, __ATOMIC_RELAXED);
-    if ((n % 120u) != 0u) return;
-    struct stat st;
-    const char *conf_path = LD_DP_CONF;
-    if (stat(conf_path, &st) != 0) {
-        conf_path = LD_DP_CONF_EARLY;
-        if (stat(conf_path, &st) != 0) return;
-    }
-    pthread_mutex_lock(&g_dp_cfg_lock);
-    if ((long)st.st_mtime == g_dp_cfg.stamp && (long)st.st_mtim.tv_nsec == g_dp_cfg.stamp_ns) {
-        pthread_mutex_unlock(&g_dp_cfg_lock);
-        return;
-    }
-    ld_dp_load_cfg_locked(1);
-    pthread_mutex_unlock(&g_dp_cfg_lock);
-    ld_blog("divider: cfg reloaded (mtime=%ld.%09ld)", (long)st.st_mtime, (long)st.st_mtim.tv_nsec);
-}
-
 static int ld_dp_is_divider(uintptr_t painter, uintptr_t heap)
 {
     if (!painter) return 0;
@@ -408,9 +386,8 @@ static void *g_dp_bg_orig __attribute__((used));
 __attribute__((used)) static void ld_dp_bg_cb(struct ld_dart_context *c)
 {
     /* Most users leave divider customization off; avoid mutexes and stats
-     * on every box/background paint. The config poller publishes the flag. */
+     * on every box/background paint. The inotify poller publishes config updates. */
     if (!__atomic_load_n(&g_dp_enabled_fast, __ATOMIC_ACQUIRE)) return;
-    ld_dp_maybe_reload();
     struct ld_dp_cfg cfg = ld_dp_cfg_snapshot();
     if (!cfg.enabled) return;
     if (!__atomic_load_n(&g_dp_const_color, __ATOMIC_ACQUIRE)) return;

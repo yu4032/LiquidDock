@@ -663,15 +663,26 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
 {
     static pthread_mutex_t reload_lock = PTHREAD_MUTEX_INITIALIZER;
     static int64_t last_check_ns;
+    static uint32_t last_inotify_gen;
     static time_t last_mtime;
     static long last_mtimensec;
     static off_t last_size;
 
-    int64_t prev_ns = __atomic_load_n(&last_check_ns, __ATOMIC_RELAXED);
-    if (prev_ns != 0 && (now_ns - prev_ns) < 500000000LL) return;
+    int inotify_on = (__atomic_load_n(&g_ld_conf_inotify_active, __ATOMIC_ACQUIRE) != 0u);
+    uint32_t cur_gen = inotify_on ? __atomic_load_n(&g_ld_conf_inotify_gen, __ATOMIC_ACQUIRE) : 0u;
+    if (inotify_on) {
+        if (cur_gen == __atomic_load_n(&last_inotify_gen, __ATOMIC_RELAXED)) return;
+    } else {
+        int64_t prev_ns = __atomic_load_n(&last_check_ns, __ATOMIC_RELAXED);
+        if (prev_ns != 0 && (now_ns - prev_ns) < 500000000LL) return;
+    }
 
     if (pthread_mutex_trylock(&reload_lock) != 0) return;
-    __atomic_store_n(&last_check_ns, now_ns, __ATOMIC_RELAXED);
+    if (inotify_on) {
+        __atomic_store_n(&last_inotify_gen, cur_gen, __ATOMIC_RELAXED);
+    } else {
+        __atomic_store_n(&last_check_ns, now_ns, __ATOMIC_RELAXED);
+    }
 
     struct stat st;
     const char *path = LD_PRISMAL_CONF_PRIMARY;

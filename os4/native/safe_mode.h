@@ -61,13 +61,17 @@ static void ld_sm_handle_requests(void)
     }
 }
 
-/* 常驻看门狗线程：优先使用 inotify 监听请求目录，并以目录 mtime 低频兜底
- * （避免 FUSE 跨进程写入漏通知），大幅降低 /sdcard FUSE access 唤醒次数。 */
+static volatile uint32_t g_ld_conf_inotify_active;
+static volatile uint32_t g_ld_conf_inotify_gen = 1u;
+
+/* 常驻看门狗线程：优先使用 inotify 监听请求目录与配置目录（CE/DE），并以目录 mtime 低频兜底
+ * （避免 FUSE 跨进程写入漏通知），大幅降低 /sdcard FUSE access 唤醒次数；
+ * 同时通过 g_ld_conf_inotify_gen 通知 RenderThread 热重载配置，消除每帧 stat 轮询。 */
 static void *ld_sm_watchdog(void *arg)
 {
     (void)arg;
     int inofd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-    int wd = -1;
+    int wd = -1, wd_ce = -1, wd_de = -1;
     const uint32_t mask = IN_CREATE | IN_MOVED_TO | IN_CLOSE_WRITE;
     struct stat prev_dir_st;
     int have_dir_st = (stat(LD_SM_EXT_DIR, &prev_dir_st) == 0);
@@ -75,19 +79,54 @@ static void *ld_sm_watchdog(void *arg)
         ld_sm_handle_requests();
         if (inofd >= 0) wd = inotify_add_watch(inofd, LD_SM_EXT_DIR, mask);
     }
+    if (inofd >= 0) {
+        wd_ce = inotify_add_watch(inofd, "/data/user/0/com.miui.home/files", mask);
+        wd_de = inotify_add_watch(inofd, "/data/user_de/0/com.miui.home/files", mask);
+        __atomic_store_n(&g_ld_conf_inotify_active, (wd_ce >= 0 || wd_de >= 0) ? 1u : 0u, __ATOMIC_RELEASE);
+    }
     for (;;) {
-        if (inofd >= 0 && wd >= 0) {
+        if (inofd >= 0 && (wd >= 0 || wd_ce >= 0 || wd_de >= 0)) {
             struct pollfd pfd = { inofd, POLLIN, 0 };
             int rc = poll(&pfd, 1, 5000);
+            if (wd_ce < 0) {
+                wd_ce = inotify_add_watch(inofd, "/data/user/0/com.miui.home/files", mask);
+                if (wd_ce >= 0) {
+                    __atomic_store_n(&g_ld_conf_inotify_active, 1u, __ATOMIC_RELEASE);
+                    __atomic_fetch_add(&g_ld_conf_inotify_gen, 1u, __ATOMIC_RELEASE);
+                }
+            }
             if (rc > 0 && (pfd.revents & POLLIN)) {
-                char buf[512] __attribute__((aligned(8)));
-                while (read(inofd, buf, sizeof buf) > 0) {}
-                ld_sm_handle_requests();
-                if (stat(LD_SM_EXT_DIR, &prev_dir_st) == 0) have_dir_st = 1;
+                char buf[1024] __attribute__((aligned(8)));
+                int ext_hit = 0, conf_hit = 0;
+                ssize_t n;
+                while ((n = read(inofd, buf, sizeof buf)) > 0) {
+                    ssize_t off = 0;
+                    while (off + (ssize_t)sizeof(struct inotify_event) <= n) {
+                        const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
+                        if (ev->wd == wd) ext_hit = 1;
+                        if (ev->wd == wd_ce || ev->wd == wd_de) conf_hit = 1;
+                        off += (ssize_t)sizeof(struct inotify_event) + (ssize_t)ev->len;
+                    }
+                }
+                if (conf_hit) {
+                    __atomic_fetch_add(&g_ld_conf_inotify_gen, 1u, __ATOMIC_RELEASE);
+                }
+                if (ext_hit) {
+                    ld_sm_handle_requests();
+                    if (stat(LD_SM_EXT_DIR, &prev_dir_st) == 0) have_dir_st = 1;
+                }
                 continue;
             }
         } else {
             sleep(5);
+            if (inofd >= 0) {
+                if (wd_ce < 0) wd_ce = inotify_add_watch(inofd, "/data/user/0/com.miui.home/files", mask);
+                if (wd_de < 0) wd_de = inotify_add_watch(inofd, "/data/user_de/0/com.miui.home/files", mask);
+                if (wd_ce >= 0 || wd_de >= 0) {
+                    __atomic_store_n(&g_ld_conf_inotify_active, 1u, __ATOMIC_RELEASE);
+                    __atomic_fetch_add(&g_ld_conf_inotify_gen, 1u, __ATOMIC_RELEASE);
+                }
+            }
         }
         struct stat st;
         if (stat(LD_SM_EXT_DIR, &st) == 0) {

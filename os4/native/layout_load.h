@@ -38,7 +38,8 @@ static void ld_write_4x2_widget_state(const struct ld_layout_item *items, size_t
     for (size_t i = 0; i < count; i++) {
         if (items[i].screen >= 0 &&
             ((items[i].sx == 4 && items[i].sy == 2) ||
-             (items[i].sx == 2 && items[i].sy == 4))) {
+             (items[i].sx == 2 && items[i].sy == 4) ||
+             (items[i].sx == 4 && items[i].sy == 4))) {
             has_4x2 = true;
             break;
         }

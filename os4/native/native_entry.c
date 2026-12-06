@@ -2195,10 +2195,24 @@ static void install_grid_hook_unlocked(const struct native_api *api)
              * the brittle mid-function repl_dock_background / repl_dock_diff_bg hooks. */
             if ((i == 7 || i == 8) && g_orig_dock_bg_sync) continue;
             int opt_idx = (i == 2) ? 3 : (i == 3) ? 4 : (i == 6) ? 6 : (i == 7) ? 7 : (i == 8) ? 8 : 9;
-            fn = ld_resolve_sym_prologue_or_aot(
-                &lib, 1, g_home_options.home_opt_vaddr[opt_idx], g_home_options.home_opt_size[opt_idx],
-                home_hooks[i].start, (const uint32_t *)home_hooks[i].words,
-                home_hooks[i].size / 4, "home_opt");
+            if (i == 2 && g_home_options.home_opt_vaddr[opt_idx]) {
+                /* HotSeatsConstants2.calcScaledIconSize prologue may already be hooked by
+                 * dock_icon_size.h; repl_dock_function_size hooks a mid-function site (+0x5c). */
+                uintptr_t sym_rt = 0;
+                if (ld_vaddr_to_runtime(&lib, (uintptr_t)g_home_options.home_opt_vaddr[opt_idx], &sym_rt) &&
+                    executable_range(sym_rt, g_home_options.home_opt_size[opt_idx] >= 16u
+                                             ? g_home_options.home_opt_size[opt_idx] : 16u)) {
+                    fn = sym_rt;
+                    ld_blog("home_opt[2] resolved via symbol at %p (vaddr 0x%lx)",
+                            (void *)fn, (unsigned long)g_home_options.home_opt_vaddr[opt_idx]);
+                }
+            }
+            if (!fn) {
+                fn = ld_resolve_sym_prologue_or_aot(
+                    &lib, 1, g_home_options.home_opt_vaddr[opt_idx], g_home_options.home_opt_size[opt_idx],
+                    home_hooks[i].start, (const uint32_t *)home_hooks[i].words,
+                    home_hooks[i].size / 4, "home_opt");
+            }
         } else {
             fn = ld_find_aot_pattern(&lib, home_hooks[i].start,
                                      (const uint32_t *)home_hooks[i].words, home_hooks[i].size / 4);
@@ -2315,7 +2329,14 @@ static void install_grid_hook_unlocked(const struct native_api *api)
             else if (observers[i].vaddr == LD_WIDGET_LATTICE_VADDR) extra_idx = 3;
             else if (observers[i].vaddr == LD_NO_VACANT_VADDR) extra_idx = 4;
             else if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR) extra_idx = 5;
-            if (extra_idx >= 0) {
+            if (extra_idx == 3 || extra_idx == 4) {
+                /* Leaf functions (isLegalXY / _usesNoVacantMode) have no stp x29,x30 prologue. */
+                target = ld_resolve_sym_or_aot(
+                    &lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
+                    g_home_options.layout_extra_size[extra_idx],
+                    observers[i].vaddr, (const uint32_t *)observers[i].words,
+                    observers[i].size / sizeof(uint32_t), "layout extra");
+            } else if (extra_idx >= 0) {
                 target = ld_resolve_sym_prologue_or_aot(
                     &lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
                     g_home_options.layout_extra_size[extra_idx],
@@ -2688,12 +2709,12 @@ static void *trace_thread(void *unused)
         (void)light_sample_reported;
         if (dirty) {
             idle_ticks = 0;
-        } else if (idle_ticks < 20u) {
+        } else {
             idle_ticks++;
         }
         if (idle_ticks < 6u) usleep(500000);
         else if (idle_ticks < 12u) sleep(2);
-        else sleep(30);
+        else break;
     }
     return NULL;
 }
