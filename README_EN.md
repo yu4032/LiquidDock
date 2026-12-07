@@ -10,9 +10,10 @@
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/github/license/yu4032/LiquidDock"></a>
 </p>
 
-An LSPosed module for **HyperOS 4 (Android 17)** tablets that brings Liquid Glass & Soft Glass materials together with deep layout customization across the System Launcher, Dock, widgets, Workstation mode, and system surfaces.
+An LSPosed module for **HyperOS 4 (Android 17)** and **HyperOS 3** tablets that brings Liquid Glass & Soft Glass materials together with deep layout customization across the System Launcher, Dock, widgets, Workstation mode, and system surfaces.
 
-> Looking for **HyperOS 3** (`com.miui.home release-4.50.x.x`)? The legacy version is archived on the [`archive/2.7.9`](https://github.com/yu4032/LiquidDock/tree/archive/2.7.9) branch; `main` (`v3.0+`) is dedicated to **HyperOS 4**.
+- **HyperOS 4 (`v3.0+` / `main`)**: Combines native-layer adaptation for the Flutter/Dart + Rust AOT System Launcher with independent-process LSPosed hooks.
+- **HyperOS 3 (use [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9))**: Targets the legacy Java-View launcher (`com.miui.home release-4.50.x.x`). Download the APK from [Release v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9); full source is archived on [`archive/2.7.9`](https://github.com/yu4032/LiquidDock/tree/archive/2.7.9).
 
 <p align="center">
   <a href="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414"><img width="3008" height="1880" alt="Home-screen overview" src="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414" /></a>
@@ -98,16 +99,26 @@ An LSPosed module for **HyperOS 4 (Android 17)** tablets that brings Liquid Glas
 - **Modern Settings UI**: Built with MIUIX Compose, featuring instant global search, dynamic/preset palettes, optional glass UI styling, JSON config import/export, and a live module log viewer.
 - **Dynamic AOT Decoding & Auto Safe Mode**: Dynamically resolves critical launcher field offsets at runtime; includes a live Hook Health monitor and **automatic safe mode** (triggers if Launcher crashes 8 times within 20 seconds, bypassing all native hooks until manually exited).
 
+### HyperOS 3 (OS3 — Use [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9))
+
+> **Note**: Starting from `v3.0+`, `main` focuses on HyperOS 4. HyperOS 3 users should install **[LiquidDock v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)** (source preserved on [`archive/2.7.9`](https://github.com/yu4032/LiquidDock/tree/archive/2.7.9)).
+
+- **Full-Component Liquid Glass**: Applies unified Liquid Glass across the Dock, icons, widgets, small/large folders, shortcut menus, dialogs, drag states, and system surfaces, with global inheritance or per-component overrides for blur, refraction, dispersion, highlights, outlines, and shadows.
+- **Free Home Grid**: Supports **2–10 columns and 2–6 rows** in landscape with independent portrait layouts, removes rotation mapping and 2×1/2×2/4×2 placement restrictions, and adds 80%–120% home-icon scaling.
+- **Dock & Behavior**: Customize size, spacing, corner radius, shadows, dividers, and resize animations; hide the device-interconnect entry or filter recent apps with a blacklist.
+- **RemoteViews & Folder Details**: Node-level RemoteViews background hiding and precise tinting/whitening, true 2×2 large folders, and independent Liquid Glass backgrounds for expanded folders.
+- **System Integration & Animations**: Hide the gesture pill, disable wallpaper zoom, and tune workspace fade-in and transition speeds.
+
 > See [FEATURES.md](FEATURES.md) for the complete list of options and parameter details.
 
 ## Compatibility
 
 | Item | Requirement / Scope | Verified Environment |
 | --- | --- | --- |
-| HyperOS | **HyperOS 4 (OS4)** | `OS4.0.3.0.XAOCNXM` |
+| HyperOS | • **HyperOS 4 (`v3.0+`)**<br>• **HyperOS 3 (`3.0.307+`, use [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9))** | `OS4.0.3.0.XAOCNXM` |
 | Android | Android 13+ (`minSdk = 33`) | Android 17 (API `37`) |
 | Architecture | `arm64-v8a` (16KB page-aligned) | `arm64-v8a` |
-| System Launcher | Flutter/Dart + Rust AOT | `RELEASE-8.01.02.8583` / `8602` / `9239` / `8.01.03.308` |
+| System Launcher | • **OS4**: Flutter/Dart + Rust AOT<br>• **OS3 (v2.7.9)**: `release-4.50.x.x` | `RELEASE-8.01.02.8583` / `8602` / `9239` / `8.01.03.308` |
 | Framework & Root | LSPosed (libxposed API 102) + Root (`su`) | LSPosed `v2.2.1` + Zygisk Next `1.5.3` |
 
 ## Quick Start
@@ -137,14 +148,11 @@ Build `libliquiddock4.so`, inject it into the APK, 16KB-align, and sign (`./grad
 bash scripts/build_os4_apk.sh debug
 ```
 
-> See [docs/release-signing.md](docs/release-signing.md) for release signing instructions.
-
 ## Documentation
 
 - [FEATURES.md](FEATURES.md) — Full feature and settings reference
 - [CHANGELOG.md](CHANGELOG.md) — Release history
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development guidelines
-- [docs/release-signing.md](docs/release-signing.md) — Release build and signing guide
 
 ## Credits
 

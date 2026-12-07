@@ -10,9 +10,10 @@
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/github/license/yu4032/LiquidDock"></a>
 </p>
 
-面向 **HyperOS 4（Android 17）** 平板的 LSPosed 液态玻璃与桌面布局定制模块，结合原生层（Dart/Rust AOT）与独立进程 Hook，为系统桌面、Dock、小组件、工作台及系统界面带来高度可定制的视觉与交互体验。
+面向 **HyperOS 4（Android 17）** 与 **HyperOS 3** 平板的 LSPosed 液态玻璃与桌面布局定制模块，为系统桌面、Dock、小组件、工作台及系统界面带来高度可定制的视觉与交互体验。
 
-> HyperOS 3（旧版 `com.miui.home release-4.50.x.x`）完整归档见 [`archive/2.7.9`](https://github.com/yu4032/LiquidDock/tree/archive/2.7.9) 分支；`main` 分支（`v3.0+`）专注 **HyperOS 4**。
+- **HyperOS 4（`v3.0+` / `main`）**：针对新一代 Flutter/Dart + Rust AOT 桌面提供原生层适配，并与独立进程 LSPosed Hook 协同工作。
+- **HyperOS 3（请使用 [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)）**：面向旧版 Java 视图桌面（`com.miui.home release-4.50.x.x`），请前往 [Release v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9) 下载安装包，完整源码归档见 [`archive/2.7.9`](https://github.com/yu4032/LiquidDock/tree/archive/2.7.9) 分支。
 
 <p align="center">
   <a href="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414"><img width="3008" height="1880" alt="LiquidDock4 主屏效果预览" src="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414" /></a>
@@ -98,16 +99,26 @@
 - **现代化设置界面**：基于 MIUIX Compose 构建，支持全局设置项实时搜索定位、动态/固定主题配色与设置界面自身液态玻璃效果、全量配置 JSON 导入/导出与实时模块日志查看。
 - **动态符号解码与自动熔断**：关键偏移采用运行时动态 AOT 语义解码；内置 Hook 运行状态健康监控，并在 **20 秒内桌面连续崩溃 8 次时自动进入安全模式**，跳过全部原生 Hook 以确保桌面始终可恢复。
 
+### HyperOS 3（OS3 · 请使用 [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)）
+
+> **说明**：`v3.0+` 起主分支专注 HyperOS 4；HyperOS 3 用户请直接下载安装 **[LiquidDock v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)**（源码位于 [`archive/2.7.9`](https://github.com/yu4032/LiquidDock/tree/archive/2.7.9) 分支）。
+
+- **全组件液态玻璃**：为 Dock、图标、小组件、大小文件夹、长按快捷菜单、桌面弹窗、拖拽态及系统扩展界面提供统一液态玻璃效果，支持模糊、折射、色散、高光、描边与外阴影的全局继承或独立覆写。
+- **自由桌面网格**：支持横屏 **2–10 列、2–6 行**（竖屏独立保存位置），取消旋转映射与 2×1/2×2/4×2 小组件放置限制，支持 80%–120% 桌面图标缩放。
+- **Dock 与行为控制**：支持尺寸、间距、圆角、阴影、分隔线、尺寸变化动画，以及隐藏手机互联入口与 Dock 近期应用黑名单。
+- **RemoteViews 与文件夹细节**：支持基于部件标题的 RemoteViews 背景隐藏与精确白化、真实 2×2 大文件夹占位及展开文件夹独立液态玻璃背景。
+- **系统联动与动画**：支持手势小白条隐藏、禁用壁纸缩放、工作区渐显与自定义过渡速率。
+
 > 更细粒度的参数说明请参阅 [FEATURES.md](FEATURES.md)。
 
 ## 兼容环境
 
 | 项目 | 要求 / 支持范围 | 实测环境 |
 | --- | --- | --- |
-| HyperOS 版本 | **HyperOS 4（OS4）** | `OS4.0.3.0.XAOCNXM` |
+| HyperOS 版本 | • **HyperOS 4（`v3.0+`）**<br>• **HyperOS 3（`3.0.307+`，请使用 [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)）** | `OS4.0.3.0.XAOCNXM` |
 | Android 版本 | Android 13+（`minSdk = 33`） | Android 17（API `37`） |
 | 架构 | `arm64-v8a`（16KB 页面对齐） | `arm64-v8a` |
-| 系统桌面 | Flutter/Dart + Rust AOT 桌面 | `RELEASE-8.01.02.8583` / `8602` / `9239` / `8.01.03.308` |
+| 系统桌面 | • **OS4**：Flutter/Dart + Rust AOT 桌面<br>• **OS3（v2.7.9）**：`release-4.50.x.x` | `RELEASE-8.01.02.8583` / `8602` / `9239` / `8.01.03.308` |
 | 框架与权限 | 支持 libxposed API 102 的 LSPosed + Root（`su`） | LSPosed `v2.2.1` + Zygisk Next `1.5.3` |
 
 ## 快速开始
@@ -137,14 +148,11 @@
 bash scripts/build_os4_apk.sh debug
 ```
 
-> Release 签名构建请参阅 [docs/release-signing.md](docs/release-signing.md)。
-
 ## 相关文档
 
 - [FEATURES.md](FEATURES.md) — 完整功能与参数说明
 - [CHANGELOG.md](CHANGELOG.md) — 版本更新日志
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 参与贡献与开发约定
-- [docs/release-signing.md](docs/release-signing.md) — 构建与发布签名说明
 
 ## 致谢
 
