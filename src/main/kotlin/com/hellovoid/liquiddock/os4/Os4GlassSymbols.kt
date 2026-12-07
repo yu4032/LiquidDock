@@ -268,6 +268,7 @@ internal object Os4GlassSymbols {
         "ShortCutCommonMixin.launcherIconHeight",
         "HotSeatsConstants2.calcScaledIconSize",
         "ShortCutCommonMixin.updateSizeOfNextVsync",
+        "DockViewManager.executeTransaction",
     )
 
     private val queryIndexSchema by lazy {
@@ -391,11 +392,14 @@ internal object Os4GlassSymbols {
         val mirrorDockVisibleTarget: String = "",
         val rvExtraTargets: String = "",
         val widgetScaleTargets: String = "",
+        val dockExecuteTxTarget: String = "",
     )
     private data class CacheKey(
         val source: String,
         val lastUpdateTime: Long,
         val versionCode: Long,
+        val fileLastModified: Long,
+        val fileLength: Long,
     )
     @Volatile private var cached: Pair<CacheKey, ResolvedTargets>? = null
 
@@ -403,7 +407,14 @@ internal object Os4GlassSymbols {
         val pkg = context.packageManager.getPackageInfo("com.miui.home", 0)
         val source = pkg.applicationInfo?.sourceDir
             ?: context.packageManager.getApplicationInfo("com.miui.home", 0).sourceDir
-        val cacheKey = CacheKey(source, pkg.lastUpdateTime, pkg.longVersionCode)
+        val apkFile = java.io.File(source)
+        val cacheKey = CacheKey(
+            source,
+            pkg.lastUpdateTime,
+            pkg.longVersionCode,
+            apkFile.lastModified(),
+            apkFile.length(),
+        )
         cached?.takeIf { pair -> pair.first == cacheKey }?.second?.let { result -> return result }
         val image = ZipFile(source).use { zip ->
             val entry = zip.getEntry(LIB) ?: error("Launcher has no Dart AOT libapp.so")
@@ -556,6 +567,7 @@ internal object Os4GlassSymbols {
                     parts.joinToString(",")
                 }
             },
+            fromIndexedSingle(idx, "DockViewManager.executeTransaction"),
         )
     }
 

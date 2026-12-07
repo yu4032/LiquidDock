@@ -206,6 +206,14 @@ final class SecurityCenterGlassSession implements RootPassBlurBackend.Consumer {
                 ? appearance.cornerRadiusOverrideDp : -1f;
     }
 
+    /** Drop any stale backdrop captured from a previous pull and wake PassBlur updates. */
+    void invalidateCachedSourceOnShow() {
+        if (shuttingDown || sourceBackend.isShutdown()) return;
+        cachedSourceFrame = null;
+        sourceBackend.reconcileRoot();
+        sourceBackend.setUpdatesEnabled(true, "sidebar-show");
+    }
+
     /** Apply quality only when the Sidebar is shown, including a reused root/session. */
     void applyDeferredQualityOnShow() {
         if (shuttingDown || sourceBackend.isShutdown()) return;
@@ -338,7 +346,7 @@ final class SecurityCenterGlassSession implements RootPassBlurBackend.Consumer {
             cancelInFlightIfUses(sink);
             current.width = Math.max(1, width);
             current.height = Math.max(1, height);
-            requestLatestFrameAfterOutputMutation();
+            notifyOutputReady(sink, current);
         });
     }
 

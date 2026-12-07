@@ -28,7 +28,11 @@ final class LauncherWidgetComponentSelectionExecutor {
             return;
         }
         release(host);
-        Set<String> encoded = ConfigReader.load().stringSet(WidgetComponentStore.SELECTION_KEY);
+        ConfigReader config = ConfigReader.load();
+        if (!config.b(
+                com.hellovoid.liquiddock.config.ConfigSchema.Core.ENABLED.name(),
+                com.hellovoid.liquiddock.config.ConfigSchema.Core.ENABLED.runtimeFallback())) return;
+        Set<String> encoded = config.stringSet(WidgetComponentStore.SELECTION_KEY);
         if (encoded.isEmpty()) return;
         String provider = LauncherWidgetComponentDiscovery.providerIdentity(host);
         List<WidgetComponentStore.Descriptor> selectors = selectors(encoded, true, provider);
@@ -89,9 +93,13 @@ final class LauncherWidgetComponentSelectionExecutor {
     static void claimLoadedMamlRoot(View host, Object root) {
         if (host == null || root == null) return;
         release(host);
+        ConfigReader config = ConfigReader.load();
+        if (!config.b(
+                com.hellovoid.liquiddock.config.ConfigSchema.Core.ENABLED.name(),
+                com.hellovoid.liquiddock.config.ConfigSchema.Core.ENABLED.runtimeFallback())) return;
         WidgetBackgroundIdentity identity = identity(host);
         if (identity == null || identity.productId == null) return;
-        Set<String> encoded = ConfigReader.load().stringSet(WidgetComponentStore.SELECTION_KEY);
+        Set<String> encoded = config.stringSet(WidgetComponentStore.SELECTION_KEY);
         List<WidgetComponentStore.Descriptor> selectors =
                 selectors(encoded, false, identity.productId);
         if (selectors.isEmpty()) return;
@@ -150,13 +158,16 @@ final class LauncherWidgetComponentSelectionExecutor {
         Claim claim = CLAIMS.remove(host);
         if (claim == null) return;
         for (BackgroundClaim item : claim.backgrounds) {
-            if (item.view != null) item.view.setBackground(item.originalBackground);
+            View v = item.view.get();
+            if (v != null) v.setBackground(item.originalBackground);
         }
         for (ImageClaim item : claim.images) {
-            if (item.view != null) item.view.setImageDrawable(item.originalImage);
+            ImageView v = item.view.get();
+            if (v != null) v.setImageDrawable(item.originalImage);
         }
         for (ViewClaim item : claim.views) {
-            if (item.view != null) item.view.setVisibility(item.originalVisibility);
+            View v = item.view.get();
+            if (v != null) v.setVisibility(item.originalVisibility);
         }
         for (MamlClaim item : claim.maml) {
             invokeOptionalMutation(item.element, "show", item.originalShow);
@@ -247,28 +258,28 @@ final class LauncherWidgetComponentSelectionExecutor {
     }
 
     private static final class BackgroundClaim {
-        final View view;
+        final java.lang.ref.WeakReference<View> view;
         final Drawable originalBackground;
         BackgroundClaim(View view, Drawable originalBackground) {
-            this.view = view;
+            this.view = new java.lang.ref.WeakReference<>(view);
             this.originalBackground = originalBackground;
         }
     }
 
     private static final class ImageClaim {
-        final ImageView view;
+        final java.lang.ref.WeakReference<ImageView> view;
         final Drawable originalImage;
         ImageClaim(ImageView view, Drawable originalImage) {
-            this.view = view;
+            this.view = new java.lang.ref.WeakReference<>(view);
             this.originalImage = originalImage;
         }
     }
 
     private static final class ViewClaim {
-        final View view;
+        final java.lang.ref.WeakReference<View> view;
         final int originalVisibility;
         ViewClaim(View view, int originalVisibility) {
-            this.view = view;
+            this.view = new java.lang.ref.WeakReference<>(view);
             this.originalVisibility = originalVisibility;
         }
     }

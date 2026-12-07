@@ -31,6 +31,9 @@ internal fun SidebarGlassSettingsPage(
     val enableKey = ConfigSchema.Glass.SECURITY_CENTER_GLASS.name()
     var featureEnabled by remember { mutableStateOf(prefs.getBoolean(
         enableKey, ConfigSchema.Glass.SECURITY_CENTER_GLASS.uiDefault())) }
+    val extraPanelsKey = ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.name()
+    var extraPanelsEnabled by remember { mutableStateOf(prefs.getBoolean(
+        extraPanelsKey, ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.uiDefault())) }
     var revision by remember { mutableIntStateOf(0) }
     val backgroundKeys = remember {
         SecurityCenterGlassPreferences.BACKGROUND_FIELDS.map {
@@ -154,7 +157,7 @@ internal fun SidebarGlassSettingsPage(
     ) {
         item { PageHeader(
             "侧边栏玻璃",
-            "仅自定义模块接管的侧边栏 Dock 与工具箱玻璃。应用列表使用原生材质，不受这里的背景参数影响。",
+            "默认仅替换侧边栏本体 Dock 材质；如需同时替换展开的全部应用页与游戏/视频工具箱，可在下方单独开启。",
         ) }
         item { SmallTitle("功能") }
         item {
@@ -168,6 +171,16 @@ internal fun SidebarGlassSettingsPage(
                         prefs.edit().putBoolean(enableKey, it).apply()
                     },
                     enabled = coreEnabled,
+                )
+                SwitchPreference(
+                    title = "替换全部应用与工具箱材质",
+                    summary = "默认仅替换侧边栏本体 Dock；开启后同时接管展开的全部应用页与游戏/视频工具箱",
+                    checked = extraPanelsEnabled,
+                    onCheckedChange = {
+                        extraPanelsEnabled = it
+                        prefs.edit().putBoolean(extraPanelsKey, it).apply()
+                    },
+                    enabled = enabled,
                 )
             }
         }

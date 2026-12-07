@@ -15,7 +15,7 @@ final class Os4RemoteWidgetHook {
 
     private Os4RemoteWidgetHook() {}
 
-    static void install(ClassLoader classLoader) {
+    static synchronized void install(ClassLoader classLoader) {
         if (installed) return;
         ClassLoader targetLoader = classLoader != null
                 ? classLoader
@@ -27,7 +27,12 @@ final class Os4RemoteWidgetHook {
                         Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
                         Object self = chain.getThisObject();
                         if (self instanceof android.content.Context) {
-                            LauncherManualDiscoveryBridge.ensureRegistered((android.content.Context) self);
+                            try {
+                                LauncherManualDiscoveryBridge.ensureRegistered(
+                                        (android.content.Context) self);
+                            } catch (Throwable error) {
+                                Api101Bridge.log(TAG + " Application.onCreate bridge failed", error);
+                            }
                         }
                         return result;
                     });
@@ -36,8 +41,7 @@ final class Os4RemoteWidgetHook {
                     chain -> {
                         Object self = chain.getThisObject();
                         if (self instanceof AppWidgetHostView) {
-                            LauncherWidgetWhiteningExecutor.release((AppWidgetHostView) self);
-                            LauncherWidgetComponentSelectionExecutor.release((AppWidgetHostView) self);
+                            releaseHostView((AppWidgetHostView) self);
                         }
                         Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
                         if (self instanceof AppWidgetHostView) {
@@ -55,6 +59,15 @@ final class Os4RemoteWidgetHook {
                         }
                         return result;
                     });
+            HookUtil.hookMethod(targetLoader,
+                    "android.appwidget.AppWidgetHostView", "onDetachedFromWindow",
+                    chain -> {
+                        Object self = chain.getThisObject();
+                        if (self instanceof AppWidgetHostView) {
+                            releaseHostView((AppWidgetHostView) self);
+                        }
+                        return chain.proceed(chain.getArgs().toArray(new Object[0]));
+                    });
             installed = true;
             Api101Bridge.log(TAG + " AppWidgetHostView hooks installed");
         } catch (Throwable error) {
@@ -62,12 +75,26 @@ final class Os4RemoteWidgetHook {
         }
     }
 
+    private static void releaseHostView(AppWidgetHostView host) {
+        if (host == null) return;
+        try {
+            LauncherWidgetWhiteningExecutor.release(host);
+            LauncherWidgetComponentSelectionExecutor.release(host);
+        } catch (Throwable error) {
+            Api101Bridge.log(TAG + " releaseHostView failed", error);
+        }
+    }
+
     private static void handleHostView(AppWidgetHostView host) {
         if (host == null) return;
-        LauncherWidgetWhiteningExecutor.release(host);
-        LauncherManualDiscoveryBridge.ensureRegistered(host.getContext());
-        LauncherWidgetComponentDiscovery.scan(host);
-        LauncherWidgetComponentSelectionExecutor.claim(host);
-        LauncherWidgetWhiteningExecutor.claim(host);
+        try {
+            LauncherWidgetWhiteningExecutor.release(host);
+            LauncherManualDiscoveryBridge.ensureRegistered(host.getContext());
+            LauncherWidgetComponentDiscovery.scan(host);
+            LauncherWidgetComponentSelectionExecutor.claim(host);
+            LauncherWidgetWhiteningExecutor.claim(host);
+        } catch (Throwable error) {
+            Api101Bridge.log(TAG + " handleHostView failed", error);
+        }
     }
 }

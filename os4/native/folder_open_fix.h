@@ -531,7 +531,9 @@ static inline int ld_fof_read_or_sync_cols(const struct ld_dart_context *ctx, bo
     return cfg_cols >= 2 ? cfg_cols : 0;
 }
 
-static bool ld_fof_read_raw_cell(const struct ld_dart_context *ctx, double *raw_w_out, double *raw_h_out) {
+static bool ld_fof_read_raw_cell_and_gc_dims(const struct ld_dart_context *ctx,
+                                             double *raw_w_out, double *raw_h_out,
+                                             double *gc_sw_out, double *gc_sh_out) {
     uintptr_t globals = *(const uintptr_t *)(uintptr_t)(ctx->x[26] + 0x78u);
     if (!globals) return false;
     uintptr_t gc = *(const uintptr_t *)(globals + g_fof.globals_gc_off);
@@ -547,7 +549,23 @@ static bool ld_fof_read_raw_cell(const struct ld_dart_context *ctx, double *raw_
     if (!(rw > 1.0 && rw < 500.0 && rh > 1.0 && rh < 500.0)) return false;
     if (raw_w_out) *raw_w_out = rw;
     if (raw_h_out) *raw_h_out = rh;
+    if (gc_sw_out || gc_sh_out) {
+        /* GridConfig.screenWidthPx (+0x0b) / screenHeightPx (+0x13) always reflect the
+         * live orientation (unlike DeviceConfig.screenWidth which stays Portrait on Pad). */
+        double gsw = 0.0, gsh = 0.0;
+        if (ld_read_heap(rx_val + 0x0bu, &gsw, sizeof gsw) &&
+            ld_read_heap(rx_val + 0x13u, &gsh, sizeof gsh) &&
+            isfinite(gsw) && isfinite(gsh) &&
+            gsw > 100.0 && gsw < 4000.0 && gsh > 100.0 && gsh < 4000.0) {
+            if (gc_sw_out) *gc_sw_out = gsw;
+            if (gc_sh_out) *gc_sh_out = gsh;
+        }
+    }
     return true;
+}
+
+static bool ld_fof_read_raw_cell(const struct ld_dart_context *ctx, double *raw_w_out, double *raw_h_out) {
+    return ld_fof_read_raw_cell_and_gc_dims(ctx, raw_w_out, raw_h_out, NULL, NULL);
 }
 
 static bool ld_fof_read_device_dims_and_hpad(const struct ld_dart_context *ctx,
@@ -612,29 +630,35 @@ static bool ld_fof_compute_geom(const struct ld_dart_context *ctx, uintptr_t fgv
     if (cross_s < 0.0) return false;
 
     double rw = raw_w_hint, rh = raw_h_hint;
+    double gc_sw = 0.0, gc_sh = 0.0;
     if (!(rw > 1.0 && rh > 1.0)) {
-        if (!ld_fof_read_raw_cell(ctx, &rw, &rh)) return false;
+        if (!ld_fof_read_raw_cell_and_gc_dims(ctx, &rw, &rh, &gc_sw, &gc_sh)) return false;
+    } else {
+        (void)ld_fof_read_raw_cell_and_gc_dims(ctx, NULL, NULL, &gc_sw, &gc_sh);
     }
 
     double sw = 0.0, sh = 0.0, hpad = 4.0;
     if (!ld_fof_read_device_dims_and_hpad(ctx, &sw, &sh, &hpad)) return false;
 
     int cur_land = ld_fof_current_landscape(); /* 0=port, 1=land, -1=unknown */
+    if (cur_land < 0 && gc_sw > 100.0 && gc_sh > 100.0) {
+        cur_land = (gc_sw > gc_sh) ? 1 : 0;
+    }
     int cur_rot = ld_screen_rotation();
     double avail_w = avail_w_override;
     if (!(avail_w > 100.0)) {
-        bool rot_matches = (cur_rot < 0 || g_fof.last_avail_rot == cur_rot);
+        bool rot_matches = (cur_rot >= 0 && g_fof.last_avail_rot == cur_rot);
         if (g_fof.last_avail_w > 100.0 && rot_matches &&
             cur_land >= 0 && g_fof.last_avail_land == cur_land) {
             avail_w = g_fof.last_avail_w;
+        } else if (gc_sw > 100.0) {
+            avail_w = gc_sw;
         } else if (cur_land == 1) {
             avail_w = fmax(sw, sh);
         } else if (cur_land == 0) {
             avail_w = fmin(sw, sh);
-        } else if (g_fof.last_avail_w > 100.0 && rot_matches) {
-            avail_w = g_fof.last_avail_w;
         } else {
-            avail_w = fmin(sw, sh);
+            avail_w = sw;
         }
     }
 
@@ -730,7 +754,13 @@ __attribute__((used)) static void ld_fof_post_calibrate_h(struct ld_ws_ctx *w) {
     struct ld_dart_context ctx;
     ld_fof_ws_to_dart(w, &ctx);
     struct ld_fof_geom g;
-    if (ld_fof_compute_geom(&ctx, (uintptr_t)w->x[1], -1.0, 0.0, 0.0, &g) && g.scaled) {
+    /* Dart's own _calibrateItemCellHeight() reads DeviceConfig.screenWidth (always
+     * Portrait width on Pad), so with custom cols (e.g. 6) it wrongly shrinks
+     * itemHeight even in Landscape, making gridContainerHeight shorter than the
+     * rendered GridView tiles. Always write back g.eff_cell_h (unscaled raw_h in
+     * Landscape, scaled eff_cell_h in Portrait) so both orientations match exactly. */
+    if (ld_fof_compute_geom(&ctx, (uintptr_t)w->x[1], -1.0, 0.0, 0.0, &g) &&
+        isfinite(g.eff_cell_h) && g.eff_cell_h > 10.0) {
         memcpy(&w->ret_d0, &g.eff_cell_h, sizeof(g.eff_cell_h));
     }
 }

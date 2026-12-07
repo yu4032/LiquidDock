@@ -217,6 +217,9 @@ object Os4ConfigSync {
                     if (resolvedTargets.homeOptTargets.isNotEmpty()) {
                         append("home_opt_targets=").append(resolvedTargets.homeOptTargets).append('\n')
                     }
+                    if (resolvedTargets.dockExecuteTxTarget.isNotEmpty()) {
+                        append("dock_execute_tx_target=").append(resolvedTargets.dockExecuteTxTarget).append('\n')
+                    }
                     if (resolvedTargets.layoutExtraTargets.isNotEmpty()) {
                         append("layout_extra_targets=").append(resolvedTargets.layoutExtraTargets).append('\n')
                     }

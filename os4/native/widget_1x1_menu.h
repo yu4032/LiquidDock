@@ -585,6 +585,7 @@ LD_DART_INTERCEPTOR(repl_w1x1_is_valid, ld_w1x1_on_is_valid, g_orig_w1x1_is_vali
 
 __attribute__((used)) static int ld_w1x1_on_support(struct ld_dart_context *c)
 {
+    g_ld_widget_native_resize_probe = 0;
     if (!g_home_options.widget_1x1_to_2x2_enabled) return 0;
     uintptr_t widget = c->x[2];
     int is_1x1 = 0;
@@ -1781,6 +1782,7 @@ __attribute__((used)) static int ld_w1x1_on_gadget_get_resize_scale(struct ld_da
 {
     if (!g_home_options.widget_1x1_to_2x2_enabled || g_w1x1_in_gadget_scale || !g_orig_w1x1_gadget_get_resize_scale) return 0;
     uintptr_t item = c->x[2];
+    if (!(item & 1u) || ld_dart_is_ro_addr(item)) return 0;
     int64_t osx = 0, osy = 0;
     if (!ld_w1x1_is_enlarged_item(c, item, &osx, &osy)) return 0;
 
@@ -1792,8 +1794,10 @@ __attribute__((used)) static int ld_w1x1_on_gadget_get_resize_scale(struct ld_da
     memcpy((void *)(item + g_ld_off.item_span_y), &osy, sizeof osy);
     uint64_t args[8] = { c->x[0], c->x[1], item, c->x[3], c->x[4], c->x[5], c->x[6], c->x[7] };
     double scale = ld_dart_call_raw_f64(c, g_orig_w1x1_gadget_get_resize_scale, args, 0);
-    memcpy((void *)(item + g_ld_off.item_span_x), &saved_sx, sizeof saved_sx);
-    memcpy((void *)(item + g_ld_off.item_span_y), &saved_sy, sizeof saved_sy);
+    if (!ld_dart_is_ro_addr(item)) {
+        memcpy((void *)(item + g_ld_off.item_span_x), &saved_sx, sizeof saved_sx);
+        memcpy((void *)(item + g_ld_off.item_span_y), &saved_sy, sizeof saved_sy);
+    }
     g_w1x1_in_gadget_scale = 0;
 
     memcpy(c->q[0], &scale, sizeof scale);
@@ -1947,7 +1951,9 @@ static void ld_w1x1_menu_install(const struct native_api *api, const ld_lib_info
 
     /* Decode LauncherAppWidgetInfoModel cid dynamically from supportSizeAdapt (cmp x1, #imm12) */
     const uint32_t *sup_insns = (const uint32_t *)g_w1x1_rt[LD_W1X1_SUPPORT_SIZE_ADAPT];
-    for (size_t i = 0; i < 16; i++) {
+    size_t sup_limit = g_home_options.widget_resize_size[LD_W1X1_SUPPORT_SIZE_ADAPT] / sizeof(uint32_t);
+    if (sup_limit > 16u) sup_limit = 16u;
+    for (size_t i = 0; i < sup_limit; i++) {
         uint32_t insn = sup_insns[i];
         if ((insn & 0xffc003ffu) == 0xf100003fu) {
             uint32_t imm = (insn >> 10) & 0xfffu;

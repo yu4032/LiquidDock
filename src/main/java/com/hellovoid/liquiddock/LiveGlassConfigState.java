@@ -31,6 +31,7 @@ final class LiveGlassConfigState {
                     ConfigSchema.Glass.ENABLED.name(),
                     ConfigSchema.Glass.SOFT_GLASS_ENABLED.name(),
                     ConfigSchema.Glass.SECURITY_CENTER_GLASS.name(),
+                    ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.name(),
                     ConfigSchema.Glass.SYSTEMUI_HANDLE_MENU_GLASS.name(),
                     ConfigSchema.Glass.ICON_GLASS.name(),
                     ConfigSchema.Glass.FUNCTIONAL_DOCK_ICON_GLASS.name(),

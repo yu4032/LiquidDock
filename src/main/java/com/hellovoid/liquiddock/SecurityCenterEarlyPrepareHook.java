@@ -65,6 +65,10 @@ final class SecurityCenterEarlyPrepareHook {
         View turbo = pending.turboRef.get();
         if (turbo == null || !SecurityCenterGlassRuntimeState.isEnabled()
                 || !turbo.isAttachedToWindow()) return false;
+        if (pending.type != ASSISTANT_GLOBAL_DOCK
+                && !SecurityCenterGlassRuntimeState.isExtraPanelsEnabled()) {
+            return false;
+        }
         try {
             Object dockObject = invoke(pending.contract.dockGetter(), turbo);
             if (!(dockObject instanceof View)) return false;

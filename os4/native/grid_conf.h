@@ -314,6 +314,9 @@ struct ld_grid_conf {
     int home_opt_targets_present;
     uint64_t home_opt_vaddr[16];
     size_t home_opt_size[16];
+    int dock_execute_tx_present;
+    uint64_t dock_execute_tx_vaddr;
+    size_t dock_execute_tx_size;
     int layout_extra_targets_present;
     uint64_t layout_extra_vaddr[7];
     size_t layout_extra_size[7];
@@ -1100,6 +1103,13 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     }
                     c.home_opt_targets_present=1;
                     seen |= 1ull << 53;
+                } else if (strcmp(key, "dock_execute_tx_target") == 0) {
+                    if (!ld_grid_parse_aot_targets_max(val, &c.dock_execute_tx_vaddr,
+                                                       &c.dock_execute_tx_size, 1, 65536)) {
+                        /* Optional single target: ignore malformed value rather than failing closed. */
+                    } else {
+                        c.dock_execute_tx_present = 1;
+                    }
                 } else if (strcmp(key, "layout_extra_targets") == 0) {
                     if ((seen & (1ull << 54)) ||
                         !ld_grid_parse_aot_targets_max(val, c.layout_extra_vaddr, c.layout_extra_size, 7, 65536)) {
@@ -1119,21 +1129,21 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     for (const char *p = val; *p; p++) if (*p == ',') n++;
                     if (n > 9) n = 9;
                     if ((ws_seen & (1u << 15)) ||
-                        !ld_grid_parse_aot_targets(val, c.workstation_vaddr, c.workstation_size, n)) {
+                        !ld_grid_parse_aot_targets_max(val, c.workstation_vaddr, c.workstation_size, n, 65536)) {
                         bad=1; break;
                     }
                     c.workstation_targets_present=(int)n;
                     ws_seen |= 1u << 15;
                 } else if (strcmp(key, "workstation_allapps_ind_target") == 0) {
-                    if (!ld_grid_parse_aot_targets(val, &c.ws_allapps_ind_vaddr, &c.ws_allapps_ind_size, 1)) {
+                    if (!ld_grid_parse_aot_targets_max(val, &c.ws_allapps_ind_vaddr, &c.ws_allapps_ind_size, 1, 65536)) {
                         bad=1; break;
                     }
                 } else if (strcmp(key, "workstation_hotseat_bottom_target") == 0) {
-                    if (!ld_grid_parse_aot_targets(val, &c.ws_hotseat_bottom_vaddr, &c.ws_hotseat_bottom_size, 1)) {
+                    if (!ld_grid_parse_aot_targets_max(val, &c.ws_hotseat_bottom_vaddr, &c.ws_hotseat_bottom_size, 1, 65536)) {
                         bad=1; break;
                     }
                 } else if (strcmp(key, "workstation_cal_offset_target") == 0) {
-                    if (!ld_grid_parse_aot_targets(val, &c.ws_cal_offset_vaddr, &c.ws_cal_offset_size, 1)) {
+                    if (!ld_grid_parse_aot_targets_max(val, &c.ws_cal_offset_vaddr, &c.ws_cal_offset_size, 1, 65536)) {
                         bad=1; break;
                     }
                 } else if (strcmp(key, "workstation_allapps_state_target") == 0) {
@@ -1176,14 +1186,14 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                 } else if (strcmp(key, "workstation_page_field_targets") == 0) {
                     if ((ws_seen & (1u << 30)) ||
                         !ld_grid_parse_aot_targets_max(val, c.ws_page_field_vaddr,
-                                                       c.ws_page_field_size, 4, 8192)) {
+                                                       c.ws_page_field_size, 4, 65536)) {
                         bad=1; break;
                     }
                     ws_seen |= 1u << 30;
                 } else if (strcmp(key, "folder_layout_sync_targets") == 0) {
                     if ((ws_seen & (1u << 31)) ||
                         !ld_grid_parse_aot_targets_max(val, c.folder_layout_sync_vaddr,
-                                                       c.folder_layout_sync_size, 5, 8192)) {
+                                                       c.folder_layout_sync_size, 5, 65536)) {
                         bad=1; break;
                     }
                     c.folder_layout_sync_present = 1;
@@ -1191,7 +1201,7 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                 } else if (strcmp(key, "folder_open_fix_targets") == 0) {
                     if ((extra_seen & (1u << 0)) ||
                         !ld_grid_parse_aot_targets_max(val, c.folder_open_fix_vaddr,
-                                                       c.folder_open_fix_size, 6, 8192)) {
+                                                       c.folder_open_fix_size, 6, 65536)) {
                         bad=1; break;
                     }
                     c.folder_open_fix_present = 1;
@@ -1201,7 +1211,7 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     for (const char *q = val; *q; q++) if (*q == ',') n++;
                     if (n > 12 || (extra_seen & (1u << 1)) ||
                         !ld_grid_parse_aot_targets_max(val, c.dock_icon_size_vaddr,
-                                                       c.dock_icon_size_size, n, 4096)) {
+                                                       c.dock_icon_size_size, n, 65536)) {
                         bad=1; break;
                     }
                     c.dock_icon_size_target_present = 1;
@@ -1210,7 +1220,7 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                 } else if (strcmp(key, "folder_preview_dim_targets") == 0) {
                     if ((extra_seen & (1u << 11)) ||
                         !ld_grid_parse_aot_targets_max(val, c.folder_preview_dim_vaddr,
-                                                       c.folder_preview_dim_size, 2, 256)) {
+                                                       c.folder_preview_dim_size, 2, 65536)) {
                         bad=1; break;
                     }
                     c.folder_preview_dim_present = 1;

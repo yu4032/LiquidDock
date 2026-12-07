@@ -53,7 +53,8 @@ final class SecurityCenterSidebarCommandBridge {
     private static volatile Class<?> sidebarHandleClass;
     private static final Map<View, Float> ORIGINAL_HANDLE_ALPHA = new WeakHashMap<>();
     private static final ThreadLocal<Boolean> MODULE_HANDLE_ALPHA = new ThreadLocal<>();
-    private static volatile View releasedSidebarWindowRoot;
+    private static volatile java.lang.ref.WeakReference<View> releasedSidebarWindowRootRef =
+            new java.lang.ref.WeakReference<>(null);
     private static final int MIUI_FLAG_CLICK_PASS_DOWN = 0x20;
     private static final String TURBO_LAYOUT_CLASS =
             "com.miui.gamebooster.windowmanager.newbox.TurboLayout";
@@ -192,22 +193,27 @@ final class SecurityCenterSidebarCommandBridge {
         Context context = source.getApplicationContext();
         if (context == null) context = source;
         try {
-            IntentFilter filter = new IntentFilter();
-            filter.addAction(SidebarCommandContract.ACTION_PREPARE);
-            filter.addAction(SidebarCommandContract.ACTION_SHOW);
-            filter.addAction(SidebarCommandContract.ACTION_CONFIRM_START);
-            filter.addAction(SidebarCommandContract.ACTION_CONFIRM_END);
-            context.registerReceiver(RECEIVER, filter, Context.RECEIVER_EXPORTED);
             appContext = context;
-            onSideSlideHoldPreferenceChanged(
-                    SideSlideHoldFeatureConfig.isEnabled(ConfigReader.load()));
+            boolean sideSlideEnabled = SideSlideHoldFeatureConfig.isEnabled(ConfigReader.load());
+            onSideSlideHoldPreferenceChanged(sideSlideEnabled);
             installVendorDockShowHook(source);
-            bindVendorService(context);
-            installTurboTouchReleaseHook(source.getClassLoader());
-            installSidebarRootClickReleaseHook(source.getClassLoader());
-            installWindowLayoutPassDownGuardHook(source.getClassLoader());
-            SideSlideHoldDiagnostics.log(TAG
-                    + " receiver ready from DockWindowManagerService.onCreate");
+            if (sideSlideEnabled) {
+                IntentFilter filter = new IntentFilter();
+                filter.addAction(SidebarCommandContract.ACTION_PREPARE);
+                filter.addAction(SidebarCommandContract.ACTION_SHOW);
+                filter.addAction(SidebarCommandContract.ACTION_CONFIRM_START);
+                filter.addAction(SidebarCommandContract.ACTION_CONFIRM_END);
+                context.registerReceiver(RECEIVER, filter, Context.RECEIVER_EXPORTED);
+                bindVendorService(context);
+                installTurboTouchReleaseHook(source.getClassLoader());
+                installSidebarRootClickReleaseHook(source.getClassLoader());
+                installWindowLayoutPassDownGuardHook(source.getClassLoader());
+                SideSlideHoldDiagnostics.log(TAG
+                        + " side-slide receiver ready from DockWindowManagerService.onCreate");
+            } else {
+                SideSlideHoldDiagnostics.log(TAG
+                        + " vendor dock show hook ready (OS3 side-slide bridge inactive)");
+            }
         } catch (Throwable error) {
             appContext = null;
             SideSlideHoldDiagnostics.log(TAG + " runtime registration failed", error);
@@ -473,8 +479,10 @@ final class SecurityCenterSidebarCommandBridge {
                     new Class<?>[]{View.class, ViewGroup.LayoutParams.class});
             HookUtil.hook(updateViewLayout, chain -> {
                 Object[] args = chain.getArgs().toArray(new Object[0]);
+                View releasedRoot = releasedSidebarWindowRootRef.get();
                 if (args.length >= 2
-                        && args[0] == releasedSidebarWindowRoot
+                        && releasedRoot != null
+                        && args[0] == releasedRoot
                         && args[1] instanceof WindowManager.LayoutParams) {
                     ensureClickPassDownBit((WindowManager.LayoutParams) args[1]);
                     SideSlideHoldDiagnostics.log(TAG
@@ -520,7 +528,7 @@ final class SecurityCenterSidebarCommandBridge {
             }
             WindowManager.LayoutParams layoutParams = (WindowManager.LayoutParams) params;
             ensureClickPassDownBit(layoutParams);
-            releasedSidebarWindowRoot = windowRoot;
+            releasedSidebarWindowRootRef = new java.lang.ref.WeakReference<>(windowRoot);
             WindowManager windowManager =
                     (WindowManager) windowRoot.getContext().getSystemService(Context.WINDOW_SERVICE);
             if (windowManager != null && windowRoot.isAttachedToWindow()) {
@@ -758,6 +766,7 @@ final class SecurityCenterSidebarCommandBridge {
                             return;
                         }
                         try {
+                            releasedSidebarWindowRootRef = new java.lang.ref.WeakReference<>(null);
                             View turbo = resolvePanelTurboLayout(panel);
                             View dock = readPanelView(turbo, SecurityCenterHookSpec.DOCK_LAYOUT_GETTER);
                             if (turbo == null || dock == null) {
@@ -765,17 +774,20 @@ final class SecurityCenterSidebarCommandBridge {
                                         + " dock panel bootstrap not ready");
                                 return;
                             }
-                            View abstractDock = readPanelView(
-                                    turbo, SecurityCenterHookSpec.ABSTRACT_DOCK_LAYOUT_GETTER);
-                            View box = readPanelView(
-                                    turbo, SecurityCenterHookSpec.BOX_VIEW_GETTER);
-                            SecurityCenterGlassRuntimeState.bindAssistant(
-                                    turbo, dock, abstractDock, box, 4);
+                            Object gameBox = readPanelObject(
+                                    turbo, SecurityCenterHookSpec.GAME_BOX_GETTER);
+                            Object videoAdapter = readPanelObject(
+                                    turbo, SecurityCenterHookSpec.VIDEO_ADAPTER_GETTER);
+                            if (gameBox == null && videoAdapter == null) {
+                                View abstractDock = readPanelView(
+                                        turbo, SecurityCenterHookSpec.ABSTRACT_DOCK_LAYOUT_GETTER);
+                                SecurityCenterGlassRuntimeState.bindAssistant(
+                                        turbo, dock, abstractDock, null, 4);
+                                SideSlideHoldDiagnostics.log(TAG + " dock panel direct bind dock@"
+                                        + Integer.toHexString(System.identityHashCode(dock))
+                                        + " abstract=" + (abstractDock != null));
+                            }
                             SecurityCenterGlassRuntimeState.onExternalVendorShow();
-                            SideSlideHoldDiagnostics.log(TAG + " dock panel direct bind dock@"
-                                    + Integer.toHexString(System.identityHashCode(dock))
-                                    + " abstract=" + (abstractDock != null)
-                                    + " box=" + (box != null));
                         } catch (Throwable error) {
                             SideSlideHoldDiagnostics.log(TAG
                                     + " dock panel bootstrap failed", error);
@@ -830,6 +842,17 @@ final class SecurityCenterSidebarCommandBridge {
         getter.setAccessible(true);
         Object result = getter.invoke(panel);
         return result instanceof View ? (View) result : null;
+    }
+
+    private static Object readPanelObject(View turbo, String getter) {
+        if (turbo == null || getter == null) return null;
+        try {
+            Method method = turbo.getClass().getMethod(getter);
+            method.setAccessible(true);
+            return method.invoke(turbo);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /** Optional semantic getter; absent vendor carriers must not block Dock. */
@@ -1024,7 +1047,7 @@ final class SecurityCenterSidebarCommandBridge {
             return false;
         }
         try {
-            releasedSidebarWindowRoot = null;
+            releasedSidebarWindowRootRef = new java.lang.ref.WeakReference<>(null);
             pendingLauncherGeneration = generation;
             show.invoke(binder, x, y, width, height, radius);
             SideSlideHoldDiagnostics.log(TAG + " vendor show accepted geometry="

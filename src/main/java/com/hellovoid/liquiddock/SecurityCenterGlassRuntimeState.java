@@ -16,6 +16,7 @@ final class SecurityCenterGlassRuntimeState {
     private static volatile boolean coreEnabled;
     private static volatile boolean glassEnabled;
     private static volatile boolean securityCenterEnabled;
+    private static volatile boolean extraPanelsEnabled;
     private static volatile boolean sourceAuthorityAvailable;
     private static volatile Owner owner;
     private static SharedPreferences preferences;
@@ -41,6 +42,10 @@ final class SecurityCenterGlassRuntimeState {
         coreEnabled = initialCoreEnabled;
         glassEnabled = initialGlassEnabled;
         securityCenterEnabled = initialSecurityCenterEnabled;
+        extraPanelsEnabled = nextPreferences != null
+                && nextPreferences.getBoolean(
+                        ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.name(),
+                        ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.runtimeFallback());
         sourceAuthorityAvailable = false;
         if (nextPreferences == null) return;
 
@@ -50,6 +55,19 @@ final class SecurityCenterGlassRuntimeState {
                         sharedPreferences.getBoolean(
                                 SideSlideHoldFeatureConfig.KEY,
                                 SideSlideHoldFeatureConfig.DEFAULT_ENABLED));
+                return;
+            }
+            if (ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.name().equals(key)) {
+                boolean nextExtra = sharedPreferences.getBoolean(
+                        ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.name(),
+                        ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.runtimeFallback());
+                if (extraPanelsEnabled != nextExtra) {
+                    extraPanelsEnabled = nextExtra;
+                    if (!nextExtra) {
+                        Owner currentOwner = owner;
+                        if (currentOwner != null) runOnMain(currentOwner::releaseAll);
+                    }
+                }
                 return;
             }
             if (!ConfigSchema.Core.ENABLED.name().equals(key)
@@ -87,6 +105,11 @@ final class SecurityCenterGlassRuntimeState {
      */
     static boolean isEnabled() {
         return isMaterialEnabled();
+    }
+
+    /** Opt-in gate for replacing All Apps and Game/Video toolbox panels beyond the main Dock. */
+    static boolean isExtraPanelsEnabled() {
+        return isEnabled() && extraPanelsEnabled;
     }
 
     static void bindAssistant(View turbo, View dock, View abstractDock, View box, int type) {

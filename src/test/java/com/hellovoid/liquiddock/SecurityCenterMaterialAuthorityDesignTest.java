@@ -184,6 +184,30 @@ public class SecurityCenterMaterialAuthorityDesignTest {
         assertEquals(boolean.class, sourceRollover.getReturnType());
     }
 
+    @Test
+    public void os4BionicMaterialApisAreSymmetricallyTrackedAndCleared() throws Exception {
+        String[] os4Fields = new String[]{
+                "setMiViewMaterialType",
+                "setMiGlass",
+                "setMiGlassBlurRadius",
+                "setMiBackgroundBlurType",
+                "setMiBackgroundLightBlendMode",
+                "setMiBlurWinType",
+                "setMiColorAdjust",
+        };
+        for (String name : os4Fields) {
+            assertTrue("SecurityCenterVendorMaterialState must track OS4 API " + name,
+                    Arrays.stream(SecurityCenterVendorMaterialState.class.getDeclaredFields())
+                            .anyMatch(f -> f.getName().equals(name) && f.getType() == Method.class));
+            assertTrue("SecurityCenterVendorMaterialBridge must clear OS4 API " + name,
+                    Arrays.stream(SecurityCenterVendorMaterialBridge.class.getDeclaredFields())
+                            .anyMatch(f -> f.getName().equals(name) && f.getType() == Method.class));
+        }
+        Method invalidate = SecurityCenterGlassSession.class.getDeclaredMethod(
+                "invalidateCachedSourceOnShow");
+        assertEquals(void.class, invalidate.getReturnType());
+    }
+
     private static Object newMaterialEpochState() throws Exception {
         final Class<?> type;
         try {

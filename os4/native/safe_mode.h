@@ -84,6 +84,8 @@ static void *ld_sm_watchdog(void *arg)
         wd_de = inotify_add_watch(inofd, "/data/user_de/0/com.miui.home/files", mask);
         __atomic_store_n(&g_ld_conf_inotify_active, (wd_ce >= 0 || wd_de >= 0) ? 1u : 0u, __ATOMIC_RELEASE);
     }
+    struct timespec last_ext_check = {0, 0};
+    clock_gettime(CLOCK_MONOTONIC, &last_ext_check);
     for (;;) {
         if (inofd >= 0 && (wd >= 0 || wd_ce >= 0 || wd_de >= 0)) {
             struct pollfd pfd = { inofd, POLLIN, 0 };
@@ -91,6 +93,13 @@ static void *ld_sm_watchdog(void *arg)
             if (wd_ce < 0) {
                 wd_ce = inotify_add_watch(inofd, "/data/user/0/com.miui.home/files", mask);
                 if (wd_ce >= 0) {
+                    __atomic_store_n(&g_ld_conf_inotify_active, 1u, __ATOMIC_RELEASE);
+                    __atomic_fetch_add(&g_ld_conf_inotify_gen, 1u, __ATOMIC_RELEASE);
+                }
+            }
+            if (wd_de < 0) {
+                wd_de = inotify_add_watch(inofd, "/data/user_de/0/com.miui.home/files", mask);
+                if (wd_de >= 0) {
                     __atomic_store_n(&g_ld_conf_inotify_active, 1u, __ATOMIC_RELEASE);
                     __atomic_fetch_add(&g_ld_conf_inotify_gen, 1u, __ATOMIC_RELEASE);
                 }
@@ -103,8 +112,21 @@ static void *ld_sm_watchdog(void *arg)
                     ssize_t off = 0;
                     while (off + (ssize_t)sizeof(struct inotify_event) <= n) {
                         const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
-                        if (ev->wd == wd) ext_hit = 1;
-                        if (ev->wd == wd_ce || ev->wd == wd_de) conf_hit = 1;
+                        if (ev->mask & (IN_IGNORED | IN_DELETE_SELF)) {
+                            if (ev->wd == wd) wd = -1;
+                            if (ev->wd == wd_ce) wd_ce = -1;
+                            if (ev->wd == wd_de) wd_de = -1;
+                            __atomic_store_n(&g_ld_conf_inotify_active,
+                                             (wd_ce >= 0 || wd_de >= 0) ? 1u : 0u,
+                                             __ATOMIC_RELEASE);
+                        } else {
+                            if (ev->wd == wd) ext_hit = 1;
+                            if ((ev->wd == wd_ce || ev->wd == wd_de) &&
+                                ev->len > 0 &&
+                                strcmp(ev->name, "liquiddock-native.conf") == 0) {
+                                conf_hit = 1;
+                            }
+                        }
                         off += (ssize_t)sizeof(struct inotify_event) + (ssize_t)ev->len;
                     }
                 }
@@ -114,8 +136,8 @@ static void *ld_sm_watchdog(void *arg)
                 if (ext_hit) {
                     ld_sm_handle_requests();
                     if (stat(LD_SM_EXT_DIR, &prev_dir_st) == 0) have_dir_st = 1;
+                    clock_gettime(CLOCK_MONOTONIC, &last_ext_check);
                 }
-                continue;
             }
         } else {
             sleep(5);
@@ -128,6 +150,10 @@ static void *ld_sm_watchdog(void *arg)
                 }
             }
         }
+        struct timespec now = {0, 0};
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec - last_ext_check.tv_sec < 5) continue;
+        last_ext_check = now;
         struct stat st;
         if (stat(LD_SM_EXT_DIR, &st) == 0) {
             if (inofd >= 0 && wd < 0) wd = inotify_add_watch(inofd, LD_SM_EXT_DIR, mask);
@@ -148,10 +174,13 @@ static void *ld_sm_watchdog(void *arg)
 static void ld_sm_start_watchdog(void)
 {
     static int started = 0;
-    if (started) return;
-    started = 1;
+    if (__atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL)) return;
     pthread_t t;
-    if (pthread_create(&t, NULL, ld_sm_watchdog, NULL) == 0) pthread_detach(t);
+    if (pthread_create(&t, NULL, ld_sm_watchdog, NULL) == 0) {
+        pthread_detach(t);
+    } else {
+        __atomic_store_n(&started, 0, __ATOMIC_RELEASE);
+    }
 }
 
 /* 返回 1 = 安全模式，调用方必须跳过所有 hook 安装。 */

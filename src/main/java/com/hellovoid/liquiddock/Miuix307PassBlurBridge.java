@@ -138,7 +138,8 @@ final class Miuix307PassBlurBridge {
             Method setForceRefresh = null;
             if (domain == PassBlurDomain.DOCK
                     || domain == PassBlurDomain.GBOARD_FLOATING
-                    || domain == PassBlurDomain.LAUNCHER_WORKSPACE) {
+                    || domain == PassBlurDomain.LAUNCHER_WORKSPACE
+                    || domain == PassBlurDomain.SECURITY_CENTER) {
                 try {
                     setForceRefresh = transactionClass.getMethod(
                             "setForceRefresh", SurfaceControl.class, Integer.TYPE);
@@ -172,6 +173,7 @@ final class Miuix307PassBlurBridge {
                 searchboxClaimed = true;
             }
 
+            long initialForceRefreshMs = 0L;
             try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
                 setMiBlurWinExc.invoke(transaction, rootSurface, (Object) exclusions);
                 if (!PassBlurProducerSubmissionGate.trySubmit(producerSurface)) {
@@ -180,6 +182,11 @@ final class Miuix307PassBlurBridge {
                 setPassBlurSurface.invoke(transaction, rootSurface, producerSurface);
                 setUpdateTextureFlag.invoke(
                         transaction, rootSurface, Boolean.TRUE, Float.valueOf(scale));
+                if (domain == PassBlurDomain.SECURITY_CENTER && setForceRefresh != null) {
+                    setForceRefresh.invoke(
+                            transaction, rootSurface, Integer.valueOf(FORCE_REFRESH_LEASE_MS));
+                    initialForceRefreshMs = SystemClock.uptimeMillis();
+                }
                 transaction.apply();
             }
 
@@ -196,6 +203,7 @@ final class Miuix307PassBlurBridge {
                     surfaceSequenceId,
                     rootLayerId,
                     domain);
+            binding.lastForceRefreshMs = initialForceRefreshMs;
 
             MainHook.log(TAG + " PassBlur producer bound scale=" + scale
                     + " requestedScale=" + request.requestedScale()
@@ -285,8 +293,17 @@ final class Miuix307PassBlurBridge {
                         binding.rootSurface,
                         Boolean.valueOf(enabled),
                         Float.valueOf(binding.scale));
-                if (!enabled
-                        && binding.domain == PassBlurDomain.GBOARD_FLOATING
+                if (enabled
+                        && binding.domain == PassBlurDomain.SECURITY_CENTER
+                        && binding.setForceRefresh != null) {
+                    binding.setForceRefresh.invoke(
+                            transaction,
+                            binding.rootSurface,
+                            Integer.valueOf(FORCE_REFRESH_LEASE_MS));
+                    binding.lastForceRefreshMs = SystemClock.uptimeMillis();
+                } else if (!enabled
+                        && (binding.domain == PassBlurDomain.GBOARD_FLOATING
+                                || binding.domain == PassBlurDomain.SECURITY_CENTER)
                         && binding.setForceRefresh != null) {
                     binding.setForceRefresh.invoke(
                             transaction,
@@ -350,9 +367,10 @@ final class Miuix307PassBlurBridge {
             if (!binding.bound || !binding.updatesEnabled) return;
             boolean dock = binding.domain == PassBlurDomain.DOCK;
             boolean gboard = binding.domain == PassBlurDomain.GBOARD_FLOATING;
+            boolean securityCenter = binding.domain == PassBlurDomain.SECURITY_CENTER;
             boolean workspace = binding.domain == PassBlurDomain.LAUNCHER_WORKSPACE
                     && binding.workspaceTransitionFrameSync;
-            if (!dock && !gboard && !workspace) return;
+            if (!dock && !gboard && !securityCenter && !workspace) return;
             if (dock && !VisualRuntimeState.isDockFrameSyncEnabled()) return;
             if (binding.setForceRefresh == null || !binding.rootSurface.isValid()) return;
             long now = SystemClock.uptimeMillis();

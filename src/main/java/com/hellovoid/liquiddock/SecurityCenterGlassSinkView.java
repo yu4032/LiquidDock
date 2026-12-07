@@ -72,7 +72,6 @@ final class SecurityCenterGlassSinkView extends TextureView
     private final SecurityCenterSinkOutputPolicy.MaterialRole materialRole;
     private final boolean rootSpaceOutput;
     private final boolean inheritMaterialTransform;
-    private final Paint presentationPaint = new Paint();
     private final View.OnAttachStateChangeListener materialAttachListener;
     private Surface outputSurface;
     private boolean disposed;
@@ -121,9 +120,11 @@ final class SecurityCenterGlassSinkView extends TextureView
         setFocusable(false);
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         setSurfaceTextureListener(this);
-        presentationPaint.setAlpha(0);
-        setLayerPaint(presentationPaint);
-        setAlpha(1f);
+        // Never call TextureView.setLayerPaint() before mLayer exists: Android 17 / HyperOS 4
+        // TextureView.draw() dereferences mLayer.setLayerPaint(mLayerPaint) unconditionally and
+        // throws NPE when mLayer is null. Keep a tiny non-zero alpha (0.001f -> 0 in 8-bit) so
+        // ViewGroup.drawChild still invokes TextureView.draw() / applyUpdate() while invisible.
+        setAlpha(0.001f);
     }
 
     /**
@@ -229,27 +230,37 @@ final class SecurityCenterGlassSinkView extends TextureView
                 (int) Math.ceil(bounds.right - bounds.left + outset * 2f));
         int visualHeight = Math.max(1,
                 (int) Math.ceil(bounds.bottom - bounds.top + outset * 2f));
+        int matW = material.getWidth();
+        int matH = material.getHeight();
         int layoutWidth = Math.max(1,
-                (int) Math.ceil(material.getWidth() + outset * 2f));
+                (int) Math.ceil(matW + outset * 2f));
         int layoutHeight = Math.max(1,
-                (int) Math.ceil(material.getHeight() + outset * 2f));
+                (int) Math.ceil(matH + outset * 2f));
         if (rootSpaceOutput) {
             // Root-space is a coordinate/crop contract, not a full-root Surface contract.
-            // New Dock mutates DockLayout height while animating. A one-time local-height lock can
-            // therefore capture only an early fraction of the eventual strip. Keep Dock outputs
-            // local in width but root-tall in Y, so native height/translation animation never
-            // resizes or clips the EGL window. Other material roles remain fully local.
+            // New Dock mutates DockLayout height while animating; keep Dock outputs local in width
+            // but root-tall in Y. Never lock the envelope while the material is still 0x0 (e.g.
+            // All Apps right after attach before first layout), and allow the envelope to grow if
+            // the carrier expands later so the glass is never trapped at a tiny/clipped size.
+            boolean verticalDockEnvelope =
+                    materialRole == SecurityCenterSinkOutputPolicy.MaterialRole.DOCK
+                            || materialRole
+                                    == SecurityCenterSinkOutputPolicy.MaterialRole.DOCK_PREVIEW;
+            View root = material.getRootView();
+            int targetW = layoutWidth;
+            int targetH = verticalDockEnvelope && root != null
+                    ? Math.max(layoutHeight, root.getHeight())
+                    : layoutHeight;
             if (!outputEnvelopeLocked) {
-                outputEnvelopeWidth = layoutWidth;
-                boolean verticalDockEnvelope =
-                        materialRole == SecurityCenterSinkOutputPolicy.MaterialRole.DOCK
-                                || materialRole
-                                        == SecurityCenterSinkOutputPolicy.MaterialRole.DOCK_PREVIEW;
-                View root = material.getRootView();
-                outputEnvelopeHeight = verticalDockEnvelope && root != null
-                        ? Math.max(layoutHeight, root.getHeight())
-                        : layoutHeight;
-                outputEnvelopeLocked = true;
+                outputEnvelopeWidth = targetW;
+                outputEnvelopeHeight = targetH;
+                if (matW > 0 && matH > 0) {
+                    outputEnvelopeLocked = true;
+                }
+            } else if (matW > 0 && matH > 0
+                    && (targetW > outputEnvelopeWidth || targetH > outputEnvelopeHeight)) {
+                outputEnvelopeWidth = Math.max(outputEnvelopeWidth, targetW);
+                outputEnvelopeHeight = Math.max(outputEnvelopeHeight, targetH);
             }
         } else {
             outputEnvelopeWidth = visualWidth;
@@ -657,7 +668,15 @@ final class SecurityCenterGlassSinkView extends TextureView
         pendingPresentationSerial = -1L;
         pendingPresentationGeneration = -1L;
         armedSurfaceUpdateSequence = updateSequence;
-        session.onOutputPresented(this, serial, generation);
+        // Defer coordinator presentation handoff until after TextureView.draw() finishes.
+        // Calling onFrameRendered synchronously inside applyUpdate() -> onSurfaceTextureUpdated()
+        // can mutate/detach the view hierarchy and null out TextureView.mLayer before draw()
+        // executes mLayer.setLayerPaint(mLayerPaint) on Android 17 / HyperOS 4.
+        post(() -> {
+            if (!disposed && !session.isShutdown()) {
+                session.onOutputPresented(this, serial, generation);
+            }
+        });
     }
 
     private interface FloatSetter { void set(float value); }
@@ -665,8 +684,11 @@ final class SecurityCenterGlassSinkView extends TextureView
     private boolean setContentAlphaIfChanged(float desired) {
         if (Math.abs(contentAlpha - desired) < 0.001f) return false;
         contentAlpha = desired;
-        presentationPaint.setAlpha(Math.round(desired * 255f));
-        invalidate();
+        // Keep alpha >= 0.001f (quantizes to 0 in 8-bit, visually invisible) while alive so
+        // ViewGroup.drawChild() still calls TextureView.draw() -> applyUpdate() ->
+        // onSurfaceTextureUpdated() to acknowledge presentationBarrier and initialize mLayer.
+        float applied = (desired <= 0f && !disposed) ? 0.001f : desired;
+        setAlpha(applied);
         return true;
     }
 

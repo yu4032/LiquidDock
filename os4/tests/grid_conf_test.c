@@ -176,6 +176,30 @@ int main(void)
     if (ld_grid_conf_parse(wscale_dup, strlen(wscale_dup), NULL)) {
         puts("FAIL: duplicate widget_scale_targets accepted"); return 1;
     }
+
+    /* Optional dock_execute_tx_target: parses cleanly and degrades individually if malformed */
+    const char *dock_tx_ok = "glass_enabled=1\ndock_execute_tx_target=0x95fc74:1296\nend=1\n";
+    if (!ld_grid_conf_parse(dock_tx_ok, strlen(dock_tx_ok), &glass) ||
+        !glass.dock_execute_tx_present ||
+        glass.dock_execute_tx_vaddr != 0x95fc74 ||
+        glass.dock_execute_tx_size != 1296) {
+        puts("FAIL: valid dock_execute_tx_target rejected or misparsed"); return 1;
+    }
+    const char *dock_tx_bad = "glass_enabled=1\ndock_execute_tx_target=invalid\nend=1\n";
+    if (!ld_grid_conf_parse(dock_tx_bad, strlen(dock_tx_bad), &glass) ||
+        glass.dock_execute_tx_present || !glass.glass_enabled) {
+        puts("FAIL: malformed optional dock_execute_tx_target must degrade without nuking config");
+        return 1;
+    }
+
+    /* Large Flutter methods (> 2048 bytes) in workstation_targets must be accepted up to 65536 */
+    const char *ws_large =
+        "workstation_targets=0x10000:84,0x11000:176,0x12000:60,0x13000:4096\nend=1\n";
+    if (!ld_grid_conf_parse(ws_large, strlen(ws_large), &glass) ||
+        glass.workstation_targets_present != 4 || glass.workstation_size[3] != 4096) {
+        puts("FAIL: workstation_targets with >2048B method rejected"); return 1;
+    }
+
     puts("PASS: strict glass gates and four AOT pipeline observers");
     return 0;
 }

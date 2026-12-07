@@ -194,9 +194,13 @@ final class SecurityCenterGlassHook {
             }
             validatedHooksInstalled = true;
         }
-        log("semantic hooks installed; versionCode observed="
-                + service.getPackageManager().getPackageInfo(service.getPackageName(), 0)
-                        .getLongVersionCode(), null);
+        try {
+            log("semantic hooks installed; versionCode observed="
+                    + service.getPackageManager().getPackageInfo(service.getPackageName(), 0)
+                            .getLongVersionCode(), null);
+        } catch (Throwable ignored) {
+            log("semantic hooks installed", null);
+        }
     }
 
     private static int resolveResource(

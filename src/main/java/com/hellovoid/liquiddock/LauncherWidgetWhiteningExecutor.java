@@ -97,7 +97,9 @@ final class LauncherWidgetWhiteningExecutor {
         }
         @Override public void restore() {
             TextView text = view.get();
-            if (text != null && text.getTextColors().getDefaultColor() == Color.WHITE) {
+            if (text == null) return;
+            ColorStateList current = text.getTextColors();
+            if (current != null && current.getDefaultColor() == Color.WHITE) {
                 text.setTextColor(original);
             }
         }

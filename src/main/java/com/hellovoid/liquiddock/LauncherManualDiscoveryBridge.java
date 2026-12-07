@@ -61,7 +61,8 @@ public final class LauncherManualDiscoveryBridge {
 
     static void ensureRegistered(Context context) {
         if (context == null || receiverRegistered) return;
-        Context app = context.getApplicationContext();
+        Context resolvedApp = context.getApplicationContext();
+        final Context app = resolvedApp != null ? resolvedApp : context;
         synchronized (LauncherManualDiscoveryBridge.class) {
             if (receiverRegistered) return;
             BroadcastReceiver receiver = new BroadcastReceiver() {

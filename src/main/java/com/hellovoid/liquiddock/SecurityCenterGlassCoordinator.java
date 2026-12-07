@@ -225,7 +225,11 @@ final class SecurityCenterGlassCoordinator
         glassConfig = config;
         sidebarAppearance = appearance;
         if (appearance != null && !appearance.enabled) {
-            releaseAll();
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                releaseAll();
+            } else {
+                mainHandler.post(this::releaseAll);
+            }
             return;
         }
         SecurityCenterGlassSession live = session;
@@ -262,7 +266,8 @@ final class SecurityCenterGlassCoordinator
         dockRef = new WeakReference<>(dockLayout);
         abstractDockRef = new WeakReference<>(
                 type == ASSISTANT_GLOBAL_DOCK ? abstractDockLayout : null);
-        boxRef = new WeakReference<>(boxLayout);
+        boxRef = new WeakReference<>(
+                SecurityCenterGlassRuntimeState.isExtraPanelsEnabled() ? boxLayout : null);
         appsRef = new WeakReference<>(null);
         assistantType = type;
         appsLive = false;
@@ -286,6 +291,7 @@ final class SecurityCenterGlassCoordinator
     }
 
     void updateAllAppsLayout(View turboLayout, View appsLayout) {
+        if (!SecurityCenterGlassRuntimeState.isExtraPanelsEnabled()) return;
         if (!isCurrentTurbo(turboLayout) || appsLayout == null || !appsLayout.isAttachedToWindow()) {
             return;
         }
@@ -355,6 +361,10 @@ final class SecurityCenterGlassCoordinator
     /** Native handle show path: refresh existing sinks without replacing root ownership. */
     void onExternalVendorShow() {
         if (!SecurityCenterGlassRuntimeState.isEnabled()) return;
+        SecurityCenterGlassSession live = session;
+        if (live != null && !live.isShutdown()) {
+            live.invalidateCachedSourceOnShow();
+        }
         // refreshCurrentFrame already reconciles sinks and synchronizes their transforms.
         refreshCurrentFrame(true);
         onSidebarShowRequested();
@@ -369,6 +379,7 @@ final class SecurityCenterGlassCoordinator
             if (expectedSession == null || expectedSession != session
                     || expectedSession.isShutdown()) return;
             cancelPanelExitFade();
+            expectedSession.invalidateCachedSourceOnShow();
             expectedSession.applyDeferredQualityOnShow();
         });
     }
@@ -790,7 +801,9 @@ final class SecurityCenterGlassCoordinator
                     ? materialEpoch.attachAllApps(turbo, trackedApps)
                     : materialEpoch.detachAllApps(turbo, trackedApps);
             appsLive = nextAppsLive;
-            if (!nextAppsLive) appsRef = new WeakReference<>(null);
+            if (trackedApps == null || !trackedApps.isAttachedToWindow()) {
+                appsRef = new WeakReference<>(null);
+            }
             if (materialChanged) {
                 advancePresentationGeneration(
                         nextAppsLive ? "All Apps became visible" : "All Apps removed");
@@ -913,7 +926,9 @@ final class SecurityCenterGlassCoordinator
     }
 
     private static boolean supportedAssistant(int type) {
-        return type == ASSISTANT_GAME || type == ASSISTANT_VIDEO || type == ASSISTANT_GLOBAL_DOCK;
+        if (type == ASSISTANT_GLOBAL_DOCK) return true;
+        return SecurityCenterGlassRuntimeState.isExtraPanelsEnabled()
+                && (type == ASSISTANT_GAME || type == ASSISTANT_VIDEO);
     }
 
     private void hideCustomOnly() {

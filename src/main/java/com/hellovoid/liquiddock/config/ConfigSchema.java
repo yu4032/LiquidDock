@@ -324,6 +324,9 @@ public final class ConfigSchema {
         public static final ConfigKey<Boolean> SECURITY_CENTER_GLASS = bool(
                 "liquid_security_center_glass", false, false, false,
                 ConfigKey.ExportMode.ALWAYS);
+        public static final ConfigKey<Boolean> SECURITY_CENTER_EXTRA_PANELS_GLASS = bool(
+                "liquid_security_center_extra_panels_glass", false, false, false,
+                ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> SYSTEMUI_HANDLE_MENU_GLASS = bool(
                 "liquid_systemui_handle_menu_glass", false, false, false,
                 ConfigKey.ExportMode.ALWAYS);
@@ -1000,7 +1003,8 @@ public final class ConfigSchema {
                 Glass.BACKLIT_EXTENT);
         add(keys, Glass.ENABLED, Glass.CONTINUOUS_CORNERS, Glass.SOFT_GLASS_ENABLED,
                 Glass.WALLPAPER_FLICKER_FIX,
-                Glass.SECURITY_CENTER_GLASS, Glass.SYSTEMUI_HANDLE_MENU_GLASS,
+                Glass.SECURITY_CENTER_GLASS, Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS,
+                Glass.SYSTEMUI_HANDLE_MENU_GLASS,
                 Glass.SHORTCUT_POPUP_GLASS, Glass.SHORTCUT_POPUP_DARK_TEXT,
                 Glass.UNINSTALL_DIALOG_GLASS, Glass.DIALOG_CORNER_RADIUS,
                 Glass.SHORTCUT_POPUP_CORNER_RADIUS, Glass.HANDLE_MENU_CORNER_RADIUS,

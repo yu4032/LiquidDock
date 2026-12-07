@@ -11,9 +11,19 @@ final class SecurityCenterVendorMaterialBridge {
     private static volatile SecurityCenterVendorMaterialBridge activeBridge;
 
     private final Method setMiViewBlurMode;
+    private final Method setMiBackgroundBlurMode;
+    private final Method setMiBackgroundBlurRadius;
     private final Method clearMiBackgroundBlendColor;
     private final Method setMiBloomStroke;
     private final Method setMiShadow;
+    // Optional HyperOS 4 Bionic / Liquid Glass View APIs.
+    private final Method setMiViewMaterialType;
+    private final Method setMiGlass;
+    private final Method setMiGlassBlurRadius;
+    private final Method setMiBackgroundBlurType;
+    private final Method setMiBackgroundLightBlendMode;
+    private final Method setMiBlurWinType;
+    private final Method setMiColorAdjust;
     private WeakReference<Object> claimedOwner = new WeakReference<>(null);
 
     SecurityCenterVendorMaterialBridge(
@@ -29,15 +39,32 @@ final class SecurityCenterVendorMaterialBridge {
                     View.class, "setMiViewBlurMode", new Class<?>[]{int.class});
             clearMiBackgroundBlendColor = HookUtil.findMethodExact(
                     View.class, "clearMiBackgroundBlendColor", new Class<?>[0]);
-            setMiBloomStroke = HookUtil.findMethodExact(
-                    View.class, "setMiBloomStroke", new Class<?>[]{float[].class});
             setMiShadow = HookUtil.findMethodExact(
                     View.class, "setMiShadow",
                     new Class<?>[]{int.class, float.class, float.class, float.class, float.class});
         } catch (Throwable error) {
             throw new IllegalStateException("Security Center vendor material API unavailable", error);
         }
+        setMiBackgroundBlurMode = findOptionalViewMethod("setMiBackgroundBlurMode", int.class);
+        setMiBackgroundBlurRadius = findOptionalViewMethod("setMiBackgroundBlurRadius", int.class);
+        setMiBloomStroke = findOptionalViewMethod("setMiBloomStroke", float[].class);
+        setMiViewMaterialType = findOptionalViewMethod("setMiViewMaterialType", int.class);
+        setMiGlass = findOptionalViewMethod("setMiGlass", float[].class);
+        setMiGlassBlurRadius = findOptionalViewMethod("setMiGlassBlurRadius", int.class, int.class);
+        setMiBackgroundBlurType = findOptionalViewMethod("setMiBackgroundBlurType", int.class);
+        setMiBackgroundLightBlendMode =
+                findOptionalViewMethod("setMiBackgroundLightBlendMode", int.class);
+        setMiBlurWinType = findOptionalViewMethod("setMiBlurWinType", int.class);
+        setMiColorAdjust = findOptionalViewMethod("setMiColorAdjust", java.util.ArrayList.class);
         activeBridge = this;
+    }
+
+    private static Method findOptionalViewMethod(String name, Class<?>... params) {
+        try {
+            return HookUtil.findMethodExact(View.class, name, params);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /** Full teardown of the temporary vendor-material claim. */
@@ -121,6 +148,8 @@ final class SecurityCenterVendorMaterialBridge {
             });
             return true;
         } catch (Throwable error) {
+            try { Api101Bridge.log("[DC][SecurityCenterGlass] claimCustom failed; restoring vendor", error); }
+            catch (Throwable ignored) {}
             try { SecurityCenterVendorMaterialState.restoreOwner(turboLayout); }
             catch (Throwable ignored) {}
             claimedOwner = new WeakReference<>(null);
@@ -136,6 +165,11 @@ final class SecurityCenterVendorMaterialBridge {
 
     private synchronized void releaseClaimInternal(Object owner) {
         if (owner == null) return;
+        android.os.Looper main = android.os.Looper.getMainLooper();
+        if (android.os.Looper.myLooper() != main) {
+            new android.os.Handler(main).post(() -> releaseClaimInternal(owner));
+            return;
+        }
         SecurityCenterVendorMaterialState.restoreOwner(owner);
         if (claimedOwner.get() == owner) {
             claimedOwner = new WeakReference<>(null);
@@ -151,10 +185,32 @@ final class SecurityCenterVendorMaterialBridge {
     }
 
     private void resetVendorMaterial(View target) {
+        if (setMiBackgroundBlurMode != null) invoke(setMiBackgroundBlurMode, target, 0);
+        if (setMiBackgroundBlurRadius != null) invoke(setMiBackgroundBlurRadius, target, 0);
         invoke(setMiViewBlurMode, target, 0);
+        invokeOptional(setMiViewMaterialType, target, 0);
+        invokeOptional(setMiGlassBlurRadius, target, 0, 0);
+        invokeOptional(setMiBackgroundBlurType, target, 0);
+        invokeOptional(setMiBackgroundLightBlendMode, target, 0);
+        invokeOptional(setMiBlurWinType, target, 0);
+        // RenderNode.setMiColorAdjust calls list.size() without null check on Android 17.
+        invokeOptional(setMiColorAdjust, target, new java.util.ArrayList<>());
         invoke(clearMiBackgroundBlendColor, target);
-        invoke(setMiBloomStroke, target, (Object) new float[21]);
+        invokeOptional(setMiBloomStroke, target, (Object) new float[21]);
         invoke(setMiShadow, target, 0, 0f, 0f, 0f, 1f);
+    }
+
+    private static void invokeOptional(Method method, Object target, Object... args) {
+        if (method == null) return;
+        try {
+            invoke(method, target, args);
+        } catch (Throwable error) {
+            try {
+                Api101Bridge.log(
+                        "[DC][SecurityCenterGlass] optional vendor clear failed: " + method.getName(),
+                        error);
+            } catch (Throwable ignored) {}
+        }
     }
 
     private static Object invoke(Method method, Object target, Object... args) {

@@ -39,6 +39,14 @@ final class SecurityCenterVendorMaterialState {
     private static Method clearMiBackgroundBlendColor;
     private static Method setMiBloomStroke;
     private static Method setMiShadow;
+    // HyperOS 4 Bionic / Liquid Glass View APIs (rq.g / rq.m in Security Center).
+    private static Method setMiViewMaterialType;
+    private static Method setMiGlass;
+    private static Method setMiGlassBlurRadius;
+    private static Method setMiBackgroundBlurType;
+    private static Method setMiBackgroundLightBlendMode;
+    private static Method setMiBlurWinType;
+    private static Method setMiColorAdjust;
     private static boolean installed;
 
     private SecurityCenterVendorMaterialState() {}
@@ -60,11 +68,25 @@ final class SecurityCenterVendorMaterialState {
                     "setMiBackgroundBlendColors", new Class<?>[]{ArrayList.class});
             clearMiBackgroundBlendColor = requireTrackable(
                     "clearMiBackgroundBlendColor", new Class<?>[0]);
-            setMiBloomStroke = requireTrackable(
+            setMiBloomStroke = findOptionalTrackable(
                     "setMiBloomStroke", new Class<?>[]{float[].class});
             setMiShadow = requireTrackable(
                     "setMiShadow",
                     new Class<?>[]{int.class, float.class, float.class, float.class, float.class});
+            setMiViewMaterialType = findOptionalTrackable(
+                    "setMiViewMaterialType", new Class<?>[]{int.class});
+            setMiGlass = findOptionalTrackable(
+                    "setMiGlass", new Class<?>[]{float[].class});
+            setMiGlassBlurRadius = findOptionalTrackable(
+                    "setMiGlassBlurRadius", new Class<?>[]{int.class, int.class});
+            setMiBackgroundBlurType = findOptionalTrackable(
+                    "setMiBackgroundBlurType", new Class<?>[]{int.class});
+            setMiBackgroundLightBlendMode = findOptionalTrackable(
+                    "setMiBackgroundLightBlendMode", new Class<?>[]{int.class});
+            setMiBlurWinType = findOptionalTrackable(
+                    "setMiBlurWinType", new Class<?>[]{int.class});
+            setMiColorAdjust = findOptionalTrackable(
+                    "setMiColorAdjust", new Class<?>[]{ArrayList.class});
 
             hook(setBackground, (target, args) -> {
                 Snapshot snapshot = snapshot(target);
@@ -101,12 +123,14 @@ final class SecurityCenterVendorMaterialState {
                 snapshot.blendColorsKnown = true;
                 snapshot.blendColors = null;
             });
-            hook(setMiBloomStroke, (target, args) -> {
-                Snapshot snapshot = snapshot(target);
-                snapshot.bloomKnown = true;
-                Object raw = args.isEmpty() ? null : args.get(0);
-                snapshot.bloom = raw instanceof float[] ? ((float[]) raw).clone() : null;
-            });
+            if (setMiBloomStroke != null) {
+                hook(setMiBloomStroke, (target, args) -> {
+                    Snapshot snapshot = snapshot(target);
+                    snapshot.bloomKnown = true;
+                    Object raw = args.isEmpty() ? null : args.get(0);
+                    snapshot.bloom = raw instanceof float[] ? ((float[]) raw).clone() : null;
+                });
+            }
             hook(setMiShadow, (target, args) -> {
                 Snapshot snapshot = snapshot(target);
                 snapshot.shadowKnown = true;
@@ -116,6 +140,57 @@ final class SecurityCenterVendorMaterialState {
                 snapshot.shadowRadius = ((Number) args.get(3)).floatValue();
                 snapshot.shadowAlpha = ((Number) args.get(4)).floatValue();
             });
+            if (setMiViewMaterialType != null) {
+                hook(setMiViewMaterialType, (target, args) -> {
+                    Snapshot snapshot = snapshot(target);
+                    snapshot.viewMaterialTypeKnown = true;
+                    snapshot.viewMaterialType = ((Number) args.get(0)).intValue();
+                });
+            }
+            if (setMiGlass != null) {
+                hook(setMiGlass, (target, args) -> {
+                    Snapshot snapshot = snapshot(target);
+                    snapshot.miGlassKnown = true;
+                    Object raw = args.isEmpty() ? null : args.get(0);
+                    snapshot.miGlass = raw instanceof float[] ? ((float[]) raw).clone() : null;
+                });
+            }
+            if (setMiGlassBlurRadius != null) {
+                hook(setMiGlassBlurRadius, (target, args) -> {
+                    Snapshot snapshot = snapshot(target);
+                    snapshot.miGlassBlurRadiusKnown = true;
+                    snapshot.miGlassBlurRadius0 = ((Number) args.get(0)).intValue();
+                    snapshot.miGlassBlurRadius1 = ((Number) args.get(1)).intValue();
+                });
+            }
+            if (setMiBackgroundBlurType != null) {
+                hook(setMiBackgroundBlurType, (target, args) -> {
+                    Snapshot snapshot = snapshot(target);
+                    snapshot.backgroundBlurTypeKnown = true;
+                    snapshot.backgroundBlurType = ((Number) args.get(0)).intValue();
+                });
+            }
+            if (setMiBackgroundLightBlendMode != null) {
+                hook(setMiBackgroundLightBlendMode, (target, args) -> {
+                    Snapshot snapshot = snapshot(target);
+                    snapshot.backgroundLightBlendModeKnown = true;
+                    snapshot.backgroundLightBlendMode = ((Number) args.get(0)).intValue();
+                });
+            }
+            if (setMiBlurWinType != null) {
+                hook(setMiBlurWinType, (target, args) -> {
+                    Snapshot snapshot = snapshot(target);
+                    snapshot.blurWinTypeKnown = true;
+                    snapshot.blurWinType = ((Number) args.get(0)).intValue();
+                });
+            }
+            if (setMiColorAdjust != null) {
+                hook(setMiColorAdjust, (target, args) -> {
+                    Snapshot snapshot = snapshot(target);
+                    snapshot.colorAdjustKnown = true;
+                    snapshot.colorAdjust = copyBlendColors(args.isEmpty() ? null : args.get(0));
+                });
+            }
             installed = true;
             return true;
         } catch (Throwable error) {
@@ -234,6 +309,14 @@ final class SecurityCenterVendorMaterialState {
         return method;
     }
 
+    private static Method findOptionalTrackable(String name, Class<?>[] parameterTypes) {
+        try {
+            return requireTrackable(name, parameterTypes);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static void hook(Method method, Recorder recorder) {
         HookUtil.hook(method, chain -> {
             if (isModuleMutation()) {
@@ -294,6 +377,21 @@ final class SecurityCenterVendorMaterialState {
             if (snapshot.passEnabledKnown) {
                 invoke(setPassWindowBlurEnabled, target, snapshot.passEnabled);
             }
+            if (snapshot.backgroundBlurTypeKnown && setMiBackgroundBlurType != null) {
+                invoke(setMiBackgroundBlurType, target, snapshot.backgroundBlurType);
+            }
+            if (snapshot.backgroundLightBlendModeKnown && setMiBackgroundLightBlendMode != null) {
+                invoke(setMiBackgroundLightBlendMode, target, snapshot.backgroundLightBlendMode);
+            }
+            if (snapshot.blurWinTypeKnown && setMiBlurWinType != null) {
+                invoke(setMiBlurWinType, target, snapshot.blurWinType);
+            }
+            if (snapshot.colorAdjustKnown && setMiColorAdjust != null) {
+                invoke(setMiColorAdjust, target,
+                        snapshot.colorAdjust != null
+                                ? new ArrayList<>(snapshot.colorAdjust)
+                                : new ArrayList<>());
+            }
             if (snapshot.backgroundBlurModeKnown) {
                 invoke(setMiBackgroundBlurMode, target, snapshot.backgroundBlurMode);
             }
@@ -311,9 +409,20 @@ final class SecurityCenterVendorMaterialState {
                             new ArrayList<>(snapshot.blendColors));
                 }
             }
-            if (snapshot.bloomKnown) {
+            if (snapshot.bloomKnown && setMiBloomStroke != null) {
                 invoke(setMiBloomStroke, target,
                         (Object) (snapshot.bloom != null ? snapshot.bloom.clone() : null));
+            }
+            if (snapshot.viewMaterialTypeKnown && setMiViewMaterialType != null) {
+                invoke(setMiViewMaterialType, target, snapshot.viewMaterialType);
+            }
+            if (snapshot.miGlassBlurRadiusKnown && setMiGlassBlurRadius != null) {
+                invoke(setMiGlassBlurRadius, target,
+                        snapshot.miGlassBlurRadius0, snapshot.miGlassBlurRadius1);
+            }
+            if (snapshot.miGlassKnown && setMiGlass != null
+                    && snapshot.miGlass != null && snapshot.miGlass.length > 0) {
+                invoke(setMiGlass, target, (Object) snapshot.miGlass.clone());
             }
             if (snapshot.shadowKnown) {
                 invoke(setMiShadow, target,
@@ -389,6 +498,21 @@ final class SecurityCenterVendorMaterialState {
         float shadowY;
         float shadowRadius;
         float shadowAlpha;
+        boolean viewMaterialTypeKnown;
+        int viewMaterialType;
+        boolean miGlassKnown;
+        float[] miGlass;
+        boolean miGlassBlurRadiusKnown;
+        int miGlassBlurRadius0;
+        int miGlassBlurRadius1;
+        boolean backgroundBlurTypeKnown;
+        int backgroundBlurType;
+        boolean backgroundLightBlendModeKnown;
+        int backgroundLightBlendMode;
+        boolean blurWinTypeKnown;
+        int blurWinType;
+        boolean colorAdjustKnown;
+        ArrayList<Object> colorAdjust;
 
         Snapshot() {}
 
@@ -413,6 +537,21 @@ final class SecurityCenterVendorMaterialState {
             shadowY = other.shadowY;
             shadowRadius = other.shadowRadius;
             shadowAlpha = other.shadowAlpha;
+            viewMaterialTypeKnown = other.viewMaterialTypeKnown;
+            viewMaterialType = other.viewMaterialType;
+            miGlassKnown = other.miGlassKnown;
+            miGlass = other.miGlass == null ? null : other.miGlass.clone();
+            miGlassBlurRadiusKnown = other.miGlassBlurRadiusKnown;
+            miGlassBlurRadius0 = other.miGlassBlurRadius0;
+            miGlassBlurRadius1 = other.miGlassBlurRadius1;
+            backgroundBlurTypeKnown = other.backgroundBlurTypeKnown;
+            backgroundBlurType = other.backgroundBlurType;
+            backgroundLightBlendModeKnown = other.backgroundLightBlendModeKnown;
+            backgroundLightBlendMode = other.backgroundLightBlendMode;
+            blurWinTypeKnown = other.blurWinTypeKnown;
+            blurWinType = other.blurWinType;
+            colorAdjustKnown = other.colorAdjustKnown;
+            colorAdjust = other.colorAdjust == null ? null : new ArrayList<>(other.colorAdjust);
         }
     }
 }

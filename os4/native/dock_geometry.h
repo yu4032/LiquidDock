@@ -45,17 +45,6 @@ static void *g_orig_dock_diff_bg __attribute__((used));
 static void *g_orig_dock_spacing __attribute__((used));
 __attribute__((used)) static void ld_observe_dock_background(struct ld_dart_context *c)
 {
-    /* 实验 B：只隐藏 Dock 背景（宽高置 0），保留布局与图标。 */
-    if (access("/data/user_de/0/com.miui.home/files/liquiddock-dockbg-hide", F_OK) == 0) {
-        uintptr_t params=c->x[2],size=ld_heap_pointer(c,params,7);
-        if(!size || ld_dart_is_ro_addr(size)) return;
-        double zero=0.0;
-        memcpy((void *)(size+7),&zero,8); memcpy((void *)(size+0xf),&zero,8);
-        static unsigned hide_logs;
-        if(__atomic_fetch_add(&hide_logs,1u,__ATOMIC_RELAXED)<3)
-            ld_blog("dockbg-hide: params=%p size=%p forced 0x0",(void*)params,(void*)size);
-        return;
-    }
     if (__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED) &&
         g_home_options.ws.dock_custom) {
         uintptr_t params = c->x[2], size = ld_heap_pointer(c, params, 7);
@@ -146,23 +135,119 @@ __attribute__((used)) static void ld_observe_dock_bottom(struct ld_dart_context 
 }
 static void *g_orig_dock_container_height __attribute__((used));
 static void *g_orig_dock_window_height __attribute__((used));
+static volatile uint64_t g_dock_obs_pad_h_bits[2] __attribute__((used));
+static volatile uint64_t g_dock_last_norm_bg_h_bits[2] __attribute__((used));
+
+static inline int ld_dock_orient_slot(void)
+{
+    return (__atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED) == 1) ? 1 : 0;
+}
+
+static inline double ld_dock_base_pad_height(void)
+{
+    uint64_t bits = __atomic_load_n(&g_dock_obs_pad_h_bits[ld_dock_orient_slot()], __ATOMIC_RELAXED);
+    if (bits) {
+        double h = 0.0;
+        memcpy(&h, &bits, sizeof h);
+        if (isfinite(h) && h >= 24.0 && h <= 240.0) return h;
+    }
+    return 78.4; /* Fallback: 58.1dp * 1.35 before first _HotseatWidgetPadState.build observation */
+}
+
 static inline double ld_dock_effective_height_delta(struct ld_dart_context *c)
 {
+    double base_icon = ld_dock_base_pad_height() / 1.35;
     if (__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) {
+        double dh = 0.0;
         if (g_home_options.ws.dock_custom && g_home_options.ws.taskbar_mode &&
-            g_home_options.ws.dock_height != 0.0) {
-            return g_home_options.ws.dock_height;
+            g_home_options.ws.dock_height > 0.0 && isfinite(g_home_options.ws.dock_height)) {
+            dh += g_home_options.ws.dock_height;
         }
-        return 0.0;
+        if (g_home_options.icon_size_enabled && g_home_options.ws_dock_icon_size_percent > 100) {
+            dh += base_icon * ((double)(g_home_options.ws_dock_icon_size_percent - 100) / 100.0);
+        }
+        return dh;
     }
-    if (!g_hook_pin_ok || !ld_dock_active(c)) return 0.0;
-    double dh = (g_home_options.dock.enabled && g_home_options.dock.height > 0.0)
+    if (!g_hook_pin_ok) return 0.0;
+    double dh = (g_home_options.dock.enabled && g_home_options.dock.height > 0.0 &&
+                 ld_dock_active(c))
         ? g_home_options.dock.height
         : 0.0;
     if (g_home_options.icon_size_enabled && g_home_options.dock_icon_size_percent > 100) {
-        dh += 58.1 * ((double)(g_home_options.dock_icon_size_percent - 100) / 100.0);
+        dh += base_icon * ((double)(g_home_options.dock_icon_size_percent - 100) / 100.0);
     }
     return dh;
+}
+/* Extra downward translation (dp) needed when hiding an enlarged or raised Dock
+ * off-screen in both Normal mode and Workstation (including taskbar) mode. */
+static inline double ld_dock_hide_extra_y(void)
+{
+    int is_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED);
+    double base_pad = ld_dock_base_pad_height();
+    double extra = 0.0;
+    if (is_laptop) {
+        if (g_home_options.icon_size_enabled && g_home_options.ws_dock_icon_size_percent > 100) {
+            extra += base_pad * ((double)(g_home_options.ws_dock_icon_size_percent - 100) / 100.0);
+        }
+        if (g_home_options.ws.dock_custom && g_home_options.ws.dock_height > 0.0 &&
+            isfinite(g_home_options.ws.dock_height)) {
+            extra += g_home_options.ws.dock_height;
+        }
+        if (g_home_options.ws.dock_custom) {
+            double v_off = ld_ws_effective_dock_v_offset();
+            if (isfinite(v_off) && v_off < 0.0) {
+                extra += -v_off;
+            }
+        }
+    } else if (g_hook_pin_ok) {
+        if (g_home_options.icon_size_enabled && g_home_options.dock_icon_size_percent > 100) {
+            extra += base_pad * ((double)(g_home_options.dock_icon_size_percent - 100) / 100.0);
+        }
+        if (g_home_options.dock.enabled) {
+            if (g_home_options.dock.height > 0.0 && isfinite(g_home_options.dock.height)) {
+                extra += g_home_options.dock.height;
+            }
+            if (g_home_options.dock.bottom > 0.0 && isfinite(g_home_options.dock.bottom)) {
+                extra += g_home_options.dock.bottom;
+            }
+        }
+    }
+    if (!isfinite(extra) || extra <= 0.0) return 0.0;
+    return extra + 8.0;
+}
+static void *g_orig_dock_execute_tx __attribute__((used));
+__attribute__((used)) static void ld_on_dock_execute_tx(struct ld_dart_context *c)
+{
+    uintptr_t tx = c->x[2];
+    if (!(tx & 1u) || ld_dart_is_ro_addr(tx)) return;
+    double ty = 0.0;
+    if (!ld_read_heap(tx + 0x13, &ty, sizeof ty) || !isfinite(ty)) return;
+
+    static double s_last_target_ty;
+    static int s_last_laptop = -1;
+    static int s_last_orient = -1;
+    int is_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED);
+    int orient = ld_dock_orient_slot();
+    if (is_laptop != s_last_laptop || orient != s_last_orient || ty < 1.0) {
+        s_last_laptop = is_laptop;
+        s_last_orient = orient;
+        s_last_target_ty = 0.0;
+    }
+
+    double extra = ld_dock_hide_extra_y();
+    /* Workstation taskbar stock hide ty is ~62 dp (Normal mode is ~130 dp), so gate
+     * at 30 dp rather than 75 dp while still excluding show (0 dp) and micro-bounces. */
+    if (extra <= 0.0 || ty < 30.0 || ty > 350.0) return;
+    if (s_last_target_ty > 30.0 && fabs(ty - s_last_target_ty) < 1.5) return;
+    double target_ty = fmin(ty + extra, 480.0);
+    if (!isfinite(target_ty) || target_ty <= ty + 0.01) return;
+    s_last_target_ty = target_ty;
+    memcpy((void *)(tx + 0x13), &target_ty, sizeof target_ty);
+    static unsigned logs;
+    if (__atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 5) {
+        ld_blog("dock_hide_tx: laptop=%d orient=%d ty=%.1f->%.1f extra=%.1f",
+                is_laptop, orient, ty, target_ty, extra);
+    }
 }
 __attribute__((used)) static void ld_observe_dock_container_height(struct ld_dart_context *c)
 {
@@ -188,25 +273,38 @@ __attribute__((used)) static void ld_post_dock_window_height(struct ld_ws_ctx *w
 static void *g_orig_dock_bg_sync __attribute__((used));
 static void *g_orig_dock_pad_height __attribute__((used));
 static uint32_t g_dock_pad_h_reg __attribute__((used)) = 2u;
-static volatile uint64_t g_dock_last_norm_bg_h_bits __attribute__((used));
 
 /* _HotseatWidgetPadState.build closure computes SizedBox(height: iconSize * 1.35)
- * (~78.4dp) around Stack(DockBackgroundView, DockItems). In landscape, full-size
- * (or scaled) dock icons + dock.height exceed 78.4dp and get hard-clamped here. */
+ * around Stack(DockBackgroundView, DockItems). Record the stock orig_h per
+ * orientation and raise the ceiling when Dock height or icon size is enlarged. */
 __attribute__((used)) static void ld_on_dock_pad_height(struct ld_dart_context *c)
 {
-    uint32_t reg = g_dock_pad_h_reg;
+    uint32_t reg = __atomic_load_n(&g_dock_pad_h_reg, __ATOMIC_ACQUIRE);
     if (reg >= 8u) return;
     double orig_h = 0.0;
     memcpy(&orig_h, c->q[reg], sizeof orig_h);
     if (!isfinite(orig_h) || orig_h < 16.0 || orig_h > 300.0) return;
 
+    int orient = ld_dock_orient_slot();
+    uint64_t orig_bits = 0;
+    memcpy(&orig_bits, &orig_h, sizeof orig_bits);
+    __atomic_store_n(&g_dock_obs_pad_h_bits[orient], orig_bits, __ATOMIC_RELAXED);
+
     int is_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED);
+    double base_icon = orig_h / 1.35;
     double need = orig_h;
     if (is_laptop) {
-        if (g_home_options.ws.dock_custom && g_home_options.ws.taskbar_mode &&
-            g_home_options.ws.dock_height > 0.0 && isfinite(g_home_options.ws.dock_height)) {
-            need = orig_h + g_home_options.ws.dock_height;
+        double ws_dh = (g_home_options.ws.dock_custom && g_home_options.ws.taskbar_mode &&
+                        g_home_options.ws.dock_height > 0.0 &&
+                        isfinite(g_home_options.ws.dock_height))
+            ? g_home_options.ws.dock_height
+            : 0.0;
+        double ws_icon_extra = (g_home_options.icon_size_enabled &&
+                                g_home_options.ws_dock_icon_size_percent > 100)
+            ? base_icon * ((double)(g_home_options.ws_dock_icon_size_percent - 100) / 100.0)
+            : 0.0;
+        if (ws_dh > 0.0 || ws_icon_extra > 0.0) {
+            need = fmax(need, orig_h + ws_dh + ws_icon_extra);
         }
     } else if (g_hook_pin_ok) {
         double dh = (g_home_options.dock.enabled && g_home_options.dock.height > 0.0)
@@ -214,13 +312,13 @@ __attribute__((used)) static void ld_on_dock_pad_height(struct ld_dart_context *
             : 0.0;
         double icon_extra = (g_home_options.icon_size_enabled &&
                              g_home_options.dock_icon_size_percent > 100)
-            ? 58.1 * ((double)(g_home_options.dock_icon_size_percent - 100) / 100.0)
+            ? base_icon * ((double)(g_home_options.dock_icon_size_percent - 100) / 100.0)
             : 0.0;
         if (dh > 0.0 || icon_extra > 0.0) {
             need = fmax(need, orig_h + dh + icon_extra);
         }
         if (g_home_options.dock.enabled) {
-            uint64_t bg_bits = __atomic_load_n(&g_dock_last_norm_bg_h_bits, __ATOMIC_RELAXED);
+            uint64_t bg_bits = __atomic_load_n(&g_dock_last_norm_bg_h_bits[orient], __ATOMIC_RELAXED);
             if (bg_bits) {
                 double bg_h = 0.0;
                 memcpy(&bg_h, &bg_bits, sizeof bg_h);
@@ -267,7 +365,8 @@ __attribute__((used)) static void ld_on_dock_bg_sync(struct ld_dart_context *c)
             s_last_norm_h = nh;
             uint64_t nh_bits = 0;
             memcpy(&nh_bits, &nh, sizeof nh_bits);
-            __atomic_store_n(&g_dock_last_norm_bg_h_bits, nh_bits, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_dock_last_norm_bg_h_bits[ld_dock_orient_slot()],
+                             nh_bits, __ATOMIC_RELAXED);
         }
         if (o->corner != 0.0 && (!size_done || params != s_last_norm_params) &&
             !ld_ws_is_const_ro(params)) {
@@ -305,6 +404,7 @@ __attribute__((used)) static void ld_on_dock_bg_sync(struct ld_dart_context *c)
 }
 
 #ifndef LD_DOCK_NO_BRIDGE
+LD_DART_OBSERVER(repl_dock_execute_tx,ld_on_dock_execute_tx,g_orig_dock_execute_tx)
 LD_DART_OBSERVER(repl_dock_pad_height,ld_on_dock_pad_height,g_orig_dock_pad_height)
 LD_DART_OBSERVER(repl_dock_bg_sync,ld_on_dock_bg_sync,g_orig_dock_bg_sync)
 LD_DART_OBSERVER(repl_dock_function_size,ld_observe_dock_function_size,g_orig_dock_function_size)
@@ -334,13 +434,18 @@ static void ld_dock_geometry_install_shared(const struct native_api *api, const 
     if (g_home_options.home_opt_targets_present &&
         g_home_options.home_opt_vaddr[12] && !g_orig_dock_pad_height) {
         uintptr_t pb_fn = 0;
+        /* The SizedBox(height: iconSize * 1.35) fmul lives inside _HotseatWidgetPadState.build's
+         * anonymous closure immediately following the 340-byte outer build() wrapper, so scan
+         * up to 0x1000 bytes (verified executable_range) rather than clamping to home_opt_size[12]. */
+        size_t scan_bytes = 0x1000u;
+        size_t scan_insns = scan_bytes / sizeof(uint32_t);
         if (ld_vaddr_to_runtime(lib, g_home_options.home_opt_vaddr[12], &pb_fn) &&
-            executable_range(pb_fn, 0x1000u)) {
+            executable_range(pb_fn, scan_bytes)) {
             const uint32_t *insns = (const uint32_t *)pb_fn;
             uintptr_t site = 0;
             uint32_t out_reg = 2u;
             uint32_t ic_imm = (uint32_t)(g_ld_off.ic_icon_size & 0x1ffu);
-            for (size_t i = 4; i + 16 < 0x400u; i++) {
+            for (size_t i = 4; i + 16 < scan_insns; i++) {
                 /* fmul d_out, d_a, d_b (0x1e600800 mask 0xffe0fc00) */
                 if ((insns[i] & 0xffe0fc00u) != 0x1e600800u) continue;
                 uint32_t d_out = insns[i] & 31u;
@@ -369,13 +474,29 @@ static void ld_dock_geometry_install_shared(const struct native_api *api, const 
                 if (site) break;
             }
             if (site && ld_hook_site_safe(site, "pad_dock_height")) {
-                g_dock_pad_h_reg = out_reg;
+                __atomic_store_n(&g_dock_pad_h_reg, out_reg, __ATOMIC_RELEASE);
                 if (api->hook((void *)site, (void *)repl_dock_pad_height, &g_orig_dock_pad_height) == 0 &&
                     g_orig_dock_pad_height) {
                     pin_installed_hook(site);
                     ld_blog("dock pad height ceiling hook installed at %p (+0x%lx d%u)",
                             (void *)site, (unsigned long)(site - pb_fn), out_reg);
                 }
+            }
+        }
+    }
+    if (g_home_options.dock_execute_tx_present &&
+        g_home_options.dock_execute_tx_vaddr && !g_orig_dock_execute_tx) {
+        uintptr_t tx_fn = 0;
+        size_t tx_sz = g_home_options.dock_execute_tx_size;
+        if (ld_vaddr_to_runtime(lib, g_home_options.dock_execute_tx_vaddr, &tx_fn) &&
+            tx_sz >= 0x30u && executable_range(tx_fn, tx_sz) &&
+            *(const uint32_t *)tx_fn == DART_ENTRY_WORD &&
+            ld_hook_site_safe(tx_fn, "dock_execute_tx")) {
+            if (api->hook((void *)tx_fn, (void *)repl_dock_execute_tx, &g_orig_dock_execute_tx) == 0 &&
+                g_orig_dock_execute_tx) {
+                pin_installed_hook(tx_fn);
+                ld_blog("dock_execute_tx hook installed at %p (sz=0x%zx)",
+                        (void *)tx_fn, tx_sz);
             }
         }
     }
