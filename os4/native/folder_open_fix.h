@@ -47,6 +47,8 @@ struct ld_fof_state {
     uint32_t rx_cfg_off;
     uint32_t cfg_w_off;
     uint32_t cfg_h_off;
+    uint32_t gc_screen_w_off;
+    uint32_t gc_screen_h_off;
 
     uint32_t devcfg_globals_off;
     uint32_t devcfg_obj_off;
@@ -549,12 +551,12 @@ static bool ld_fof_read_raw_cell_and_gc_dims(const struct ld_dart_context *ctx,
     if (!(rw > 1.0 && rw < 500.0 && rh > 1.0 && rh < 500.0)) return false;
     if (raw_w_out) *raw_w_out = rw;
     if (raw_h_out) *raw_h_out = rh;
-    if (gc_sw_out || gc_sh_out) {
-        /* GridConfig.screenWidthPx (+0x0b) / screenHeightPx (+0x13) always reflect the
+    if ((gc_sw_out || gc_sh_out) && g_fof.gc_screen_w_off && g_fof.gc_screen_h_off) {
+        /* Dynamically decoded GridConfig.screenWidthPx / screenHeightPx always reflect the
          * live orientation (unlike DeviceConfig.screenWidth which stays Portrait on Pad). */
         double gsw = 0.0, gsh = 0.0;
-        if (ld_read_heap(rx_val + 0x0bu, &gsw, sizeof gsw) &&
-            ld_read_heap(rx_val + 0x13u, &gsh, sizeof gsh) &&
+        if (ld_read_heap(rx_val + g_fof.gc_screen_w_off, &gsw, sizeof gsw) &&
+            ld_read_heap(rx_val + g_fof.gc_screen_h_off, &gsh, sizeof gsh) &&
             isfinite(gsw) && isfinite(gsh) &&
             gsw > 100.0 && gsw < 4000.0 && gsh > 100.0 && gsh < 4000.0) {
             if (gc_sw_out) *gc_sw_out = gsw;
@@ -882,6 +884,42 @@ LD_DART_OBSERVER(repl_fof_cal_pos_mid, ld_fof_on_cal_pos_mid, g_orig_fof_cal_pos
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fof_calc_pos_x, ld_fof_pre_calc_pos_x, ld_fof_post_calc_pos_x, g_orig_fof_calc_pos_x)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_fof_refresh_cached, ld_fof_post_refresh_cached, g_orig_fof_refresh_cached)
 
+/* Dynamically decode GridConfig.screenWidthPx / screenHeightPx from
+ * FolderGridViewGetxController.calGridHeight -> GridController.deviceHeight:
+ *   ldur w1, [x0, #gc_rx_off] ; add x1, x1, x28, lsl #32 ; bl RxObjectMixin.value ; ldur d0, [x0, #imm9] */
+static void ld_fof_decode_gc_screen_dims(const ld_lib_info *lib, struct ld_fof_state *st) {
+    if (!lib || !st || !st->gc_rx_off || !g_home_options.folder_grid_targets_present) return;
+    uint64_t cal_va = g_home_options.folder_grid_vaddr[2];
+    size_t cal_sz = g_home_options.folder_grid_size[2];
+    uintptr_t cal_rt = 0;
+    if (!cal_va || cal_sz < 64u || !ld_vaddr_to_runtime(lib, (uintptr_t)cal_va, &cal_rt) ||
+        !executable_range(cal_rt, cal_sz)) return;
+    const uint32_t *cal = (const uint32_t *)cal_rt;
+    size_t cal_n = cal_sz / 4u;
+    uint32_t expect_ldur_rx = 0xb8400001u | ((st->gc_rx_off & 0x1ffu) << 12);
+    for (size_t i = 0; i < cal_n; i++) {
+        uintptr_t tgt = 0;
+        if (!ld_fof_decode_bl(cal_rt + i * 4u, cal[i], &tgt)) continue;
+        if (!executable_range(tgt, 0x70u)) continue;
+        const uint32_t *tw = (const uint32_t *)tgt;
+        for (size_t k = 0; k + 3u < 0x70u / 4u; k++) {
+            if (tw[k] == expect_ldur_rx &&
+                tw[k + 1u] == 0x8b1c8021u &&
+                (tw[k + 2u] & 0xfc000000u) == 0x94000000u &&
+                (tw[k + 3u] & 0xffe00fffu) == 0xfc400000u) {
+                uint32_t h_off = (tw[k + 3u] >> 12) & 0x1ffu;
+                if (h_off >= 0x0fu && h_off <= 0x40u) {
+                    st->gc_screen_h_off = h_off;
+                    st->gc_screen_w_off = h_off - 8u;
+                    ld_blog("OS4 folder_open_fix decoded gc_screen=(0x%x,0x%x)",
+                            st->gc_screen_w_off, st->gc_screen_h_off);
+                    return;
+                }
+            }
+        }
+    }
+}
+
 static void ld_folder_open_fix_install(const struct native_api *api, const ld_lib_info *lib) {
     static bool s_attempted = false;
     if (s_attempted) return;
@@ -912,6 +950,7 @@ static void ld_folder_open_fix_install(const struct native_api *api, const ld_li
         s_attempted = true;
         return;
     }
+    ld_fof_decode_gc_screen_dims(lib, &decoded);
     g_fof = decoded;
     s_attempted = true;
 

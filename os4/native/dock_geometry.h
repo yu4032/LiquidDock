@@ -216,12 +216,52 @@ static inline double ld_dock_hide_extra_y(void)
     return extra + 8.0;
 }
 static void *g_orig_dock_execute_tx __attribute__((used));
+static uint32_t g_dock_tx_ty_off __attribute__((used));
+
+/* Decode DockAnimTransaction.targetY offset dynamically from
+ * DockViewManager.executeTransaction -> tx.target getter (2nd ldur d*, [x1, #imm9]). */
+static bool ld_decode_dock_tx_ty_off(uintptr_t tx_fn, size_t tx_sz, uint32_t *out_off)
+{
+    if (!tx_fn || tx_sz < 0x40u || !out_off || !executable_range(tx_fn, tx_sz)) return false;
+    const uint32_t *code = (const uint32_t *)tx_fn;
+    size_t scan = tx_sz / 4u;
+    if (scan > 16u) scan = 16u;
+    uintptr_t getter = 0;
+    for (size_t i = 0; i < scan; i++) {
+        uint32_t w = code[i];
+        if ((w & 0xfc000000u) == 0x94000000u) {
+            int32_t imm26 = (int32_t)(w & 0x03ffffffu);
+            if (imm26 & 0x02000000) imm26 |= (int32_t)0xfc000000u;
+            getter = (uintptr_t)((intptr_t)(tx_fn + i * 4u) + ((intptr_t)imm26 << 2));
+            break;
+        }
+    }
+    if (!getter || !executable_range(getter, 0x40u)) return false;
+    const uint32_t *g = (const uint32_t *)getter;
+    uint32_t offs[4] = {0};
+    size_t count = 0;
+    for (size_t i = 0; i < 16u && count < 4u; i++) {
+        uint32_t w = g[i];
+        /* ldur d*, [x1, #imm9] */
+        if ((w & 0xffe00fe0u) == 0xfc400020u) {
+            offs[count++] = (w >> 12) & 0x1ffu;
+        }
+    }
+    if (count < 2u || offs[1] != offs[0] + 8u || offs[1] < 0x0fu || offs[1] >= 0x100u) {
+        return false;
+    }
+    *out_off = offs[1];
+    return true;
+}
+
 __attribute__((used)) static void ld_on_dock_execute_tx(struct ld_dart_context *c)
 {
+    uint32_t ty_off = __atomic_load_n(&g_dock_tx_ty_off, __ATOMIC_ACQUIRE);
+    if (!ty_off) return;
     uintptr_t tx = c->x[2];
     if (!(tx & 1u) || ld_dart_is_ro_addr(tx)) return;
     double ty = 0.0;
-    if (!ld_read_heap(tx + 0x13, &ty, sizeof ty) || !isfinite(ty)) return;
+    if (!ld_read_heap(tx + ty_off, &ty, sizeof ty) || !isfinite(ty)) return;
 
     static double s_last_target_ty;
     static int s_last_laptop = -1;
@@ -242,7 +282,7 @@ __attribute__((used)) static void ld_on_dock_execute_tx(struct ld_dart_context *
     double target_ty = fmin(ty + extra, 480.0);
     if (!isfinite(target_ty) || target_ty <= ty + 0.01) return;
     s_last_target_ty = target_ty;
-    memcpy((void *)(tx + 0x13), &target_ty, sizeof target_ty);
+    memcpy((void *)(tx + ty_off), &target_ty, sizeof target_ty);
     static unsigned logs;
     if (__atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 5) {
         ld_blog("dock_hide_tx: laptop=%d orient=%d ty=%.1f->%.1f extra=%.1f",
@@ -488,15 +528,18 @@ static void ld_dock_geometry_install_shared(const struct native_api *api, const 
         g_home_options.dock_execute_tx_vaddr && !g_orig_dock_execute_tx) {
         uintptr_t tx_fn = 0;
         size_t tx_sz = g_home_options.dock_execute_tx_size;
+        uint32_t ty_off = 0;
         if (ld_vaddr_to_runtime(lib, g_home_options.dock_execute_tx_vaddr, &tx_fn) &&
-            tx_sz >= 0x30u && executable_range(tx_fn, tx_sz) &&
+            tx_sz >= 0x40u && executable_range(tx_fn, tx_sz) &&
             *(const uint32_t *)tx_fn == DART_ENTRY_WORD &&
+            ld_decode_dock_tx_ty_off(tx_fn, tx_sz, &ty_off) &&
             ld_hook_site_safe(tx_fn, "dock_execute_tx")) {
+            __atomic_store_n(&g_dock_tx_ty_off, ty_off, __ATOMIC_RELEASE);
             if (api->hook((void *)tx_fn, (void *)repl_dock_execute_tx, &g_orig_dock_execute_tx) == 0 &&
                 g_orig_dock_execute_tx) {
                 pin_installed_hook(tx_fn);
-                ld_blog("dock_execute_tx hook installed at %p (sz=0x%zx)",
-                        (void *)tx_fn, tx_sz);
+                ld_blog("dock_execute_tx hook installed at %p (sz=0x%zx tx_ty_off=0x%x)",
+                        (void *)tx_fn, tx_sz, ty_off);
             }
         }
     }
