@@ -12,7 +12,7 @@
 
 面向 **HyperOS 4** 与 **HyperOS 3** 平板的 LSPosed 液态玻璃与桌面布局定制模块，为系统桌面、Dock、小组件、工作台及系统界面带来更自由的视觉与交互体验。
 
-- **HyperOS 4**：直接下载最新 [Release（`v3.0+`）](https://github.com/yu4032/LiquidDock/releases)。
+- **HyperOS 4**：请下载最新 [Release（`v3.0+`）](https://github.com/yu4032/LiquidDock/releases)。
 - **HyperOS 3**：请下载 **[Release v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)**（对应分支 [`archive/2.7.9`](https://github.com/yu4032/LiquidDock/tree/archive/2.7.9)）。
 
 <p align="center">
