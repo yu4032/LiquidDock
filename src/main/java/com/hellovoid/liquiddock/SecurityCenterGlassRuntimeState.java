@@ -64,8 +64,14 @@ final class SecurityCenterGlassRuntimeState {
                 if (extraPanelsEnabled != nextExtra) {
                     extraPanelsEnabled = nextExtra;
                     if (!nextExtra) {
-                        Owner currentOwner = owner;
-                        if (currentOwner != null) runOnMain(currentOwner::releaseAll);
+                        Owner expectedOwner = owner;
+                        if (expectedOwner != null) {
+                            runOnMain(() -> {
+                                if (!extraPanelsEnabled && owner == expectedOwner) {
+                                    expectedOwner.releaseAll();
+                                }
+                            });
+                        }
                     }
                 }
                 return;

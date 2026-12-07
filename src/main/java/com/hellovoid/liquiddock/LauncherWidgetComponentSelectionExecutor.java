@@ -170,7 +170,8 @@ final class LauncherWidgetComponentSelectionExecutor {
             if (v != null) v.setVisibility(item.originalVisibility);
         }
         for (MamlClaim item : claim.maml) {
-            invokeOptionalMutation(item.element, "show", item.originalShow);
+            Object element = item.element.get();
+            if (element != null) invokeOptionalMutation(element, "show", item.originalShow);
         }
     }
 
@@ -285,10 +286,10 @@ final class LauncherWidgetComponentSelectionExecutor {
     }
 
     private static final class MamlClaim {
-        final Object element;
+        final java.lang.ref.WeakReference<Object> element;
         final boolean originalShow;
         MamlClaim(Object element, boolean originalShow) {
-            this.element = element;
+            this.element = new java.lang.ref.WeakReference<>(element);
             this.originalShow = originalShow;
         }
     }

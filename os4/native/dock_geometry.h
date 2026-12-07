@@ -140,7 +140,8 @@ static volatile uint64_t g_dock_last_norm_bg_h_bits[2] __attribute__((used));
 
 static inline int ld_dock_orient_slot(void)
 {
-    return (__atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED) == 1) ? 1 : 0;
+    /* Match workstation.h: unknown (-1) defaults to Landscape slot 1 on Pad. */
+    return (__atomic_load_n(&g_ws_last_dir, __ATOMIC_RELAXED) == 0) ? 0 : 1;
 }
 
 static inline double ld_dock_base_pad_height(void)
@@ -170,7 +171,7 @@ static inline double ld_dock_effective_height_delta(struct ld_dart_context *c)
     }
     if (!g_hook_pin_ok) return 0.0;
     double dh = (g_home_options.dock.enabled && g_home_options.dock.height > 0.0 &&
-                 ld_dock_active(c))
+                 isfinite(g_home_options.dock.height) && ld_dock_active(c))
         ? g_home_options.dock.height
         : 0.0;
     if (g_home_options.icon_size_enabled && g_home_options.dock_icon_size_percent > 100) {
@@ -189,7 +190,8 @@ static inline double ld_dock_hide_extra_y(void)
         if (g_home_options.icon_size_enabled && g_home_options.ws_dock_icon_size_percent > 100) {
             extra += base_pad * ((double)(g_home_options.ws_dock_icon_size_percent - 100) / 100.0);
         }
-        if (g_home_options.ws.dock_custom && g_home_options.ws.dock_height > 0.0 &&
+        if (g_home_options.ws.dock_custom && g_home_options.ws.taskbar_mode &&
+            g_home_options.ws.dock_height > 0.0 &&
             isfinite(g_home_options.ws.dock_height)) {
             extra += g_home_options.ws.dock_height;
         }
@@ -225,33 +227,30 @@ static bool ld_decode_dock_tx_ty_off(uintptr_t tx_fn, size_t tx_sz, uint32_t *ou
     if (!tx_fn || tx_sz < 0x40u || !out_off || !executable_range(tx_fn, tx_sz)) return false;
     const uint32_t *code = (const uint32_t *)tx_fn;
     size_t scan = tx_sz / 4u;
-    if (scan > 16u) scan = 16u;
-    uintptr_t getter = 0;
+    if (scan > 24u) scan = 24u;
     for (size_t i = 0; i < scan; i++) {
         uint32_t w = code[i];
-        if ((w & 0xfc000000u) == 0x94000000u) {
-            int32_t imm26 = (int32_t)(w & 0x03ffffffu);
-            if (imm26 & 0x02000000) imm26 |= (int32_t)0xfc000000u;
-            getter = (uintptr_t)((intptr_t)(tx_fn + i * 4u) + ((intptr_t)imm26 << 2));
-            break;
+        if ((w & 0xfc000000u) != 0x94000000u) continue;
+        int32_t imm26 = (int32_t)(w & 0x03ffffffu);
+        if (imm26 & 0x02000000) imm26 |= (int32_t)0xfc000000u;
+        uintptr_t getter = (uintptr_t)((intptr_t)(tx_fn + i * 4u) + ((intptr_t)imm26 << 2));
+        if (!getter || !executable_range(getter, 0x40u)) continue;
+        const uint32_t *g = (const uint32_t *)getter;
+        uint32_t offs[4] = {0};
+        size_t count = 0;
+        for (size_t k = 0; k < 16u && count < 4u; k++) {
+            uint32_t gw = g[k];
+            /* ldur d*, [x1, #imm9] */
+            if ((gw & 0xffe00fe0u) == 0xfc400020u) {
+                offs[count++] = (gw >> 12) & 0x1ffu;
+            }
+        }
+        if (count >= 2u && offs[1] == offs[0] + 8u && offs[1] >= 0x0fu && offs[1] < 0x100u) {
+            *out_off = offs[1];
+            return true;
         }
     }
-    if (!getter || !executable_range(getter, 0x40u)) return false;
-    const uint32_t *g = (const uint32_t *)getter;
-    uint32_t offs[4] = {0};
-    size_t count = 0;
-    for (size_t i = 0; i < 16u && count < 4u; i++) {
-        uint32_t w = g[i];
-        /* ldur d*, [x1, #imm9] */
-        if ((w & 0xffe00fe0u) == 0xfc400020u) {
-            offs[count++] = (w >> 12) & 0x1ffu;
-        }
-    }
-    if (count < 2u || offs[1] != offs[0] + 8u || offs[1] < 0x0fu || offs[1] >= 0x100u) {
-        return false;
-    }
-    *out_off = offs[1];
-    return true;
+    return false;
 }
 
 __attribute__((used)) static void ld_on_dock_execute_tx(struct ld_dart_context *c)
@@ -259,18 +258,25 @@ __attribute__((used)) static void ld_on_dock_execute_tx(struct ld_dart_context *
     uint32_t ty_off = __atomic_load_n(&g_dock_tx_ty_off, __ATOMIC_ACQUIRE);
     if (!ty_off) return;
     uintptr_t tx = c->x[2];
-    if (!(tx & 1u) || ld_dart_is_ro_addr(tx)) return;
+    if (!(tx & 1u) || tx == c->x[22] || ld_dart_is_ro_addr(tx)) return;
     double ty = 0.0;
     if (!ld_read_heap(tx + ty_off, &ty, sizeof ty) || !isfinite(ty)) return;
 
-    static double s_last_target_ty;
-    static int s_last_laptop = -1;
-    static int s_last_orient = -1;
+    static __thread uintptr_t s_last_tx;
+    static __thread double s_last_target_ty;
+    static __thread int s_last_laptop = -1;
+    static __thread int s_last_orient = -1;
     int is_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED);
     int orient = ld_dock_orient_slot();
+
+    /* Idempotency: never double-add if the exact same tx instance is re-executed. */
+    if (tx == s_last_tx && s_last_target_ty > 30.0 && fabs(ty - s_last_target_ty) < 0.01) {
+        return;
+    }
     if (is_laptop != s_last_laptop || orient != s_last_orient || ty < 1.0) {
         s_last_laptop = is_laptop;
         s_last_orient = orient;
+        s_last_tx = 0;
         s_last_target_ty = 0.0;
     }
 
@@ -281,6 +287,7 @@ __attribute__((used)) static void ld_on_dock_execute_tx(struct ld_dart_context *
     if (s_last_target_ty > 30.0 && fabs(ty - s_last_target_ty) < 1.5) return;
     double target_ty = fmin(ty + extra, 480.0);
     if (!isfinite(target_ty) || target_ty <= ty + 0.01) return;
+    s_last_tx = tx;
     s_last_target_ty = target_ty;
     memcpy((void *)(tx + ty_off), &target_ty, sizeof target_ty);
     static unsigned logs;
@@ -347,7 +354,8 @@ __attribute__((used)) static void ld_on_dock_pad_height(struct ld_dart_context *
             need = fmax(need, orig_h + ws_dh + ws_icon_extra);
         }
     } else if (g_hook_pin_ok) {
-        double dh = (g_home_options.dock.enabled && g_home_options.dock.height > 0.0)
+        double dh = (g_home_options.dock.enabled && g_home_options.dock.height > 0.0 &&
+                     isfinite(g_home_options.dock.height))
             ? g_home_options.dock.height
             : 0.0;
         double icon_extra = (g_home_options.icon_size_enabled &&

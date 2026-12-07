@@ -1,7 +1,6 @@
 package com.hellovoid.liquiddock;
 
 import android.appwidget.AppWidgetHostView;
-import android.view.View;
 import android.widget.RemoteViews;
 
 /**

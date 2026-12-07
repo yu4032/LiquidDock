@@ -104,7 +104,12 @@ static void *ld_sm_watchdog(void *arg)
                     __atomic_fetch_add(&g_ld_conf_inotify_gen, 1u, __ATOMIC_RELEASE);
                 }
             }
-            if (rc > 0 && (pfd.revents & POLLIN)) {
+            if (rc > 0 && (pfd.revents & (POLLERR | POLLNVAL))) {
+                close(inofd);
+                inofd = -1;
+                wd = wd_ce = wd_de = -1;
+                __atomic_store_n(&g_ld_conf_inotify_active, 0u, __ATOMIC_RELEASE);
+            } else if (rc > 0 && (pfd.revents & POLLIN)) {
                 char buf[1024] __attribute__((aligned(8)));
                 int ext_hit = 0, conf_hit = 0;
                 ssize_t n;
@@ -112,22 +117,28 @@ static void *ld_sm_watchdog(void *arg)
                     ssize_t off = 0;
                     while (off + (ssize_t)sizeof(struct inotify_event) <= n) {
                         const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
-                        if (ev->mask & (IN_IGNORED | IN_DELETE_SELF)) {
+                        ssize_t ev_size = (ssize_t)sizeof(struct inotify_event) + (ssize_t)ev->len;
+                        if (ev_size <= 0 || off + ev_size > n) break;
+                        if (ev->mask & IN_Q_OVERFLOW) {
+                            ext_hit = 1;
+                            conf_hit = 1;
+                        } else if (ev->mask & IN_IGNORED) {
                             if (ev->wd == wd) wd = -1;
                             if (ev->wd == wd_ce) wd_ce = -1;
                             if (ev->wd == wd_de) wd_de = -1;
                             __atomic_store_n(&g_ld_conf_inotify_active,
                                              (wd_ce >= 0 || wd_de >= 0) ? 1u : 0u,
                                              __ATOMIC_RELEASE);
-                        } else {
+                        } else if (ev->wd >= 0) {
                             if (ev->wd == wd) ext_hit = 1;
                             if ((ev->wd == wd_ce || ev->wd == wd_de) &&
                                 ev->len > 0 &&
+                                ev->name[ev->len - 1] == '\0' &&
                                 strcmp(ev->name, "liquiddock-native.conf") == 0) {
                                 conf_hit = 1;
                             }
                         }
-                        off += (ssize_t)sizeof(struct inotify_event) + (ssize_t)ev->len;
+                        off += ev_size;
                     }
                 }
                 if (conf_hit) {

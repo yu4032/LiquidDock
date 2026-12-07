@@ -228,7 +228,10 @@ final class SecurityCenterGlassCoordinator
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 releaseAll();
             } else {
-                mainHandler.post(this::releaseAll);
+                mainHandler.post(() -> {
+                    ThirdPartyGlassAppearance current = sidebarAppearance;
+                    if (current != null && !current.enabled) releaseAll();
+                });
             }
             return;
         }
@@ -260,14 +263,14 @@ final class SecurityCenterGlassCoordinator
             releasePanel(previousTurbo, "TurboLayout replaced");
         }
 
+        View effectiveBox = SecurityCenterGlassRuntimeState.isExtraPanelsEnabled() ? boxLayout : null;
         boolean materialChanged = materialEpoch.bindAssistant(
-                turboLayout, dockLayout, boxLayout, type);
+                turboLayout, dockLayout, effectiveBox, type);
         turboRef = new WeakReference<>(turboLayout);
         dockRef = new WeakReference<>(dockLayout);
         abstractDockRef = new WeakReference<>(
                 type == ASSISTANT_GLOBAL_DOCK ? abstractDockLayout : null);
-        boxRef = new WeakReference<>(
-                SecurityCenterGlassRuntimeState.isExtraPanelsEnabled() ? boxLayout : null);
+        boxRef = new WeakReference<>(effectiveBox);
         appsRef = new WeakReference<>(null);
         assistantType = type;
         appsLive = false;
@@ -361,13 +364,14 @@ final class SecurityCenterGlassCoordinator
     /** Native handle show path: refresh existing sinks without replacing root ownership. */
     void onExternalVendorShow() {
         if (!SecurityCenterGlassRuntimeState.isEnabled()) return;
+        cancelPanelExitFade();
         SecurityCenterGlassSession live = session;
         if (live != null && !live.isShutdown()) {
             live.invalidateCachedSourceOnShow();
+            live.applyDeferredQualityOnShow();
         }
         // refreshCurrentFrame already reconciles sinks and synchronizes their transforms.
         refreshCurrentFrame(true);
-        onSidebarShowRequested();
     }
 
     // AIDL show/hide is not a material lifetime boundary. Carrier/root lifecycle owns teardown.

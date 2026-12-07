@@ -585,7 +585,7 @@ LD_DART_INTERCEPTOR(repl_w1x1_is_valid, ld_w1x1_on_is_valid, g_orig_w1x1_is_vali
 
 __attribute__((used)) static int ld_w1x1_on_support(struct ld_dart_context *c)
 {
-    g_ld_widget_native_resize_probe = 0;
+    __atomic_store_n(&g_ld_widget_native_resize_probe, 0, __ATOMIC_RELEASE);
     if (!g_home_options.widget_1x1_to_2x2_enabled) return 0;
     uintptr_t widget = c->x[2];
     int is_1x1 = 0;
@@ -1794,10 +1794,8 @@ __attribute__((used)) static int ld_w1x1_on_gadget_get_resize_scale(struct ld_da
     memcpy((void *)(item + g_ld_off.item_span_y), &osy, sizeof osy);
     uint64_t args[8] = { c->x[0], c->x[1], item, c->x[3], c->x[4], c->x[5], c->x[6], c->x[7] };
     double scale = ld_dart_call_raw_f64(c, g_orig_w1x1_gadget_get_resize_scale, args, 0);
-    if (!ld_dart_is_ro_addr(item)) {
-        memcpy((void *)(item + g_ld_off.item_span_x), &saved_sx, sizeof saved_sx);
-        memcpy((void *)(item + g_ld_off.item_span_y), &saved_sy, sizeof saved_sy);
-    }
+    memcpy((void *)(item + g_ld_off.item_span_x), &saved_sx, sizeof saved_sx);
+    memcpy((void *)(item + g_ld_off.item_span_y), &saved_sy, sizeof saved_sy);
     g_w1x1_in_gadget_scale = 0;
 
     memcpy(c->q[0], &scale, sizeof scale);

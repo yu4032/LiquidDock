@@ -38,6 +38,10 @@ final class SecurityCenterEarlyPrepareHook {
             try {
                 int type = assistantType(typeArg, contract);
                 if (type == 0) return result;
+                if (type != ASSISTANT_GLOBAL_DOCK
+                        && !SecurityCenterGlassRuntimeState.isExtraPanelsEnabled()) {
+                    return result;
+                }
                 armPendingPrepare(
                         (View) turboObject, type, contract, videoMainContentResId);
             } catch (Throwable error) {

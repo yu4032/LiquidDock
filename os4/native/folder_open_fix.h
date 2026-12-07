@@ -888,12 +888,19 @@ LD_WS_POST_OBSERVER_GC_SAFE(repl_fof_refresh_cached, ld_fof_post_refresh_cached,
  * FolderGridViewGetxController.calGridHeight -> GridController.deviceHeight:
  *   ldur w1, [x0, #gc_rx_off] ; add x1, x1, x28, lsl #32 ; bl RxObjectMixin.value ; ldur d0, [x0, #imm9] */
 static void ld_fof_decode_gc_screen_dims(const ld_lib_info *lib, struct ld_fof_state *st) {
-    if (!lib || !st || !st->gc_rx_off || !g_home_options.folder_grid_targets_present) return;
+    if (!lib || !st || !st->gc_rx_off || !g_home_options.folder_grid_targets_present) {
+        ld_blog("OS4 folder_open_fix gc_screen decode skipped (grid_targets=%d)",
+                g_home_options.folder_grid_targets_present);
+        return;
+    }
     uint64_t cal_va = g_home_options.folder_grid_vaddr[2];
     size_t cal_sz = g_home_options.folder_grid_size[2];
     uintptr_t cal_rt = 0;
     if (!cal_va || cal_sz < 64u || !ld_vaddr_to_runtime(lib, (uintptr_t)cal_va, &cal_rt) ||
-        !executable_range(cal_rt, cal_sz)) return;
+        !executable_range(cal_rt, cal_sz)) {
+        ld_blog("OS4 folder_open_fix gc_screen decode skipped: calGridHeight invalid");
+        return;
+    }
     const uint32_t *cal = (const uint32_t *)cal_rt;
     size_t cal_n = cal_sz / 4u;
     uint32_t expect_ldur_rx = 0xb8400001u | ((st->gc_rx_off & 0x1ffu) << 12);
@@ -918,6 +925,7 @@ static void ld_fof_decode_gc_screen_dims(const ld_lib_info *lib, struct ld_fof_s
             }
         }
     }
+    ld_blog("OS4 folder_open_fix gc_screen decode miss in calGridHeight");
 }
 
 static void ld_folder_open_fix_install(const struct native_api *api, const ld_lib_info *lib) {

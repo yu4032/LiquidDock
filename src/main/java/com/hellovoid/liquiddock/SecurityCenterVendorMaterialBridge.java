@@ -171,10 +171,13 @@ final class SecurityCenterVendorMaterialBridge {
             return;
         }
         SecurityCenterVendorMaterialState.restoreOwner(owner);
-        if (claimedOwner.get() == owner) {
+        Object current = claimedOwner.get();
+        if (current == owner) {
             claimedOwner = new WeakReference<>(null);
+            SecurityCenterMaterialModePolicy.resetLifecycle();
+        } else if (current == null) {
+            SecurityCenterMaterialModePolicy.resetLifecycle();
         }
-        SecurityCenterMaterialModePolicy.resetLifecycle();
     }
 
     private void clearVendorTarget(View target) {
@@ -185,8 +188,8 @@ final class SecurityCenterVendorMaterialBridge {
     }
 
     private void resetVendorMaterial(View target) {
-        if (setMiBackgroundBlurMode != null) invoke(setMiBackgroundBlurMode, target, 0);
-        if (setMiBackgroundBlurRadius != null) invoke(setMiBackgroundBlurRadius, target, 0);
+        invokeOptional(setMiBackgroundBlurMode, target, 0);
+        invokeOptional(setMiBackgroundBlurRadius, target, 0);
         invoke(setMiViewBlurMode, target, 0);
         invokeOptional(setMiViewMaterialType, target, 0);
         invokeOptional(setMiGlassBlurRadius, target, 0, 0);

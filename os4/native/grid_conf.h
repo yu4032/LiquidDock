@@ -1104,12 +1104,15 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     c.home_opt_targets_present=1;
                     seen |= 1ull << 53;
                 } else if (strcmp(key, "dock_execute_tx_target") == 0) {
-                    if (!ld_grid_parse_aot_targets_max(val, &c.dock_execute_tx_vaddr,
-                                                       &c.dock_execute_tx_size, 1, 65536)) {
-                        /* Optional single target: ignore malformed value rather than failing closed. */
-                    } else {
+                    uint64_t tv = 0;
+                    size_t ts = 0;
+                    if (!c.dock_execute_tx_present &&
+                        ld_grid_parse_aot_targets_max(val, &tv, &ts, 1, 65536)) {
+                        c.dock_execute_tx_vaddr = tv;
+                        c.dock_execute_tx_size = ts;
                         c.dock_execute_tx_present = 1;
                     }
+                    /* Optional single target: ignore duplicate or malformed value rather than failing closed. */
                 } else if (strcmp(key, "layout_extra_targets") == 0) {
                     if ((seen & (1ull << 54)) ||
                         !ld_grid_parse_aot_targets_max(val, c.layout_extra_vaddr, c.layout_extra_size, 7, 65536)) {

@@ -3,7 +3,6 @@ package com.hellovoid.liquiddock;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Matrix;
-import android.graphics.Paint;
 import android.graphics.SurfaceTexture;
 import android.view.Surface;
 import android.view.TextureView;
@@ -687,7 +686,7 @@ final class SecurityCenterGlassSinkView extends TextureView
         // Keep alpha >= 0.001f (quantizes to 0 in 8-bit, visually invisible) while alive so
         // ViewGroup.drawChild() still calls TextureView.draw() -> applyUpdate() ->
         // onSurfaceTextureUpdated() to acknowledge presentationBarrier and initialize mLayer.
-        float applied = (desired <= 0f && !disposed) ? 0.001f : desired;
+        float applied = !disposed ? Math.max(0.001f, desired) : desired;
         setAlpha(applied);
         return true;
     }
