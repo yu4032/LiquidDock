@@ -8,7 +8,7 @@ internal fun canonicalSettingsParent(page: Page): Page? = when (page) {
     Page.Recents, Page.AnimationSystem, Page.ThirdPartyApps -> Page.GlassHub
     Page.ThemePalette, Page.Data, Page.Logs, Page.About -> Page.MoreHub
     Page.GridBasics, Page.GridLandscape, Page.GridPortrait -> Page.Grid
-    Page.DockBehavior, Page.DockGeometry, Page.DockRecentBlacklist, Page.Divider -> Page.Dock
+    Page.DockGeometry, Page.Divider -> Page.Dock
     Page.WorkstationDock, Page.WorkstationDesktop, Page.WorkstationAppsLandscape, Page.WorkstationAppsPortrait -> Page.Workstation
     Page.SoftGlassMaterial, Page.SoftGlassColor, Page.SoftGlassLighting,
     Page.SoftGlassDock, Page.SoftGlassIcons, Page.SoftGlassWidgets,
@@ -20,17 +20,13 @@ internal fun canonicalSettingsParent(page: Page): Page? = when (page) {
     Page.IconGlassAll -> Page.GlassIcons
     Page.WidgetGlassAll -> Page.GlassWidgets
     Page.LargeFolderGlassAll -> Page.GlassFolders
-    Page.HandleMenuCustomization, Page.ShortcutPopupCustomization, Page.DialogCustomization -> Page.GlassMenus
+    Page.HandleMenuCustomization -> Page.GlassMenus
     Page.Gboard -> Page.ThirdPartyApps
     Page.GboardAll -> Page.Gboard
     Page.HandleMenuAll -> Page.HandleMenuCustomization
-    Page.ShortcutPopupAll -> Page.ShortcutPopupCustomization
-    Page.DialogAll -> Page.DialogCustomization
     Page.WidgetComponents -> Page.GlassWidgets
-    Page.LauncherHighlights -> Page.GlassIcons
-    Page.LauncherHighlightsCompact, Page.LauncherHighlightsLarge -> Page.LauncherHighlights
-    Page.DockEdge, Page.IconEdge, Page.WidgetEdge, Page.FolderEdge, Page.PopupEdge,
-    Page.HandleMenuEdge, Page.DialogEdge, Page.GboardEdge, Page.SearchboxEdge,
+    Page.DockEdge, Page.IconEdge, Page.WidgetEdge, Page.FolderEdge,
+    Page.HandleMenuEdge, Page.GboardEdge, Page.SearchboxEdge,
     Page.SecurityCenterEdge -> Page.GlassEdge
 }
 
@@ -43,9 +39,7 @@ internal val glassEdgePageScopes = linkedMapOf(
     Page.IconEdge to GlassEdgeEffects.ICON,
     Page.WidgetEdge to GlassEdgeEffects.WIDGET,
     Page.FolderEdge to GlassEdgeEffects.FOLDER,
-    Page.PopupEdge to GlassEdgeEffects.POPUP,
     Page.HandleMenuEdge to GlassEdgeEffects.HANDLE_MENU,
-    Page.DialogEdge to GlassEdgeEffects.DIALOG,
     Page.GboardEdge to GlassEdgeEffects.GBOARD,
     Page.SearchboxEdge to GlassEdgeEffects.SEARCHBOX,
     Page.SecurityCenterEdge to GlassEdgeEffects.SECURITY_CENTER,

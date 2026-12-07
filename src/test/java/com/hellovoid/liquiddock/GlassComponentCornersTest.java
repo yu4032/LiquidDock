@@ -53,8 +53,6 @@ public class GlassComponentCornersTest {
     }
 
     @Test public void menuRadiusAndDecimalSidecarsReachLiveUpdateOwners() {
-        assertTrue(LiveGlassConfigState.isLiveKey("liquid_shortcut_popup_corner_radius"));
-        assertTrue(LiveGlassConfigState.isLiveKey("liquid_shortcut_popup_corner_radius_tenths"));
         assertTrue(ExternalGlassLiveConfigState.isRelevantKey("liquid_handle_menu_corner_radius_tenths"));
     }
 

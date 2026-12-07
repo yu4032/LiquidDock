@@ -1,14 +1,10 @@
 package com.hellovoid.liquiddock;
 
 /**
- * Process-wide logging and shared workstation state facade.
+ * Process-wide logging facade.
  * Legacy Launcher Java hook installation has been removed in favor of OS4 native hooks.
  */
 public class MainHook {
-    static boolean isWorkstationMode() {
-        return WorkstationRuntimeState.isActive();
-    }
-
     // ── process logging ─────────────────────────────────────────────
 
     static boolean debugLogging;

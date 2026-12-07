@@ -112,8 +112,8 @@ final class LiquidDockConfig {
                     ConfigSchema.Grid.ROWS.runtimeFallback())));
             iconSizeEnabled = c.b(ConfigSchema.Grid.ICON_SIZE_ENABLED.name(),
                     ConfigSchema.Grid.ICON_SIZE_ENABLED.runtimeFallback());
-            iconSizePercent = Math.max(Launcher450IconSizePolicy.MIN_PERCENT,
-                    Math.min(Launcher450IconSizePolicy.MAX_PERCENT, c.i(
+            iconSizePercent = Math.max(ConfigSchema.Grid.ICON_SIZE_PERCENT.minInt(),
+                    Math.min(ConfigSchema.Grid.ICON_SIZE_PERCENT.maxInt(), c.i(
                             ConfigSchema.Grid.ICON_SIZE_PERCENT.name(),
                             ConfigSchema.Grid.ICON_SIZE_PERCENT.runtimeFallback())));
             landscapeHorizontal = c.f(ConfigSchema.Grid.LANDSCAPE_HORIZONTAL_DISTANCE.name(),

@@ -107,15 +107,6 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
         add(SettingsBlock.Header("ws.desktop.port", "竖屏布局"))
         addAll(workstationDesktopPortraitSpecs.map { row(it, customDesktop) })
     }, workstation)
-    page(Page.DockBehavior, "管理 Dock 功能入口与尺寸变化动画。", listOf(
-        toggle(ConfigSchema.Dock.HIDE_RECENT_TASK_ICONS, "隐藏 Dock 最近任务图标",
-            "直接过滤 Dock 推荐的最近任务，不影响固定图标与系统多任务界面；重启桌面生效"),
-        toggle(ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT, "隐藏手机互联图标",
-            "仅隐藏 Dock 入口，不修改系统互联开关或设备连接状态"),
-        toggle(ConfigSchema.Dock.RESIZE_ANIMATION, text(R.string.dock_resize_animation), text(R.string.dock_resize_animation_summary), dock),
-        toggle(ConfigSchema.Dock.SMOOTH_RESIZE_ANIMATION, text(R.string.dock_smooth_resize_animation),
-            text(R.string.dock_smooth_resize_animation_summary), dock + (ConfigSchema.Dock.RESIZE_ANIMATION to false)),
-    ))
     page(Page.Recents, text(R.string.recents_header_summary), listOf(
         row(recentsBlurSpec),
         row(folderBlurSpec),
@@ -135,8 +126,6 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
     page(Page.GlassMenus, "菜单与弹窗按组件设置，系统级壁纸修复独立放置。", listOf(
         SettingsBlock.Header("menus.heading", "菜单与弹窗"),
         SettingsBlock.Link("menus.handle", text(R.string.page_handle_menu), "应用顶部控制器的菜单玻璃、颜色、模糊与独立光学参数", Page.HandleMenuCustomization),
-        SettingsBlock.Link("menus.shortcut", text(R.string.page_shortcut_popup), "长按快捷菜单的玻璃、深色模式、模糊、颜色及独立光学参数", Page.ShortcutPopupCustomization),
-        SettingsBlock.Link("menus.dialog", text(R.string.page_dialog_customization), "卸载、移除与二次确认弹窗的玻璃、背景压暗、模糊和颜色", Page.DialogCustomization),
     ), glass)
     glassEdgePageScopes.forEach { (p, scope) ->
         val label = glassEdgeScopeLabels.getValue(scope)

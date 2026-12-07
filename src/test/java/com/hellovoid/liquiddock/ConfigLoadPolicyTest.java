@@ -1,34 +1,15 @@
 package com.hellovoid.liquiddock;
 
-import org.junit.After;
 import org.junit.Test;
 
 import java.util.HashMap;
 import java.util.Map;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class ConfigLoadPolicyTest {
-    @After
-    public void restoreWidgetGridState() {
-        WidgetGridSizing.setCustomGridEnabled(false);
-    }
-
-    @Test
-    public void loadingConfigDoesNotMutateWidgetGridRuntimeState() {
-        WidgetGridSizing.setCustomGridEnabled(false);
-        Map<String, Object> prefs = new HashMap<>();
-        prefs.put("grid_enabled", true);
-
-        LiquidDockConfig.from(new ConfigReader(prefs));
-
-        assertArrayEquals(new int[]{0, 0, 0, 0}, WidgetGridSizing.gridRect(
-                0, 0, 1, 1, new int[]{0}, new int[]{0}, 100, 100, 0, 0));
-    }
-
     @Test
     public void removedGridKeyDoesNotEnableCurrentGrid() {
         Map<String, Object> old = new HashMap<>();

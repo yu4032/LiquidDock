@@ -44,7 +44,6 @@ public final class ModuleMain extends XposedModule {
     @Override
     public void onSystemServerStarting(@NonNull SystemServerStartingParam param) {
         if (!reloadGate.enterOwnerLifecycle()) return;
-        WallpaperNativeTransformBridge.installSystemObserver(param.getClassLoader());
         try {
             ConfigReader config = ConfigReader.load();
             boolean enabled = config.b(
@@ -91,7 +90,6 @@ public final class ModuleMain extends XposedModule {
             }
 
             try {
-                SystemUiKeyguardGoneSource.install(classLoader);
                 ConfigReader configReader = ConfigReader.load();
                 GlassEdgeEffects.refresh(configReader);
                 LiquidDockConfig runtimeConfig = LiquidDockConfig.from(configReader);

@@ -4,10 +4,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.0"
 }
 
-val workspaceGlassHwuiProbeEnabled = providers.gradleProperty("workspaceGlassHwuiProbe")
-    .map { it.toBoolean() }
-    .getOrElse(true)
-
 android {
     namespace = "com.hellovoid.liquiddock"
     compileSdk = 37
@@ -19,10 +15,6 @@ android {
         testInstrumentationRunner = "com.hellovoid.liquiddock.SettingsSearchInstrumentation"
         versionCode = 48
         versionName = "3.1.3"
-        buildConfigField(
-            "boolean",
-            "WORKSPACE_GLASS_HWUI_PROBE",
-            workspaceGlassHwuiProbeEnabled.toString())
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -61,7 +53,6 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     packaging {

@@ -17,9 +17,7 @@ internal enum class Page(val titleRes: Int) {
     GridPortrait(R.string.page_grid_portrait),
 
     Dock(R.string.page_dock),
-    DockBehavior(R.string.page_dock_behavior),
     DockGeometry(R.string.page_dock_geometry),
-    DockRecentBlacklist(R.string.page_dock_recent_blacklist),
     Divider(R.string.page_divider),
     Workstation(R.string.page_workstation),
     WorkstationDock(R.string.page_workstation_dock),
@@ -48,9 +46,7 @@ internal enum class Page(val titleRes: Int) {
     IconEdge(R.string.page_glass_edge),
     WidgetEdge(R.string.page_glass_edge),
     FolderEdge(R.string.page_glass_edge),
-    PopupEdge(R.string.page_glass_edge),
     HandleMenuEdge(R.string.page_glass_edge),
-    DialogEdge(R.string.page_glass_edge),
     GboardEdge(R.string.page_glass_edge),
     SearchboxEdge(R.string.page_glass_edge),
     SecurityCenterEdge(R.string.page_glass_edge),
@@ -68,17 +64,10 @@ internal enum class Page(val titleRes: Int) {
     GlassMenus(R.string.page_glass_menus),
     HandleMenuCustomization(R.string.page_handle_menu),
     HandleMenuAll(R.string.page_handle_menu),
-    ShortcutPopupCustomization(R.string.page_shortcut_popup),
-    ShortcutPopupAll(R.string.page_shortcut_popup),
-    DialogCustomization(R.string.page_dialog_customization),
     ThirdPartyApps(R.string.page_third_party_apps),
     Gboard(R.string.page_gboard),
     GboardAll(R.string.page_gboard),
-    DialogAll(R.string.page_dialog_customization),
     WidgetComponents(R.string.page_widget_components),
-    LauncherHighlights(R.string.page_launcher_highlights),
-    LauncherHighlightsCompact(R.string.page_launcher_highlights_compact),
-    LauncherHighlightsLarge(R.string.page_launcher_highlights_large),
 
     AnimationSystem(R.string.page_animation_system),
     Data(R.string.page_data),
@@ -137,9 +126,7 @@ internal val gridEntries = listOf(
 )
 
 internal val dockEntries = listOf(
-    HubEntry(Page.DockBehavior, R.string.page_dock_behavior, "功能开关、尺寸动画与系统入口"),
     HubEntry(Page.DockGeometry, R.string.page_dock_geometry, "高度、宽度、圆角、间距与底部位置"),
-    HubEntry(Page.DockRecentBlacklist, R.string.page_dock_recent_blacklist, "过滤最近程序，同时由后续候选补位"),
     HubEntry(Page.Divider, R.string.page_divider, "分隔线尺寸、位置、颜色与透明度"),
 )
 
@@ -180,11 +167,6 @@ internal val componentEntries = listOf(
     HubEntry(Page.GlassFolders, R.string.page_glass_folders, "大文件夹玻璃开关、独立材质与圆角"),
     HubEntry(Page.GlassMenus, R.string.page_glass_menus, "系统顶部菜单、快捷菜单与对话弹窗"),
     HubEntry(Page.SidebarEdge, R.string.page_sidebar_glass, "模糊、颜色、透明度、圆角与玻璃高光"),
-)
-
-internal val highlightEntries = listOf(
-    HubEntry(Page.LauncherHighlightsCompact, R.string.page_launcher_highlights_compact, "天空雾光、焦散与按压辉光"),
-    HubEntry(Page.LauncherHighlightsLarge, R.string.page_launcher_highlights_large, "小组件与大文件夹使用独立高光开关"),
 )
 
 // Animation option specs live in SettingsOptionSpecs.kt.

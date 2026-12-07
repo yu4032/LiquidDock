@@ -41,45 +41,6 @@ public class HookUtilArchitectureContractTest {
         assertTrue("legacy silent reflection call sites remain: " + offenders, offenders.isEmpty());
     }
 
-    @Test public void staticNodeInternalCallsUseTypedJavaInsteadOfReflection() throws Exception {
-        String source = Files.readString(MAIN.resolve("LauncherWidgetTransitionCoordinator.java"));
-        assertFalse("LauncherGlassStaticNode is project-owned; reflective hide breaks under R8",
-                source.contains("HookUtil.tryInvoke(node, \"hideImmediately\")"));
-        assertTrue("widget transition must call the project-owned StaticNode API directly",
-                source.contains("node.hideImmediately();"));
-    }
-
-    @Test public void passBlurHomeFreshnessDoesNotReflectProjectOwnedInputField()
-            throws Exception {
-        String source = Files.readString(MAIN.resolve("Miuix307ZeroCopyRenderer.java"));
-        assertFalse("Miuix307PassBlurTextureView is project-owned; reflected field names break under R8",
-                source.contains("HookUtil.getField(gpuBackdrop, \"inputSurfaceTexture\")"));
-        assertTrue("HOME freshness must use the typed input callback generation",
-                source.contains("gpuBackdrop.producerCallbackGeneration()"));
-        assertTrue("HOME freshness must wait for an actual presented producer buffer",
-                source.contains("gpuBackdrop.presentedProducerGeneration()"));
-        assertFalse("a scene-only output timestamp cannot certify fresh PassBlur content",
-                source.contains("readOutputTimestamp("));
-        assertTrue("HOME freshness polling must be bounded instead of posting forever on failure",
-                source.contains("MAX_HOME_FRESH_WAIT_FRAMES"));
-    }
-
-    @Test public void liveDragBridgeDoesNotReflectProjectOwnedLauncherSession() throws Exception {
-        String bridge = Files.readString(MAIN.resolve("LauncherLiveDragSessionBridge.java"));
-        String session = Files.readString(MAIN.resolve("LauncherGlassSession.java"));
-
-        assertFalse("LauncherGlassSession is project-owned; reflected fields break under R8",
-                bridge.contains("HookUtil.getField(session"));
-        assertTrue("live drag activation must use a typed LauncherGlassSession API",
-                bridge.contains("session.ensureLiveDragSource()"));
-        assertTrue("live drag readiness must use a typed LauncherGlassSession API",
-                bridge.contains("session.hasPreparedBackdrop()"));
-        assertTrue("typed live-drag producer API must live on LauncherGlassSession",
-                session.contains("boolean ensureLiveDragSource()"));
-        assertTrue("typed backdrop readiness API must live on LauncherGlassSession",
-                session.contains("boolean hasPreparedBackdrop()"));
-    }
-
     @Test public void genericStaticClassNameInvocationApiIsRemoved() throws Exception {
         String source = Files.readString(MAIN.resolve("HookUtil.java"));
         assertFalse("generic String class-name static invocation can bypass the target process "

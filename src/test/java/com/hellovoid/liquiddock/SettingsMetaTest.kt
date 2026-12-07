@@ -32,17 +32,15 @@ class SettingsMetaTest {
         assertFalse(catalog.any { it.title == "iOS 玻璃效果" })
         assertTrue(catalog.any { it.page == Page.GlassFolders &&
             it.key == largeFolder2x1CornerRadiusSpec.key })
-        assertTrue(catalog.any { it.page == Page.ShortcutPopupAll &&
+        assertTrue(catalog.any { it.page == Page.HandleMenuAll &&
             it.key == com.hellovoid.liquiddock.ScopedGlassOptics.key(
-                com.hellovoid.liquiddock.ScopedGlassOptics.POPUP,
+                com.hellovoid.liquiddock.ScopedGlassOptics.HANDLE_MENU,
                 com.hellovoid.liquiddock.config.ConfigSchema.Glass.BASE_COLOR_ALPHA) })
     }
 
     @Test fun allScopedGlassRowsAreIndexedUsingTheirRenderedPreferenceKeys() {
         val scopes = mapOf(
             Page.HandleMenuAll to ScopedGlassOptics.HANDLE_MENU,
-            Page.ShortcutPopupAll to ScopedGlassOptics.POPUP,
-            Page.DialogAll to ScopedGlassOptics.DIALOG,
             Page.GboardAll to ScopedGlassOptics.GBOARD,
         )
         val catalog = settingsSearchCatalog({ "resource:$it" }, pages)
@@ -116,8 +114,7 @@ class SettingsMetaTest {
     }
 
     @Test fun customMenuAndKeyboardPagesSearchActualOriginalControls() {
-        for (page in listOf(Page.ShortcutPopupCustomization, Page.HandleMenuCustomization,
-                Page.DialogCustomization, Page.Gboard)) {
+        for (page in listOf(Page.HandleMenuCustomization, Page.Gboard)) {
             val rows = customGlassSearchRows(page)
             assertTrue(rows.isNotEmpty())
             assertEquals(rows.size, rows.map { it.key }.toSet().size)
@@ -134,8 +131,7 @@ class SettingsMetaTest {
         val base = filterSettingsSearch(catalog, "底色透明度")
         assertTrue(base.any { it.page == Page.LiquidColor && it.key ==
             com.hellovoid.liquiddock.config.ConfigSchema.Glass.BASE_COLOR_ALPHA.name() })
-        for (target in listOf(Page.ShortcutPopupAll, Page.HandleMenuAll, Page.DialogAll,
-                Page.GboardAll)) {
+        for (target in listOf(Page.HandleMenuAll, Page.GboardAll)) {
             val rows = catalog.filter { it.page == target && it.key != null }
             assertTrue(rows.any { "染色" in it.title })
             assertTrue(rows.any { "底色" in it.title })
@@ -182,7 +178,7 @@ class SettingsMetaTest {
     @Test(expected = IllegalArgumentException::class)
     fun duplicateRowKeysAreRejectedAtDeclarationTime() {
         val spec = animationSettingsPageSpec
-        SettingsMeta(Page.DockBehavior, "动画", listOf(
+        SettingsMeta(Page.DockGeometry, "动画", listOf(
             SettingsBlock.Row("a", spec.key, spec.title, number = spec),
             SettingsBlock.Row("b", spec.key, spec.title, number = spec),
         ))

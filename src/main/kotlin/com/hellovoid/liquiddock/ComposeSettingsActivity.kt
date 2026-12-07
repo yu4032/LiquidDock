@@ -433,8 +433,6 @@ private fun LiquidDockSettings(
                             ?.let { SettingsFocusRequest(Page.GridBasics, it, searchFocusSequence) })
 
                     Page.Dock -> DockPage(padding, prefs, masterEnabled, ::navigateTo)
-
-                    Page.DockRecentBlacklist -> DockRecentBlacklistPage(padding, activity, prefs, masterEnabled)
                     Page.Divider -> DividerPage(padding, prefs, masterEnabled, searchFocusKey?.takeIf { searchFocusPage == Page.Divider.name }
                             ?.let { SettingsFocusRequest(Page.Divider, it, searchFocusSequence) })
                     Page.Workstation -> WorkstationPage(padding, prefs, masterEnabled, ::navigateTo)
@@ -524,32 +522,6 @@ private fun LiquidDockSettings(
                         searchFocus = searchFocusKey?.takeIf { searchFocusPage == Page.HandleMenuAll.name }
                             ?.let { SettingsFocusRequest(Page.HandleMenuAll, it, searchFocusSequence) },
                     )
-                    Page.ShortcutPopupCustomization -> ShortcutPopupGlassSettingsPage(
-                        padding, prefs, masterEnabled,
-                        onOpenAll = { navigateTo(Page.ShortcutPopupAll) },
-                        onOpenEdge = { navigateTo(Page.PopupEdge) },
-                        searchFocus = searchFocusKey?.takeIf {
-                            searchFocusPage == Page.ShortcutPopupCustomization.name
-                        }?.let { SettingsFocusRequest(Page.ShortcutPopupCustomization, it, searchFocusSequence) },
-                    )
-                    Page.ShortcutPopupAll -> ScopedGlassSettingsPage(
-                        padding, prefs, masterEnabled, ScopedGlassOptics.POPUP, "桌面快捷菜单",
-                        searchFocus = searchFocusKey?.takeIf { searchFocusPage == Page.ShortcutPopupAll.name }
-                            ?.let { SettingsFocusRequest(Page.ShortcutPopupAll, it, searchFocusSequence) },
-                    )
-                    Page.DialogCustomization -> DialogGlassSettingsPage(
-                    padding, prefs, masterEnabled,
-                    onOpenAll = { navigateTo(Page.DialogAll) },
-                    onOpenEdge = { navigateTo(Page.DialogEdge) },
-                    searchFocus = searchFocusKey?.takeIf {
-                        searchFocusPage == Page.DialogCustomization.name
-                    }?.let { SettingsFocusRequest(Page.DialogCustomization, it, searchFocusSequence) },
-                )
-                Page.DialogAll -> ScopedGlassSettingsPage(
-                    padding, prefs, masterEnabled, ScopedGlassOptics.DIALOG, "桌面对话弹窗",
-                        searchFocus = searchFocusKey?.takeIf { searchFocusPage == Page.DialogAll.name }
-                            ?.let { SettingsFocusRequest(Page.DialogAll, it, searchFocusSequence) },
-                )
                     Page.ThirdPartyApps -> ThirdPartyAppsPage(
                         padding = padding,
                         prefs = prefs,
@@ -570,13 +542,6 @@ private fun LiquidDockSettings(
                         padding, activity, prefs,
                         searchFocusKey?.takeIf { searchFocusPage == Page.WidgetComponents.name }
                             ?.let { SettingsFocusRequest(Page.WidgetComponents, it, searchFocusSequence) },
-                    )
-                    Page.LauncherHighlights -> LauncherHighlightsPage(padding, ::navigateTo)
-                    Page.LauncherHighlightsCompact -> LauncherHighlightTogglePage(
-                        padding, prefs, masterEnabled, compact = true,
-                    )
-                    Page.LauncherHighlightsLarge -> LauncherHighlightTogglePage(
-                        padding, prefs, masterEnabled, compact = false,
                     )
 
                     Page.ThemePalette -> SettingsUiPalettePage(

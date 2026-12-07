@@ -11,12 +11,4 @@ public final class Os4LauncherIdentityPolicy {
                 && !hasCode
                 && arm64;
     }
-
-    /**
-     * The legacy Java backend targets a dex process. Any AOT Launcher must bypass it,
-     * regardless of release name or Android SDK level.
-     */
-    public static boolean shouldBlockLegacyJavaBackend(boolean hasCode) {
-        return !hasCode;
-    }
 }

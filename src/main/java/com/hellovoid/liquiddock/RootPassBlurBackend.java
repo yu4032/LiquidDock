@@ -63,18 +63,13 @@ final class RootPassBlurBackend {
     private final RootPassBlurBackendState state = new RootPassBlurBackendState();
     private final AtomicLong bindEpoch = new AtomicLong();
     private final float[] textureMatrix = new float[16];
-    private final Object rolloverCompletionLock = new Object();
-    private final ArrayList<LauncherGlassSessionRegistry.RolloverCompletion> rolloverCompletions =
-            new ArrayList<>();
 
     private volatile boolean shuttingDown;
     private volatile int physicalScalePercent;
     private volatile int renderFps;
     private volatile PassBlurSourceFrameGate sourceFrameGate;
-    private volatile boolean transitionFrameSyncEnabled;
     private volatile long sourceGeneration = -1L;
     private volatile long renderedGeneration = -1L;
-    private volatile boolean requestedSingleFramePulse;
     private volatile int logicalWidth;
     private volatile int logicalHeight;
     private volatile int bufferWidth;
@@ -85,36 +80,16 @@ final class RootPassBlurBackend {
     private volatile SurfaceTexture inputSurfaceTexture;
     private volatile Surface inputProducerSurface;
     private volatile int maxTextureSize;
-    /** Old, invalid ViewRoot generations are quarantined, never freed pre-commit. */
-    private final ArrayList<RetiredInput> retainedInputs = new ArrayList<>();
     // Source windows must remain attached until native detach AND GPU teardown complete.
     // A callback is intentionally not dispatched on an unconfirmed detach.
     private final ArrayList<Runnable> shutdownCompletionCallbacks = new ArrayList<>();
     private boolean shutdownGlCompleted;
     private volatile boolean shutdownSourceDetached;
     private final AtomicBoolean shutdownGlScheduled = new AtomicBoolean();
-    private final AtomicBoolean invalidRootIsolationQueued = new AtomicBoolean();
     private Miuix307PassBlurBridge.Binding lastLoggedMismatchBinding;
     private int lastLoggedMismatchLayer = -1;
     private int lastLoggedMismatchSequence = -1;
     private boolean pendingRejectionLogged;
-
-    private static final class RetiredInput {
-        final Miuix307PassBlurBridge.Binding binding;
-        final Surface producer;
-        final SurfaceTexture texture;
-        final int oesTexture;
-
-        RetiredInput(
-                Miuix307PassBlurBridge.Binding binding,
-                Surface producer,
-                SurfaceTexture texture, int oesTexture) {
-            this.binding = binding;
-            this.producer = producer;
-            this.texture = texture;
-            this.oesTexture = oesTexture;
-        }
-    }
 
     private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
     private EGLConfig eglConfig;
@@ -175,13 +150,7 @@ final class RootPassBlurBackend {
     }
 
     void requestFresh(long generation) {
-        requestFresh(generation, false);
-    }
-
-    /** Launcher-only pulse selection; Workstation policy itself remains outside the backend. */
-    void requestFresh(long generation, boolean singleFramePulse) {
         if (!state.requestFresh(generation) || shuttingDown) return;
-        requestedSingleFramePulse = singleFramePulse;
         postToRenderThread(() -> {
             if (shuttingDown || state.requestedGeneration() != generation) return;
             // Render-queue barrier: source callbacks already queued before this request still carry
@@ -191,66 +160,19 @@ final class RootPassBlurBackend {
         });
     }
 
-    /** Explicit one-shot producer teardown. Leave the FBO snapshot, Prismal
-     * textures, EGL context and output surfaces alive through native close.
-     * Completion is posted only AFTER native unbind and render-thread teardown
-     * so the WindowManager capture panel may then be safely removed.
-     */
-    boolean retireFrozenFolderProducer(long generation, Runnable onRetired) {
-        if (shuttingDown || bindRequest.domain() != PassBlurDomain.OPEN_FOLDER) return false;
-        // No freshness check on the main/UI caller: onPresented() is posted
-        // before drainFreshFrame() records freshness. FIFO render-thread
-        // ownership guarantees that callback registration has completed.
-        return postToRenderThread(() -> {
-            if (!state.retireCapturedSource(generation)) {
-                MainHook.log(TAG + " frozen folder capture retirement skipped: no fresh frame");
-                return;
-            }
-            bindEpoch.incrementAndGet(); // Fence pending bind/retry callbacks.
-            Miuix307PassBlurBridge.Binding old = binding;
-            PassBlurDetachCoordinator.retire(old, () -> {
-                if (binding == old) binding = null;
-                // Shutdown may have joined this same pending detach. Its own continuation
-                // owns full EGL cleanup; never retire a snapshot after shutdown starts.
-                if (shuttingDown) return;
-                if (!postToRenderThread(() -> {
-                    if (shuttingDown) return;
-                    releaseInputProducerEndpointOnRenderThread(true);
-                    MainHook.log(TAG
-                            + " one-shot folder producer retired after compositor commit");
-                    if (onRetired != null) mainHandler.post(onRetired);
-                })) {
-                    MainHook.log(TAG + " folder producer render cleanup enqueue rejected");
-                }
-            });
-        });
-    }
-
     void setUpdatesEnabled(boolean enabled, String reason) {
         if (shuttingDown || state.isCapturedSourceRetired()) return;
         Miuix307PassBlurBridge.Binding current = binding;
-        boolean workspace = bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE;
-        if (workspace) {
-            boolean alreadyAllowed = state.captureUpdatesAllowed() == enabled;
-            boolean alreadyApplied = current == null || current.updatesEnabled == enabled;
-            if (alreadyAllowed && alreadyApplied) return;
-            state.setCaptureUpdatesAllowed(enabled);
-        } else if (current == null || current.updatesEnabled == enabled) {
+        if (current == null || current.updatesEnabled == enabled) {
             return;
         }
-        if (current == null) return;
         if (enabled) Miuix307PassBlurBridge.resumeUpdates(current);
         else Miuix307PassBlurBridge.pauseUpdates(current);
         MainHook.log(TAG + " updates=" + enabled + " reason=" + reason
                 + " domain=" + bindRequest.domain());
     }
 
-    void requestRebind(String reason) {
-        requestRebind(reason, null);
-    }
-
-    boolean requestRebind(
-            String reason, LauncherGlassSessionRegistry.RolloverCompletion rolloverComplete) {
+    boolean requestRebind(String reason) {
         if (shuttingDown || state.isShutdown()
                 || state.isCapturedSourceRetired() || !renderThread.isAlive()) {
             MainHook.log(TAG + " producer rebind rejected reason=" + reason
@@ -259,19 +181,6 @@ final class RootPassBlurBackend {
         }
         ZeroCopyProducerRecoveryState.Decision decision = state.requestRebind();
         if (!decision.accepted) {
-            // A replacement ViewRoot can appear AFTER detach submission, invalidating
-            // the old SurfaceControl and preventing its committed callback. Do not wait
-            // forever on a previously accepted rollover if a distinct root now exists.
-            if (state.isRebindPending() && binding != null) {
-                scheduleInvalidRootWorkspaceIsolation(
-                        binding, bindEpoch.get(), reason + "-pending");
-            }
-            if (state.isRebindPending() && rolloverComplete != null) {
-                boolean attached = attachRolloverCompletion(rolloverComplete);
-                MainHook.log(TAG + " producer rebind piggyback reason=" + reason
-                        + " attached=" + attached + " domain=" + bindRequest.domain());
-                return attached;
-            }
             if (!pendingRejectionLogged) {
                 pendingRejectionLogged = true;
                 MainHook.log(TAG + " producer rebind pending reason=" + reason
@@ -281,35 +190,9 @@ final class RootPassBlurBackend {
             return false;
         }
         pendingRejectionLogged = false;
-        if (rolloverComplete != null && !attachRolloverCompletion(rolloverComplete)) {
-            state.onRecreateFailed();
-            MainHook.log(TAG + " producer rebind rejected reason=" + reason
-                    + " cause=completion-attach domain=" + bindRequest.domain());
-            return false;
-        }
         long epoch = bindEpoch.incrementAndGet();
         state.onRebindScheduled(epoch);
         Miuix307PassBlurBridge.Binding old = binding;
-        View sourceRoot = rootRef.get();
-        RootPassBlurEndpointBridge.Endpoint replacement =
-                RootPassBlurEndpointBridge.inspect(sourceRoot);
-        if (old != null && WorkspacePassBlurRolloverPolicy.isolate(
-                bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE,
-                old.rootSurface != null && old.rootSurface.isValid(),
-                replacement != null && replacement.isValid(),
-                RootPassBlurEndpointBridge.sameGeneration(old, replacement),
-                WorkspacePassBlurRolloverPolicy.distinctNativeLayer(
-                        old.rootLayerId, replacement != null ? replacement.rootLayerId : -1))) {
-            // A destroyed old root cannot acknowledge native detach. Quarantine it and
-            // create a separate producer for the new Workspace generation.
-            boolean queued = scheduleInvalidRootWorkspaceIsolation(old, epoch, reason);
-            if (!queued) {
-                state.onRecreateFailed();
-                notifyTerminalFailure(new IllegalStateException(
-                        "invalid-root Workspace recovery enqueue rejected"));
-            }
-            return queued;
-        }
         PassBlurDetachCoordinator.retire(old, () -> {
             if (binding == old) binding = null;
             if (shuttingDown || epoch != bindEpoch.get()) {
@@ -343,138 +226,7 @@ final class RootPassBlurBackend {
                         new IllegalStateException("render queue rejected rebind after detach"));
             }
         });
-        // Completion is asynchronous; rollover remains pending until a new producer binds.
-        // A permanent detach failure retains the old binding and its input BufferQueue.
         return true;
-    }
-
-    private boolean scheduleInvalidRootWorkspaceIsolation(
-            Miuix307PassBlurBridge.Binding old, long epoch, String reason) {
-        RootPassBlurEndpointBridge.Endpoint replacement =
-                RootPassBlurEndpointBridge.inspect(rootRef.get());
-        if (old == null || !WorkspacePassBlurRolloverPolicy.isolate(
-                bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE,
-                old.rootSurface != null && old.rootSurface.isValid(),
-                replacement != null && replacement.isValid(),
-                RootPassBlurEndpointBridge.sameGeneration(old, replacement),
-                WorkspacePassBlurRolloverPolicy.distinctNativeLayer(
-                        old.rootLayerId, replacement != null ? replacement.rootLayerId : -1))) return false;
-        if (!invalidRootIsolationQueued.compareAndSet(false, true)) return true;
-        boolean posted;
-        try {
-            posted = renderThread.isAlive() && renderHandler.post(() -> {
-                try {
-                    if (shuttingDown) return;
-                    ensureEglAndSource();
-                    makePbufferCurrentUnchecked();
-                    isolateInvalidWorkspaceRoot(old, epoch, reason,
-                            RootPassBlurEndpointBridge.inspect(rootRef.get()));
-                } catch (Throwable error) {
-                    state.onRecreateFailed();
-                    notifyTerminalFailure(error);
-                } finally {
-                    // Unlike the generic postToRenderThread guard, this finally runs even
-                    // when EGL initialization fails before the recovery task can start.
-                    invalidRootIsolationQueued.set(false);
-                }
-            });
-        } catch (Throwable error) {
-            posted = false;
-            MainHook.log(TAG + " invalid-root isolation queue failed: " + error);
-        }
-        if (!posted) {
-            invalidRootIsolationQueued.set(false);
-            MainHook.log(TAG + " invalid-root isolation enqueue rejected reason=" + reason);
-        }
-        return posted;
-    }
-
-    /**
-     * Render-thread only. A distinct native Workspace layer can bind a new
-     * producer while the old input is quarantined until committed native detach.
-     */
-    private void isolateInvalidWorkspaceRoot(
-            Miuix307PassBlurBridge.Binding old, long epoch, String reason,
-            RootPassBlurEndpointBridge.Endpoint replacement) {
-        requireRenderThread();
-        if (shuttingDown) return;
-        if (epoch != bindEpoch.get() || binding != old) {
-            state.onRebindAborted(epoch);
-            return;
-        }
-        if (old == null || !WorkspacePassBlurRolloverPolicy.isolate(
-                true, old.rootSurface.isValid(),
-                replacement != null && replacement.isValid(),
-                RootPassBlurEndpointBridge.sameGeneration(old, replacement),
-                WorkspacePassBlurRolloverPolicy.distinctNativeLayer(
-                        old.rootLayerId, replacement != null ? replacement.rootLayerId : -1))
-                || old.producerSurface != inputProducerSurface
-                || inputSurfaceTexture == null || oesTexture == 0) {
-            if (state.onRebindAborted(epoch)) {
-                MainHook.log(TAG + " Workspace isolation aborted reason=" + reason);
-                completeRolloverCompletions(false, "isolation-aborted");
-            }
-            return;
-        }
-        // Fence the earlier normal-detach continuation before replacing the source.
-        // The in-flight recovery transfers to this new epoch; it must not be cleared.
-        long replacementEpoch = bindEpoch.incrementAndGet();
-        if (!state.transferRebindOwner(epoch, replacementEpoch)) return;
-
-        RetiredInput orphan = new RetiredInput(
-                old, inputProducerSurface, inputSurfaceTexture, oesTexture);
-        try { orphan.texture.setOnFrameAvailableListener(null); }
-        catch (Throwable error) {
-            MainHook.log(TAG + " orphan source listener clear failed: " + error);
-        }
-        retainedInputs.add(orphan);
-        inputSurfaceTexture = null;
-        inputProducerSurface = null;
-        oesTexture = 0;
-        binding = null;
-        // The compositor may never acknowledge a destroyed root, so the orphan remains
-        // retained by the coordinator and this backend. This is NOT an unbind success.
-        PassBlurDetachCoordinator.retire(old, () -> {
-            try {
-                if (!renderHandler.post(() -> releaseRetiredInput(orphan))) {
-                    MainHook.log(TAG + " orphan GPU release enqueue rejected; retained");
-                }
-            } catch (Throwable error) {
-                MainHook.log(TAG + " orphan GPU release enqueue failed: " + error);
-            }
-        });
-
-        try {
-            createInputProducer();
-            ZeroCopyProducerRecoveryState.Decision recreated = state.onProducerRecreated();
-            MainHook.log(TAG + " Workspace invalid ViewRoot isolated, replacement producer"
-                    + " created reason=" + reason + " orphanCount=" + retainedInputs.size());
-            if (recreated.requestBind) mainHandler.post(() -> bindProducerWhenReady(0));
-        } catch (Throwable error) {
-            state.onRecreateFailed();
-            notifyTerminalFailure(error);
-        }
-    }
-
-    /** Called only after compositor commitment, on the backend render thread. */
-    private void releaseRetiredInput(RetiredInput orphan) {
-        requireRenderThread();
-        if (!retainedInputs.contains(orphan)) return;
-        try {
-            if (orphan.texture != null) orphan.texture.setOnFrameAvailableListener(null);
-            if (orphan.producer != null) orphan.producer.release();
-            if (orphan.texture != null) orphan.texture.release();
-            if (orphan.oesTexture != 0 && eglDisplay != EGL14.EGL_NO_DISPLAY) {
-                makePbufferCurrentUnchecked();
-                GLES20.glDeleteTextures(1, new int[]{orphan.oesTexture}, 0);
-            }
-            retainedInputs.remove(orphan);
-            MainHook.log(TAG + " retired Workspace ViewRoot producer after commit");
-            if (shuttingDown && shutdownSourceDetached) scheduleShutdownGlCleanup();
-        } catch (Throwable error) {
-            // A failed native release is still an outstanding cleanup, not a success.
-            MainHook.log(TAG + " orphan GPU release failed; retained: " + error);
-        }
     }
 
     /** Shutdown must also await the compositor-bound producers from older generations. */
@@ -484,12 +236,6 @@ final class RootPassBlurBackend {
         boolean posted;
         try {
             posted = renderHandler.post(() -> {
-                if (!retainedInputs.isEmpty()) {
-                    shutdownGlScheduled.set(false);
-                    MainHook.log(TAG + " shutdown deferred; outstanding old ViewRoot producers="
-                            + retainedInputs.size());
-                    return;
-                }
                 releaseGl();
                 completeShutdownAfterGlRelease();
                 renderThread.quitSafely();
@@ -502,51 +248,6 @@ final class RootPassBlurBackend {
             shutdownGlScheduled.set(false);
             MainHook.log(TAG + " render shutdown enqueue rejected; resources retained");
         }
-    }
-
-    boolean attachRolloverCompletion(
-            LauncherGlassSessionRegistry.RolloverCompletion rolloverComplete) {
-        if (rolloverComplete == null) return false;
-        synchronized (rolloverCompletionLock) {
-            if (shuttingDown || state.isShutdown() || !state.isRebindPending()) return false;
-            rolloverCompletions.add(rolloverComplete);
-        }
-        MainHook.log(TAG + " rollover completion attached domain=" + bindRequest.domain());
-        return true;
-    }
-
-    private void completeRolloverCompletions(boolean success, String reason) {
-        List<LauncherGlassSessionRegistry.RolloverCompletion> callbacks;
-        synchronized (rolloverCompletionLock) {
-            if (rolloverCompletions.isEmpty()) return;
-            callbacks = new ArrayList<>(rolloverCompletions);
-            rolloverCompletions.clear();
-        }
-        MainHook.log(TAG + " rollover completion result=" + success
-                + " reason=" + reason + " count=" + callbacks.size()
-                + " domain=" + bindRequest.domain());
-        mainHandler.post(() -> {
-            for (LauncherGlassSessionRegistry.RolloverCompletion callback : callbacks) {
-                try { callback.onComplete(success); }
-                catch (Throwable error) {
-                    MainHook.log(TAG + " rollover completion callback failed: " + error);
-                }
-            }
-        });
-    }
-
-    void setTransitionFrameSyncEnabled(boolean enabled, String reason) {
-        if (shuttingDown || bindRequest.domain() != PassBlurDomain.LAUNCHER_WORKSPACE) return;
-        if (transitionFrameSyncEnabled == enabled) return;
-
-        transitionFrameSyncEnabled = enabled;
-
-        Miuix307PassBlurBridge.Binding current = binding;
-        if (current != null) {
-            Miuix307PassBlurBridge.setWorkspaceTransitionFrameSync(current, enabled);
-        }
-        MainHook.log("[DC][WorkspaceFrameSync] active=" + enabled
-                + " reason=" + reason + " renderFps=" + renderFps);
     }
 
     void setQuality(int physicalScalePercent, int renderFps) {
@@ -882,16 +583,9 @@ final class RootPassBlurBackend {
 
     void swapBuffers(EGLSurface surface) {
         requireRenderThread();
-        boolean trace = Trace.isEnabled()
-                && bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE;
-        if (trace) Trace.beginSection("LD.Workspace.Swap");
-        try {
-            if (!EGL14.eglSwapBuffers(eglDisplay, surface)) {
-                throw new IllegalStateException("eglSwapBuffers error=0x"
-                        + Integer.toHexString(EGL14.eglGetError()));
-            }
-        } finally {
-            if (trace) Trace.endSection();
+        if (!EGL14.eglSwapBuffers(eglDisplay, surface)) {
+            throw new IllegalStateException("eglSwapBuffers error=0x"
+                    + Integer.toHexString(EGL14.eglGetError()));
         }
     }
 
@@ -944,7 +638,6 @@ final class RootPassBlurBackend {
         shuttingDown = true;
         bindEpoch.incrementAndGet();
         state.onShutdown();
-        completeRolloverCompletions(false, "shutdown");
         Miuix307PassBlurBridge.Binding old = binding;
         PassBlurDetachCoordinator.retire(old, () -> {
             if (binding == old) binding = null;
@@ -969,19 +662,8 @@ final class RootPassBlurBackend {
             requestRebind("fresh-request-invalid-binding");
             return;
         }
-        // A queued refresh must not undo a later folder/Recents-hide pause.
-        if (bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE
-                && !state.captureUpdatesAllowed()) {
-            Miuix307PassBlurBridge.pauseUpdates(current);
-            return;
-        }
-        if (requestedSingleFramePulse
-                && bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE) {
-            Miuix307PassBlurBridge.requestSingleUpdate(current, root);
-        } else {
-            Miuix307PassBlurBridge.resumeUpdates(current);
-            root.postInvalidateOnAnimation();
-        }
+        Miuix307PassBlurBridge.resumeUpdates(current);
+        root.postInvalidateOnAnimation();
     }
 
     private void ensureEglAndSource() {
@@ -1105,15 +787,7 @@ final class RootPassBlurBackend {
             latchSourceFrame(input);
             if (generation < 0L || generation != sourceGeneration
                     || generation != state.requestedGeneration()) return;
-            boolean trace = Trace.isEnabled()
-                    && bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE;
-            RootPassBlurFrame frame;
-            if (trace) Trace.beginSection("LD.Workspace.Normalize");
-            try {
-                frame = normalizeFrame(generation);
-            } finally {
-                if (trace) Trace.endSection();
-            }
+            RootPassBlurFrame frame = normalizeFrame(generation);
             if (consumer != null) consumer.onFreshFrame(this, frame);
             if (generation == sourceGeneration && state.onFreshFrame(generation)) {
                 renderedGeneration = generation;
@@ -1124,15 +798,8 @@ final class RootPassBlurBackend {
     }
 
     private void latchSourceFrame(SurfaceTexture input) {
-        boolean trace = Trace.isEnabled()
-                && bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE;
-        if (trace) Trace.beginSection("LD.Workspace.SourceLatch");
-        try {
-            input.updateTexImage();
-            input.getTransformMatrix(textureMatrix);
-        } finally {
-            if (trace) Trace.endSection();
-        }
+        input.updateTexImage();
+        input.getTransformMatrix(textureMatrix);
     }
 
     private RootPassBlurFrame normalizeFrame(long generation) {
@@ -1219,9 +886,7 @@ final class RootPassBlurBackend {
             }
             RootPassBlurEndpointBridge.Endpoint currentEndpoint =
                     RootPassBlurEndpointBridge.inspect(root);
-            boolean unavailable = currentEndpoint == null || !currentEndpoint.isValid()
-                    || (bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE
-                        && LauncherGlassHomePresentationHook.isUnlockProducerBlocked());
+            boolean unavailable = currentEndpoint == null || !currentEndpoint.isValid();
             retryBind(attempt, unavailable);
             return;
         }
@@ -1236,16 +901,7 @@ final class RootPassBlurBackend {
             return;
         }
         binding = next;
-        Miuix307PassBlurBridge.setWorkspaceTransitionFrameSync(
-                next, transitionFrameSyncEnabled);
         state.onBindSucceeded();
-        // bind() enables continuous capture by default. Reapply a Workspace pause
-        // before any pending generation refresh can wake the new native endpoint.
-        if (bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE
-                && !state.captureUpdatesAllowed()) {
-            Miuix307PassBlurBridge.pauseUpdates(next);
-        }
-        completeRolloverCompletions(true, "bind-succeeded");
         MainHook.log(TAG + " bound root=" + next.rootName
                 + " domain=" + bindRequest.domain()
                 + " buffer=" + endpoint.bufferWidth + "x" + endpoint.bufferHeight
@@ -1256,11 +912,7 @@ final class RootPassBlurBackend {
 
     private void retryBind(int attempt, boolean endpointUnavailable) {
         if (shuttingDown || state.isCapturedSourceRetired() || binding != null) return;
-        boolean unlockPending = bindRequest.domain() == PassBlurDomain.LAUNCHER_WORKSPACE
-                && LauncherGlassHomePresentationHook.isUnlockCaptureBlocked();
-        int budgetAttempt = PassBlurBindPolicy.retryBudgetAttempt(
-                bindRequest.domain(), attempt, unlockPending, endpointUnavailable);
-        if (budgetAttempt >= MAX_BIND_RETRY_FRAMES) {
+        if (attempt >= MAX_BIND_RETRY_FRAMES) {
             state.onBindExhausted();
             notifyTerminalFailure(new IllegalStateException("PassBlur bind exhausted"));
             return;
@@ -1270,7 +922,7 @@ final class RootPassBlurBackend {
             long retryEpoch = bindEpoch.get();
             root.postOnAnimation(() -> {
                 if (!shuttingDown && binding == null && retryEpoch == bindEpoch.get()) {
-                    bindProducerWhenReady(budgetAttempt + 1);
+                    bindProducerWhenReady(attempt + 1);
                 }
             });
         }
@@ -1373,9 +1025,6 @@ final class RootPassBlurBackend {
         if (shuttingDown) return;
         state.onTerminalFailure();
         long generation = state.requestedGeneration();
-        String failureReason = error != null && error.getMessage() != null
-                ? error.getMessage() : String.valueOf(error);
-        completeRolloverCompletions(false, failureReason);
         MainHook.log(TAG + " terminal source failure generation=" + generation
                 + " domain=" + bindRequest.domain() + ": " + error);
         if (consumer != null) {

@@ -400,18 +400,6 @@ internal fun GlassIconsPage(
             }
         }
         item(key = "icons-appearance-title") { SmallTitle("独立外观") }
-        if (!os4Launcher) {
-            item(key = "icons-glass-highlights") {
-                SettingsCard {
-                    ArrowPreference(
-                        stringResource(R.string.launcher_highlights_entry),
-                        summary = stringResource(R.string.launcher_highlights_entry_summary),
-                        enabled = masterEnabled && liquidEnabled,
-                        onClick = { open(Page.LauncherHighlights) },
-                    )
-                }
-            }
-        }
         item(key = "icons-glass-edge") {
             SettingsCard {
                 ArrowPreference(
@@ -667,56 +655,6 @@ internal fun GlassFoldersPage(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-
-internal fun LauncherHighlightsPage(
-    padding: PaddingValues,
-    open: (Page) -> Unit,
-) {
-    HubPage(
-        padding = padding,
-        summary = stringResource(R.string.launcher_highlights_header_summary),
-        entries = highlightEntries,
-        open = open,
-    )
-}
-
-@Composable
-internal fun LauncherHighlightTogglePage(
-    padding: PaddingValues,
-    prefs: SharedPreferences,
-    masterEnabled: Boolean,
-    compact: Boolean,
-) {
-    val useLiquidGlass = prefs.getBoolean(
-        ConfigSchema.Glass.ENABLED.name(),
-        ConfigSchema.Glass.ENABLED.uiDefault(),
-    )
-    val liquidEnabled = useLiquidGlass || prefs.getBoolean(
-        ConfigSchema.Glass.SOFT_GLASS_ENABLED.name(),
-        ConfigSchema.Glass.SOFT_GLASS_ENABLED.uiDefault(),
-    )
-    SettingsList(
-        padding = padding,
-        title = "",
-        summary = if (compact) {
-            "图标、小文件夹与 Dock 图标使用这一组高光层。"
-        } else {
-            "小组件与大文件夹使用这一组独立高光层。"
-        },
-    ) {
-        launcherHighlightSpecs.forEach { spec ->
-            BooleanSetting(
-                prefs,
-                if (compact) spec.compactConfig else spec.largeConfig,
-                stringResource(spec.titleRes),
-                stringResource(spec.summaryRes),
-                masterEnabled && liquidEnabled,
-            )
         }
     }
 }

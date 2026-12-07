@@ -32,11 +32,7 @@ class SettingsAvailabilityTest {
 
     @Test fun unrelatedLauncherFeaturesStillGrayOut() {
         val grayedOut = setOf(
-            Page.DockBehavior, Page.DockRecentBlacklist,
             Page.DockEdge, Page.WidgetEdge, Page.FolderEdge,
-            Page.LauncherHighlights, Page.LauncherHighlightsCompact, Page.LauncherHighlightsLarge,
-            Page.ShortcutPopupCustomization, Page.ShortcutPopupAll, Page.PopupEdge,
-            Page.DialogCustomization, Page.DialogAll, Page.DialogEdge,
         )
         grayedOut.forEach {
             assertEquals("Grayed out in OS4 ${it.name}", PagePortState.UNAVAILABLE, os4.status(it))

@@ -13,7 +13,7 @@ class SettingsGuiOrganizationContractTest {
         Page.SoftGlassMaterial, Page.SoftGlassColor, Page.SoftGlassLighting,
         Page.LiquidMaterial, Page.LiquidRefraction, Page.LiquidColor,
         Page.LiquidLighting, Page.LiquidShadow, Page.LiquidSampling,
-        Page.DockGeometry, Page.DockBehavior,
+        Page.DockGeometry,
         Page.GridLandscape, Page.GridPortrait,
         Page.WorkstationDock, Page.WorkstationDesktop, Page.WorkstationAppsLandscape, Page.WorkstationAppsPortrait,
         Page.Recents, Page.AnimationSystem, Page.GlassMenus,
@@ -21,18 +21,14 @@ class SettingsGuiOrganizationContractTest {
 
     private val customRoutes = setOf(
         Page.Home, Page.LayoutHub, Page.GlassHub, Page.MoreHub, Page.ThemePalette,
-        Page.Grid, Page.IconSize, Page.GridBasics, Page.Dock, Page.DockRecentBlacklist,
+        Page.Grid, Page.IconSize, Page.GridBasics, Page.Dock,
         Page.Divider, Page.Workstation, Page.SoftGlass, Page.SoftGlassComponents,
         Page.SoftGlassDock, Page.SoftGlassIcons, Page.SoftGlassWidgets, Page.SoftGlassLargeFolder,
         Page.Liquid, Page.SidebarEdge,
         Page.GlassComponents, Page.GlassIcons, Page.GlassWidgets, Page.GlassFolders,
         Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
         Page.HandleMenuCustomization, Page.HandleMenuAll,
-        Page.ShortcutPopupCustomization, Page.ShortcutPopupAll,
-        Page.DialogCustomization, Page.DialogAll,
         Page.ThirdPartyApps, Page.Gboard, Page.GboardAll, Page.WidgetComponents,
-        Page.LauncherHighlights, Page.LauncherHighlightsCompact,
-        Page.LauncherHighlightsLarge,
         Page.Data, Page.Logs, Page.About,
     )
 
@@ -51,9 +47,8 @@ class SettingsGuiOrganizationContractTest {
         val customSearchPages = setOf(
             Page.GlassIcons, Page.GlassWidgets, Page.GlassFolders,
             Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
-            Page.HandleMenuAll, Page.ShortcutPopupAll, Page.DialogAll, Page.GboardAll,
-            Page.HandleMenuCustomization, Page.ShortcutPopupCustomization,
-            Page.DialogCustomization, Page.Gboard, Page.IconSize, Page.GridBasics,
+            Page.HandleMenuAll, Page.GboardAll,
+            Page.HandleMenuCustomization, Page.Gboard, Page.IconSize, Page.GridBasics,
             Page.Divider,
         )
         val catalog = settingsSearchCatalog({ "resource:$it" }, declared)
@@ -67,19 +62,18 @@ class SettingsGuiOrganizationContractTest {
                 val ownerExists = when (page) {
                     Page.GlassFolders -> folderGlassFocusCell.containsKey(row.key)
                     Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
-                    Page.HandleMenuAll, Page.ShortcutPopupAll, Page.DialogAll, Page.GboardAll ->
+                    Page.HandleMenuAll, Page.GboardAll ->
                         row.key in customGlassSearchRows(page).map { it.key }
                     else -> customDenseFocusIndex(page, row.key) != null
                 }
                 assertTrue("Indexed setting without a navigable Cell: $page/${row.key}", ownerExists)
             }
         }
-        // Dynamic widget entries and app blacklist use page-level navigation rather
-        // than inventing stable keys for a changing set of runtime entries;
-        // WidgetComponents only indexes its static action rows.
+        // Dynamic widget entries use page-level navigation rather than inventing
+        // stable keys for a changing set of runtime entries; WidgetComponents only
+        // indexes its static action rows.
         assertEquals(setOf("widget_scan", "widget_export", "widget_import"),
             customGlassSearchRows(Page.WidgetComponents).map { it.key }.toSet())
-        assertTrue(customGlassSearchRows(Page.DockRecentBlacklist).isEmpty())
     }
 
     @Test fun semanticGlassCellsHaveBoundedSizeAndExactlyOneOwner() {

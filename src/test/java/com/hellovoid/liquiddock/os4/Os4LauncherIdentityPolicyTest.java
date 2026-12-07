@@ -20,9 +20,4 @@ public final class Os4LauncherIdentityPolicyTest {
         assertFalse(matches("com.miui.home", false, false));
         assertFalse(matches(null, false, true));
     }
-
-    @Test public void legacyJavaBackendIsBlockedForEveryAotLauncher() {
-        assertTrue(Os4LauncherIdentityPolicy.shouldBlockLegacyJavaBackend(false));
-        assertFalse(Os4LauncherIdentityPolicy.shouldBlockLegacyJavaBackend(true));
-    }
 }

@@ -12,32 +12,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.hellovoid.liquiddock.config.ConfigKey
 import com.hellovoid.liquiddock.config.ConfigSchema
 import top.yukonga.miuix.kmp.basic.SmallTitle
-
-/** Both native menu surfaces use the same settings cells but independent scoped keys. */
-@Composable
-internal fun ShortcutPopupGlassSettingsPage(
-    padding: PaddingValues,
-    prefs: SharedPreferences,
-    masterEnabled: Boolean,
-    onOpenAll: () -> Unit,
-    onOpenEdge: () -> Unit,
-    searchFocus: SettingsFocusRequest? = null,
-) = ScopedMenuGlassSettingsPage(
-    padding, prefs, masterEnabled, onOpenAll, onOpenEdge, searchFocus,
-    scope = ScopedGlassOptics.POPUP,
-    titleRes = R.string.page_shortcut_popup,
-    description = "独立调整桌面长按快捷菜单的玻璃外观；未单独设置的参数继承全局液态玻璃。",
-    toggleKey = ConfigSchema.Glass.SHORTCUT_POPUP_GLASS,
-    toggleTitle = "启用快捷菜单玻璃",
-    toggleDescription = "替换长按图标时的菜单背景；已有 Hook 时实时生效，首次加载缺失的 Hook 需重启桌面",
-    blurTitle = "菜单背景模糊",
-    cornerRadiusKey = ConfigSchema.Glass.SHORTCUT_POPUP_CORNER_RADIUS,
-)
 
 @Composable
 internal fun HandleMenuGlassSettingsPage(
@@ -47,35 +26,11 @@ internal fun HandleMenuGlassSettingsPage(
     onOpenAll: () -> Unit,
     onOpenEdge: () -> Unit,
     searchFocus: SettingsFocusRequest? = null,
-) = ScopedMenuGlassSettingsPage(
-    padding, prefs, masterEnabled, onOpenAll, onOpenEdge, searchFocus,
-    scope = ScopedGlassOptics.HANDLE_MENU,
-    titleRes = R.string.page_handle_menu,
-    description = "独立调整应用顶部控制器弹出菜单的玻璃；未单独设置的参数继承全局液态玻璃。",
-    toggleKey = ConfigSchema.Glass.SYSTEMUI_HANDLE_MENU_GLASS,
-    toggleTitle = "启用应用顶部菜单玻璃",
-    toggleDescription = "替换应用顶部控制器展开的分屏、小窗菜单；已有 Hook 时实时生效，首次加载缺失的 Hook 需重启系统界面",
-    blurTitle = "顶部菜单背景模糊",
-    cornerRadiusKey = ConfigSchema.Glass.HANDLE_MENU_CORNER_RADIUS,
-)
-
-@Composable
-private fun ScopedMenuGlassSettingsPage(
-    padding: PaddingValues,
-    prefs: SharedPreferences,
-    masterEnabled: Boolean,
-    onOpenAll: () -> Unit,
-    onOpenEdge: () -> Unit,
-    searchFocus: SettingsFocusRequest?,
-    scope: String,
-    titleRes: Int,
-    description: String,
-    toggleKey: ConfigKey<Boolean>,
-    toggleTitle: String,
-    toggleDescription: String,
-    blurTitle: String,
-    cornerRadiusKey: ConfigKey<Int>,
 ) {
+    val scope = ScopedGlassOptics.HANDLE_MENU
+    val toggleKey = ConfigSchema.Glass.SYSTEMUI_HANDLE_MENU_GLASS
+    val cornerRadiusKey = ConfigSchema.Glass.HANDLE_MENU_CORNER_RADIUS
+
     val liquidEnabled = prefs.getBoolean(
         ConfigSchema.Glass.ENABLED.name(),
         ConfigSchema.Glass.ENABLED.uiDefault(),
@@ -126,17 +81,13 @@ private fun ScopedMenuGlassSettingsPage(
             enabled = controlsEnabled,
             generation = resetGeneration,
             decimal = config.storageMode() == ConfigKey.StorageMode.DP_TENTHS,
-            // The reset action only needs to wake once when the first override appears.
-            // Recompose neither the section nor its other sliders on each drag frame.
             onPersisted = { if (!hasAppearanceOverride) appearanceRevision++ },
         )
     }
 
-    val page = if (scope == ScopedGlassOptics.POPUP)
-        Page.ShortcutPopupCustomization else Page.HandleMenuCustomization
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     androidx.compose.runtime.LaunchedEffect(searchFocus?.sequence, searchFocus?.key) {
-        val index = searchFocus?.key?.let { customDenseFocusIndex(page, it) }
+        val index = searchFocus?.key?.let { customDenseFocusIndex(Page.HandleMenuCustomization, it) }
         if (index != null) listState.animateScrollToItem(index)
     }
     LazyColumn(
@@ -147,8 +98,8 @@ private fun ScopedMenuGlassSettingsPage(
     ) {
         item(key = "shortcut-header") {
             PageHeader(
-                stringResource(titleRes),
-                description,
+                stringResource(R.string.page_handle_menu),
+                "独立调整应用顶部控制器弹出菜单的玻璃；未单独设置的参数继承全局液态玻璃。",
             )
         }
         item(key = "shortcut-function-title") { SmallTitle("功能") }
@@ -157,20 +108,10 @@ private fun ScopedMenuGlassSettingsPage(
                 BooleanSetting(
                     prefs,
                     toggleKey,
-                    toggleTitle,
-                    toggleDescription,
+                    "启用应用顶部菜单玻璃",
+                    "替换应用顶部控制器展开的分屏、小窗菜单；已有 Hook 时实时生效，首次加载缺失的 Hook 需重启系统界面",
                     masterEnabled && liquidEnabled,
                 ) { menuEnabled = it }
-                if (scope == ScopedGlassOptics.POPUP) {
-                    ModernListDivider()
-                    BooleanSetting(
-                        prefs,
-                        ConfigSchema.Glass.SHORTCUT_POPUP_DARK_TEXT,
-                        "快捷菜单深色模式适配",
-                        "文字与单色图标适配为浅色；保留彩色应用图标",
-                        masterEnabled && liquidEnabled,
-                    )
-                }
             }
         }
         item(key = "menu-corner-title") { SmallTitle("圆角") }
@@ -178,8 +119,12 @@ private fun ScopedMenuGlassSettingsPage(
             SettingsCard {
                 IntSetting(
                     prefs,
-                    IntSpec(cornerRadiusKey, "菜单圆角", "dp",
-                        summary = "小于 0 跟随系统圆角，0 为直角；重新打开菜单生效"),
+                    IntSpec(
+                        cornerRadiusKey,
+                        "菜单圆角",
+                        "dp",
+                        summary = "小于 0 跟随系统圆角，0 为直角；重新打开菜单生效",
+                    ),
                     controlsEnabled,
                 )
             }
@@ -200,7 +145,7 @@ private fun ScopedMenuGlassSettingsPage(
         item(key = "shortcut-blur-title") { SmallTitle("模糊") }
         item(key = "shortcut-blur") {
             SettingsCard {
-                appearance(ConfigSchema.Glass.BLUR, blurTitle, "px")
+                appearance(ConfigSchema.Glass.BLUR, "顶部菜单背景模糊", "px")
             }
         }
         item(key = "shortcut-reset-title") { SmallTitle("外观恢复") }

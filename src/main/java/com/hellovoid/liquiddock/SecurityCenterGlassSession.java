@@ -245,7 +245,7 @@ final class SecurityCenterGlassSession implements RootPassBlurBackend.Consumer {
         cachedSourceFrame = null;
         sourceBackend.reconcileRoot();
         if (sourceBackend.isRebindPending()) return true;
-        return sourceBackend.requestRebind(reason, null);
+        return sourceBackend.requestRebind(reason);
     }
 
     boolean recoverSourceAfterWindowVisibilityRestored() {

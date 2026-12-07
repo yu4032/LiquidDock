@@ -19,11 +19,6 @@ public class R8ReleaseKeepContractTest {
         String rules = Files.readString(KEEP);
 
         assertTrue(rules.contains("-keep class com.hellovoid.liquiddock.ModuleMain { *; }"));
-        assertTrue(rules.contains("-keep class com.hellovoid.liquiddock.SystemUiKeyguardGoneSource { *; }"));
-        assertTrue(rules.contains("-keep class com.hellovoid.liquiddock.SystemUiKeyguardGonePolicy { *; }"));
-        assertTrue(rules.contains("-keep class com.hellovoid.liquiddock.SystemUiKeyguardGoneProtocol { *; }"));
-        assertTrue(rules.contains("-keep class com.hellovoid.liquiddock.SystemUiKeyguardGoneRuntime { *; }"));
-        assertTrue(rules.contains("-keep class com.hellovoid.liquiddock.LauncherGlassHomePresentationHook { *; }"));
 
         assertFalse("Do not disable R8 for the whole project",
                 rules.contains("-keep class com.hellovoid.liquiddock.** { *; }"));
@@ -35,11 +30,5 @@ public class R8ReleaseKeepContractTest {
                 "com.hellovoid.liquiddock.Miuix307PassBlurBridge$Binding binding;"));
         assertFalse(reflectionRules.contains("void rebindProducer();"));
         assertFalse(reflectionRules.contains("LauncherGlassSession"));
-        assertTrue("RecyclerView name crosses into Launcher ClassLoader and must remain stable",
-                reflectionRules.contains(
-                        "-keepnames class androidx.recyclerview.widget.RecyclerView"));
-        assertTrue("RecyclerView.State name crosses into Launcher ClassLoader and must remain stable",
-                reflectionRules.contains(
-                        "-keepnames class androidx.recyclerview.widget.RecyclerView$State"));
     }
 }

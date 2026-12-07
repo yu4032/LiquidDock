@@ -135,43 +135,9 @@ public final class LauncherManualDiscoveryBridge {
     }
 
     private static void replyGridWidgetPreflight(Context context, String token, String requestId) {
-        int result = GridWidget4x2PreflightClient.UNKNOWN;
-        Cursor cursor = null;
-        try {
-            Class<?> favorites = Class.forName(
-                    "com.miui.home.launcher.LauncherSettings$Favorites",
-                    false, context.getClassLoader());
-            Field uriField = favorites.getDeclaredField("CONTENT_URI");
-            uriField.setAccessible(true);
-            Object value = uriField.get(null);
-            if (!(value instanceof Uri)) throw new IllegalStateException("Favorites URI unavailable");
-            cursor = context.getContentResolver().query(
-                    (Uri) value, new String[]{"container", "spanX", "spanY"},
-                    null, null, null);
-            if (cursor == null) throw new IllegalStateException("Favorites query returned null");
-            int containerIndex = cursor.getColumnIndex("container");
-            int xIndex = cursor.getColumnIndex("spanX");
-            int yIndex = cursor.getColumnIndex("spanY");
-            if (containerIndex < 0 || xIndex < 0 || yIndex < 0) {
-                throw new IllegalStateException("Favorites is missing span columns");
-            }
-            result = GridWidget4x2PreflightClient.CLEAR;
-            while (cursor.moveToNext()) {
-                if (GridWidget4x2PreflightPolicy.matches(
-                        cursor.getInt(containerIndex),
-                        cursor.getInt(xIndex),
-                        cursor.getInt(yIndex))) {
-                    result = GridWidget4x2PreflightClient.BLOCKED;
-                    break;
-                }
-            }
-        } catch (Throwable error) {
-            result = readOs4GridWidget4x2State(context);
-            if (result == GridWidget4x2PreflightClient.UNKNOWN) {
-                MainHook.log("[DC][Grid4x2] preflight unavailable: " + error);
-            }
-        } finally {
-            if (cursor != null) cursor.close();
+        int result = readOs4GridWidget4x2State(context);
+        if (result == GridWidget4x2PreflightClient.UNKNOWN) {
+            MainHook.log("[DC][Grid4x2] OS4 preflight state unavailable");
         }
         try {
             Intent reply = new Intent(ACTION_GRID_WIDGET_RESULT);

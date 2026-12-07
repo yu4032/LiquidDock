@@ -56,7 +56,7 @@ final class GboardFloatingGlassHwuiView extends View {
                 || nextLogicalWidth <= 0 || nextLogicalHeight <= 0) return false;
         try {
             RuntimeShader nextShader = new RuntimeShader(
-                    LauncherGlassHwuiProbeView.agslSource(true));
+                    HwuiGlassShaderSupport.agslSource(true));
             BitmapShader rawInput = new BitmapShader(
                     raw, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             BitmapShader blurInput = new BitmapShader(
@@ -145,9 +145,9 @@ final class GboardFloatingGlassHwuiView extends View {
                     activeGeometry.left, activeGeometry.top,
                     activeGeometry.left + activeGeometry.width,
                     activeGeometry.top + activeGeometry.height);
-            LauncherGlassSession.setHwuiProbeMaterialUniforms(
+            HwuiGlassShaderSupport.setMaterialUniforms(
                     activeShader, activeParams, activeHighlights, minDimension, invariants);
-            LauncherGlassSession.setHwuiProbeDecorationUniforms(
+            HwuiGlassShaderSupport.setDecorationUniforms(
                     activeShader, activeDecoration, density, minDimension);
 
             float guard = 3f + activeDecoration.extraGuardPx(density, minDimension);

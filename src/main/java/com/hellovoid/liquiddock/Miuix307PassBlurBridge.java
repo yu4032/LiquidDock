@@ -96,12 +96,6 @@ final class Miuix307PassBlurBridge {
         if (request == null || request.host() == null || producerSurface == null) return null;
         View materialHost = request.host();
         PassBlurDomain domain = request.domain();
-        boolean launcherWorkspace = domain == PassBlurDomain.LAUNCHER_WORKSPACE;
-        if (PassBlurBindPolicy.requiresUnlockGate(domain)
-                && LauncherGlassHomePresentationHook.isUnlockProducerBlocked()) {
-            MainHook.log(TAG + " PassBlur Workspace bind blocked by unlock producer gate");
-            return null;
-        }
         SurfaceControl rootSurface = null;
         boolean securityCenterClaimed = false;
         boolean gboardClaimed = false;
@@ -136,18 +130,14 @@ final class Miuix307PassBlurBridge {
             Method setMiBlurWinExc = transactionClass.getMethod(
                     "setMiBlurWinExc", SurfaceControl.class, String[].class);
             Method setForceRefresh = null;
-            if (domain == PassBlurDomain.DOCK
-                    || domain == PassBlurDomain.GBOARD_FLOATING
-                    || domain == PassBlurDomain.LAUNCHER_WORKSPACE
+            if (domain == PassBlurDomain.GBOARD_FLOATING
                     || domain == PassBlurDomain.SECURITY_CENTER) {
                 try {
                     setForceRefresh = transactionClass.getMethod(
                             "setForceRefresh", SurfaceControl.class, Integer.TYPE);
                 } catch (Throwable error) {
                     String frameSyncTag = domain == PassBlurDomain.GBOARD_FLOATING
-                            ? GBOARD_FRAME_SYNC_TAG
-                            : domain == PassBlurDomain.LAUNCHER_WORKSPACE
-                            ? WORKSPACE_FRAME_SYNC_TAG : FRAME_SYNC_TAG;
+                            ? GBOARD_FRAME_SYNC_TAG : FRAME_SYNC_TAG;
                     MainHook.log(frameSyncTag
                             + " force refresh lease unavailable: " + error);
                 }
@@ -211,7 +201,7 @@ final class Miuix307PassBlurBridge {
                     + " layerId=" + rootLayerId
                     + " surfaceSeq=" + surfaceSequenceId
                     + " viewRootId=" + viewRootIdentity
-                    + " launcherWorkspace=" + launcherWorkspace
+                    + " domain=" + domain
                     + " output=TextureView-in-root"
                     + " mode=continuous-on-bind"
                     + " exclusions=" + Arrays.toString(exclusions));
@@ -231,40 +221,12 @@ final class Miuix307PassBlurBridge {
         }
     }
 
-    /** Workspace-only demand pulse. Dock keeps main's persistent continuous-on-bind mode. */
-    static void requestSingleUpdate(Binding binding, View host) {
-        if (binding == null || host == null || !binding.bound) return;
-        if (binding.domain != PassBlurDomain.LAUNCHER_WORKSPACE) {
-            // A non-Workspace consumer (notably active drag glass) owns a live backdrop lease.
-            // Treat accidental single-frame requests as continuous capture instead of freezing
-            // its already-prepared background.
-            resumeUpdates(binding);
-            host.postInvalidateOnAnimation();
-            return;
-        }
-        if (PassBlurBindPolicy.requiresUnlockGate(binding.domain)
-                && LauncherGlassHomePresentationHook.isUnlockProducerBlocked()) {
-            MainHook.log(TAG + " PassBlur Workspace single update blocked by unlock producer gate");
-            return;
-        }
-        setUpdatesEnabled(binding, true, false);
-        // The Session pauses ordinary Workspace capture after onFreshFrame has been
-        // acknowledged by RootPassBlurBackend, not after a guessed number of UI frames.
-        host.postInvalidateOnAnimation();
-    }
-
-    /** Persistent resume used by Dock and root-bound live-capture domains. */
+    /** Persistent resume used by root-bound live-capture domains. */
     static void resumeUpdates(Binding binding) {
         if (binding == null) return;
-        if (PassBlurBindPolicy.requiresUnlockGate(binding.domain)
-                && LauncherGlassHomePresentationHook.isUnlockProducerBlocked()) {
-            MainHook.log(TAG + " PassBlur Workspace resume blocked by unlock producer gate");
-            return;
-        }
         boolean force = binding.domain == PassBlurDomain.SECURITY_CENTER
                 || binding.domain == PassBlurDomain.GBOARD_FLOATING
-                || binding.domain == PassBlurDomain.MIUI_SEARCHBOX
-                || binding.domain == PassBlurDomain.RECENTS_CAPSULE;
+                || binding.domain == PassBlurDomain.MIUI_SEARCHBOX;
         setUpdatesEnabled(binding, true, force);
     }
 
@@ -324,54 +286,18 @@ final class Miuix307PassBlurBridge {
     }
 
     /**
-     * Producer-driven force-refresh lease for high-refresh domains. Dock honors its GUI switch;
-     * floating Gboard uses the lease only while its PassBlur producer updates remain enabled.
-     * Once arrivals stop, no more transactions are sent and vendor pacing resumes when the
-     * existing lease expires.
+     * Producer-driven force-refresh lease for high-refresh domains.
+     * Floating Gboard and SecurityCenter use the lease while their PassBlur producer updates
+     * remain enabled. Once arrivals stop, no more transactions are sent and vendor pacing resumes
+     * when the existing lease expires.
      */
-    static void setWorkspaceTransitionFrameSync(Binding binding, boolean enabled) {
-        if (binding == null) return;
-        synchronized (binding) {
-            if (!binding.bound || binding.domain != PassBlurDomain.LAUNCHER_WORKSPACE) return;
-            binding.workspaceTransitionFrameSync = enabled;
-            if (enabled) {
-                renewForceRefresh(binding);
-                return;
-            }
-            if (binding.setForceRefresh == null || !binding.rootSurface.isValid()) {
-                binding.lastForceRefreshMs = 0L;
-                return;
-            }
-            try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
-                binding.setForceRefresh.invoke(
-                        transaction,
-                        binding.rootSurface,
-                        Integer.valueOf(0));
-                transaction.apply();
-            } catch (Throwable error) {
-                long now = SystemClock.uptimeMillis();
-                if (now - lastForceRefreshErrorLogMs >= FORCE_REFRESH_ERROR_LOG_MIN_MS) {
-                    lastForceRefreshErrorLogMs = now;
-                    MainHook.log(WORKSPACE_FRAME_SYNC_TAG
-                            + " force refresh release failed: " + error);
-                }
-            } finally {
-                binding.lastForceRefreshMs = 0L;
-            }
-        }
-    }
-
     static void renewForceRefresh(Binding binding) {
         if (binding == null) return;
         synchronized (binding) {
             if (!binding.bound || !binding.updatesEnabled) return;
-            boolean dock = binding.domain == PassBlurDomain.DOCK;
             boolean gboard = binding.domain == PassBlurDomain.GBOARD_FLOATING;
             boolean securityCenter = binding.domain == PassBlurDomain.SECURITY_CENTER;
-            boolean workspace = binding.domain == PassBlurDomain.LAUNCHER_WORKSPACE
-                    && binding.workspaceTransitionFrameSync;
-            if (!dock && !gboard && !securityCenter && !workspace) return;
-            if (dock && !VisualRuntimeState.isDockFrameSyncEnabled()) return;
+            if (!gboard && !securityCenter) return;
             if (binding.setForceRefresh == null || !binding.rootSurface.isValid()) return;
             long now = SystemClock.uptimeMillis();
             if (now - binding.lastForceRefreshMs < FORCE_REFRESH_MIN_INTERVAL_MS) return;
@@ -386,8 +312,7 @@ final class Miuix307PassBlurBridge {
                 long errorNow = SystemClock.uptimeMillis();
                 if (errorNow - lastForceRefreshErrorLogMs >= FORCE_REFRESH_ERROR_LOG_MIN_MS) {
                     lastForceRefreshErrorLogMs = errorNow;
-                    String frameSyncTag = gboard ? GBOARD_FRAME_SYNC_TAG
-                            : workspace ? WORKSPACE_FRAME_SYNC_TAG : FRAME_SYNC_TAG;
+                    String frameSyncTag = gboard ? GBOARD_FRAME_SYNC_TAG : FRAME_SYNC_TAG;
                     MainHook.log(frameSyncTag
                             + " force refresh renew failed: " + error);
                 }

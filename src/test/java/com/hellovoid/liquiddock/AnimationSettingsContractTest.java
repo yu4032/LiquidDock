@@ -23,12 +23,9 @@ public class AnimationSettingsContractTest {
 
     @Test
     public void ownedExitFadesReadRuntimeConfigurationInTheirOwningProcesses() throws Exception {
-        String shortcut = Files.readString(JAVA.resolve("ShortcutPopupGlassLayer.java"));
         String security = Files.readString(JAVA.resolve("SecurityCenterGlassSinkView.java"));
         String module = Files.readString(JAVA.resolve("ModuleMain.java"));
 
-        assertTrue(shortcut.contains(
-                "AnimationRuntimeState.shortcutPopupDismissFadeDurationMs()"));
         assertTrue(security.contains(
                 "AnimationRuntimeState.securityCenterExitFadeDurationMs()"));
         int securityBranch = module.indexOf(
@@ -41,15 +38,9 @@ public class AnimationSettingsContractTest {
 
     @Test
     public void nativeAndSourceMatchedAnimationAuthoritiesRemainUnconfigured() throws Exception {
-        String sidebar = Files.readString(
-                JAVA.resolve("Launcher450Os4SidebarConfirmationRenderer.java"));
-        String home = Files.readString(
-                JAVA.resolve("LauncherGlassHomePresentationHook.java"));
         String systemUi = Files.readString(
                 JAVA.resolve("SystemUiHandleMenuSurfaceAnimationAuthority.java"));
 
-        assertFalse(sidebar.contains("ConfigSchema.Animation"));
-        assertFalse(home.contains("ConfigSchema.Animation"));
         assertFalse(systemUi.contains("ConfigSchema.Animation"));
     }
 }
