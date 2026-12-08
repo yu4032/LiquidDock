@@ -3,131 +3,26 @@ package com.hellovoid.liquiddock;
 import android.view.Surface;
 import android.view.SurfaceControl;
 
-import java.lang.reflect.Method;
-import java.util.Map;
-import java.util.WeakHashMap;
-
-/**
- * Keeps the LiquidDock-owned PassBlur producer authoritative while a Gboard floating popup is
- * active. The claimed producer remains bound to the popup root while LiquidDock may pause native
- * texture updates for frozen sampling without allowing vendor writes to steal the producer.
- */
+/** Keeps the LiquidDock-owned Gboard floating PassBlur producer authoritative. */
 final class GboardPassBlurContinuousAuthority {
-    private static final String TAG = "[DC][GboardFloatingGlass]";
-    private static final Object LOCK = new Object();
-
-    private static final class Claim {
-        final Surface surface;
-        final float scale;
-        boolean updatesEnabled = true;
-        final PassBlurClaimSubmissionGuard submission = new PassBlurClaimSubmissionGuard();
-
-        Claim(Surface surface, float scale) {
-            this.surface = surface;
-            this.scale = scale;
-        }
-    }
-
-    private static final Map<SurfaceControl, Claim> ACTIVE_ROOTS = new WeakHashMap<>();
-    private static boolean installed;
+    private static final PassBlurContinuousAuthority DELEGATE = new PassBlurContinuousAuthority(
+            "[DC][GboardFloatingGlass]", null, false);
 
     private GboardPassBlurContinuousAuthority() {}
 
     static boolean install() {
-        synchronized (LOCK) {
-            if (installed) return true;
-            try {
-                Class<?> transactionClass = SurfaceControl.Transaction.class;
-                Method setPassBlurSurface = transactionClass.getMethod(
-                        "SetPassBlurSurface", SurfaceControl.class, Surface.class);
-                Method setUpdateTextureFlag = transactionClass.getMethod(
-                        "setUpdateTextureFlag", SurfaceControl.class, Boolean.TYPE, Float.TYPE);
-
-                HookUtil.hook(setPassBlurSurface, chain -> {
-                    Object[] args = chain.getArgs().toArray(new Object[0]);
-                    SurfaceControl root = args.length > 0 && args[0] instanceof SurfaceControl
-                            ? (SurfaceControl) args[0] : null;
-                    Claim claim = root != null ? claimFor(root) : null;
-                    if (claim != null) {
-                        Surface requested = args.length > 1 && args[1] instanceof Surface
-                                ? (Surface) args[1] : null;
-                        if (claim.submission.shouldSuppress(
-                                Miuix307PassBlurBridge.isModuleDetach(root),
-                                requested == claim.surface)) {
-                            return suppressSurfaceWrite(setPassBlurSurface, chain.getThisObject());
-                        }
-                    }
-                    return chain.proceed(args);
-                });
-
-                HookUtil.hook(setUpdateTextureFlag, chain -> {
-                    Object[] args = chain.getArgs().toArray(new Object[0]);
-                    SurfaceControl root = args.length > 0 && args[0] instanceof SurfaceControl
-                            ? (SurfaceControl) args[0] : null;
-                    Claim claim = root != null ? claimFor(root) : null;
-                    if (claim != null && !Miuix307PassBlurBridge.isModuleDetach(root)) {
-                        args[1] = Boolean.valueOf(claim.updatesEnabled);
-                        args[2] = Float.valueOf(claim.scale);
-                    }
-                    return chain.proceed(args);
-                });
-
-                installed = true;
-                return true;
-            } catch (Throwable error) {
-                log("continuous PassBlur output authority unavailable cause="
-                        + failureSummary(error));
-                return false;
-            }
-        }
+        return DELEGATE.install();
     }
 
     static void claim(SurfaceControl root, Surface surface, float scale) {
-        if (root == null || surface == null || !Float.isFinite(scale) || scale <= 0f) return;
-        synchronized (LOCK) {
-            ACTIVE_ROOTS.put(root, new Claim(surface, scale));
-        }
+        DELEGATE.claim(root, surface, scale);
     }
 
     static void setUpdatesEnabled(SurfaceControl root, boolean enabled) {
-        if (root == null) return;
-        synchronized (LOCK) {
-            Claim current = ACTIVE_ROOTS.get(root);
-            if (current != null) current.updatesEnabled = enabled;
-        }
+        DELEGATE.setUpdatesEnabled(root, enabled);
     }
 
     static void release(SurfaceControl root, Surface surface) {
-        if (root == null) return;
-        synchronized (LOCK) {
-            Claim current = ACTIVE_ROOTS.get(root);
-            if (current != null && (surface == null || current.surface == surface)) {
-                ACTIVE_ROOTS.remove(root);
-            }
-        }
-    }
-
-    private static Claim claimFor(SurfaceControl root) {
-        synchronized (LOCK) {
-            return ACTIVE_ROOTS.get(root);
-        }
-    }
-
-    private static Object suppressSurfaceWrite(Method method, Object receiver) {
-        Class<?> result = method.getReturnType();
-        if (result == void.class) return null;
-        return receiver != null && result.isInstance(receiver) ? receiver : null;
-    }
-
-    private static String failureSummary(Throwable error) {
-        if (error == null) return "unknown";
-        String message = error.getMessage();
-        return error.getClass().getName()
-                + (message == null || message.isEmpty() ? "" : ": " + message);
-    }
-
-    private static void log(String message) {
-        try { Api101Bridge.log(TAG + " " + message); }
-        catch (Throwable ignored) {}
+        DELEGATE.release(root, surface);
     }
 }

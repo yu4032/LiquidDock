@@ -19,7 +19,9 @@ static uintptr_t g_scope_sysa_start, g_scope_sysa_end;
 static uintptr_t g_scope_sysb_start, g_scope_sysb_end;
 static uintptr_t g_scope_build_folder_glass;
 
-static __thread int g_ld_widget_build_scope;
+#define LD_GLASS_SCOPE_STACK_MAX 16u
+static __thread int g_ld_scope_stack[LD_GLASS_SCOPE_STACK_MAX];
+static __thread uint32_t g_ld_scope_depth;
 static __thread int g_ld_pending_glass_scope;
 
 static void *g_orig_glass_v7_entry __attribute__((used));
@@ -33,44 +35,50 @@ static inline void ld_glass_scope_set_pending(int scope) {
     g_ld_pending_glass_scope = scope;
 }
 
+static inline void ld_glass_scope_push(int scope) {
+    if (g_ld_scope_depth < LD_GLASS_SCOPE_STACK_MAX) {
+        g_ld_scope_stack[g_ld_scope_depth] = scope;
+    }
+    g_ld_scope_depth++;
+}
+
+static inline void ld_glass_scope_pop(void) {
+    if (g_ld_scope_depth > 0u) g_ld_scope_depth--;
+}
+
+static inline int ld_glass_scope_top(void) {
+    if (g_ld_scope_depth == 0u) return LD_GLASS_SCOPE_GLOBAL;
+    uint32_t idx = g_ld_scope_depth - 1u;
+    if (idx >= LD_GLASS_SCOPE_STACK_MAX) idx = LD_GLASS_SCOPE_STACK_MAX - 1u;
+    return g_ld_scope_stack[idx];
+}
+
 static int g_glass_scope_installed;
-
-static inline uint64_t ld_read_q0_u64(const struct ld_dart_context *c) {
-    uint64_t bits = 0;
-    memcpy(&bits, c->q[0], 8);
-    return bits;
-}
-
-static inline void ld_write_q0_u64(struct ld_dart_context *c, uint64_t bits) {
-    memcpy(c->q[0], &bits, 8);
-}
-
-static inline void ld_tag_q0_scope(struct ld_dart_context *c, int scope) {
-    uint64_t bits = ld_read_q0_u64(c);
-    bits = (bits & ~7ull) | ((uint64_t)scope & 7ull);
-    ld_write_q0_u64(c, bits);
-}
 
 static inline int ld_in_range(uintptr_t addr, uintptr_t start, uintptr_t end) {
     return start != 0 && addr >= start && addr < end;
 }
 
 __attribute__((used)) static void ld_on_glass_v7_entry(struct ld_dart_context *c) {
-    uint64_t bits = ld_read_q0_u64(c);
-    int tag = (int)(bits & 7ull);
+    (void)c;
+    int top = ld_glass_scope_top();
     int pending = g_ld_pending_glass_scope;
     g_ld_pending_glass_scope = 0;
-    if (tag >= LD_GLASS_SCOPE_DOCK && tag < LD_GLASS_SCOPE_COUNT) {
-        g_ld_active_glass_scope = tag;
+    if (top >= LD_GLASS_SCOPE_DOCK && top < LD_GLASS_SCOPE_COUNT) {
+        g_ld_active_glass_scope = top;
     } else if (pending >= LD_GLASS_SCOPE_DOCK && pending < LD_GLASS_SCOPE_COUNT) {
         g_ld_active_glass_scope = pending;
-        ld_tag_q0_scope(c, pending);
     } else {
         g_ld_active_glass_scope = LD_GLASS_SCOPE_GLOBAL;
     }
 }
 
 static inline void ld_glass_scope_on_image_filter_entry(struct ld_dart_context *c) {
+    int top = ld_glass_scope_top();
+    if (top >= LD_GLASS_SCOPE_DOCK && top < LD_GLASS_SCOPE_COUNT) {
+        g_ld_pending_glass_scope = top;
+        return;
+    }
     uintptr_t lr = (uintptr_t)c->x[30];
     int scope = LD_GLASS_SCOPE_GLOBAL;
     if (ld_in_range(lr, g_scope_dock_dark_start, g_scope_dock_dark_end) ||
@@ -83,63 +91,68 @@ static inline void ld_glass_scope_on_image_filter_entry(struct ld_dart_context *
     } else if (ld_in_range(lr, g_scope_sysa_start, g_scope_sysa_end) ||
                ld_in_range(lr, g_scope_sysb_start, g_scope_sysb_end)) {
         scope = LD_GLASS_SCOPE_ICON;
-    } else if (g_ld_widget_build_scope >= LD_GLASS_SCOPE_DOCK &&
-               g_ld_widget_build_scope < LD_GLASS_SCOPE_COUNT) {
-        scope = g_ld_widget_build_scope;
-        g_ld_widget_build_scope = 0;
     }
     if (scope != LD_GLASS_SCOPE_GLOBAL) {
         g_ld_pending_glass_scope = scope;
     }
 }
 
-__attribute__((used)) static void ld_on_glass_widget_build_filter(struct ld_dart_context *c) {
+__attribute__((used)) static void ld_pre_glass_widget_build_filter(struct ld_ws_ctx *c) {
     (void)c;
-    if (g_ld_widget_build_scope != LD_GLASS_SCOPE_LARGE_FOLDER &&
-        g_ld_widget_build_scope != LD_GLASS_SCOPE_ICON) {
-        g_ld_widget_build_scope = LD_GLASS_SCOPE_WIDGET;
-    }
+    int top = ld_glass_scope_top();
+    int scope = (top == LD_GLASS_SCOPE_LARGE_FOLDER || top == LD_GLASS_SCOPE_ICON)
+                    ? top
+                    : LD_GLASS_SCOPE_WIDGET;
+    ld_glass_scope_push(scope);
 }
 
-__attribute__((used)) static void ld_on_recents_glass_entry(struct ld_dart_context *c) {
+__attribute__((used)) static void ld_pre_recents_glass_entry(struct ld_ws_ctx *c) {
     (void)c;
-    g_ld_pending_glass_scope = LD_GLASS_SCOPE_RECENTS;
+    ld_glass_scope_push(LD_GLASS_SCOPE_RECENTS);
 }
 
-__attribute__((used)) static void ld_on_hyper_glass_build(struct ld_dart_context *c) {
+__attribute__((used)) static void ld_pre_hyper_glass_build(struct ld_ws_ctx *c) {
     (void)c;
-    int scope = g_ld_widget_build_scope;
-    if (scope == LD_GLASS_SCOPE_LARGE_FOLDER || scope == LD_GLASS_SCOPE_ICON) {
-        g_ld_widget_build_scope = 0;
-        g_ld_pending_glass_scope = scope;
-    } else {
-        g_ld_pending_glass_scope = LD_GLASS_SCOPE_WIDGET;
-    }
+    int top = ld_glass_scope_top();
+    int scope = (top == LD_GLASS_SCOPE_LARGE_FOLDER || top == LD_GLASS_SCOPE_ICON)
+                    ? top
+                    : LD_GLASS_SCOPE_WIDGET;
+    ld_glass_scope_push(scope);
 }
 
-__attribute__((used)) static void ld_on_build_folder_glass(struct ld_dart_context *c) {
-    uintptr_t lr = (uintptr_t)c->x[30];
+__attribute__((used)) static void ld_pre_build_folder_glass(struct ld_ws_ctx *c) {
+    int top = ld_glass_scope_top();
     int scope = LD_GLASS_SCOPE_WIDGET;
-    if (ld_in_range(lr, g_scope_folder_light_start, g_scope_folder_light_end)) {
-        scope = LD_GLASS_SCOPE_LARGE_FOLDER;
-    } else if (ld_in_range(lr, g_scope_sysa_start, g_scope_sysa_end) ||
-               ld_in_range(lr, g_scope_sysb_start, g_scope_sysb_end)) {
-        scope = LD_GLASS_SCOPE_ICON;
+    if (top == LD_GLASS_SCOPE_LARGE_FOLDER || top == LD_GLASS_SCOPE_ICON) {
+        scope = top;
+    } else {
+        uintptr_t lr = c ? (uintptr_t)c->x[30] : 0;
+        if (ld_in_range(lr, g_scope_folder_light_start, g_scope_folder_light_end)) {
+            scope = LD_GLASS_SCOPE_LARGE_FOLDER;
+        } else if (ld_in_range(lr, g_scope_sysa_start, g_scope_sysa_end) ||
+                   ld_in_range(lr, g_scope_sysb_start, g_scope_sysb_end)) {
+            scope = LD_GLASS_SCOPE_ICON;
+        }
     }
-    ld_tag_q0_scope(c, scope);
+    ld_glass_scope_push(scope);
 }
 
-__attribute__((used)) static void ld_on_folder_light_gate(struct ld_dart_context *c) {
+__attribute__((used)) static void ld_pre_folder_light_gate(struct ld_ws_ctx *c) {
     (void)c;
-    g_ld_widget_build_scope = LD_GLASS_SCOPE_LARGE_FOLDER;
+    ld_glass_scope_push(LD_GLASS_SCOPE_LARGE_FOLDER);
+}
+
+__attribute__((used)) static void ld_post_glass_scope_pop(struct ld_ws_ctx *c) {
+    (void)c;
+    ld_glass_scope_pop();
 }
 
 LD_DART_OBSERVER(repl_glass_v7_entry, ld_on_glass_v7_entry, g_orig_glass_v7_entry)
-LD_DART_OBSERVER(repl_glass_widget_build_filter, ld_on_glass_widget_build_filter, g_orig_glass_widget_build_filter)
-LD_DART_OBSERVER(repl_build_folder_glass, ld_on_build_folder_glass, g_orig_build_folder_glass)
-LD_DART_OBSERVER(repl_folder_light_gate, ld_on_folder_light_gate, g_orig_folder_light_gate)
-LD_DART_OBSERVER(repl_recents_glass_entry, ld_on_recents_glass_entry, g_orig_recents_glass_entry)
-LD_DART_OBSERVER(repl_hyper_glass_build, ld_on_hyper_glass_build, g_orig_hyper_glass_build)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_glass_widget_build_filter, ld_pre_glass_widget_build_filter, ld_post_glass_scope_pop, g_orig_glass_widget_build_filter)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_build_folder_glass, ld_pre_build_folder_glass, ld_post_glass_scope_pop, g_orig_build_folder_glass)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_folder_light_gate, ld_pre_folder_light_gate, ld_post_glass_scope_pop, g_orig_folder_light_gate)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_recents_glass_entry, ld_pre_recents_glass_entry, ld_post_glass_scope_pop, g_orig_recents_glass_entry)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_hyper_glass_build, ld_pre_hyper_glass_build, ld_post_glass_scope_pop, g_orig_hyper_glass_build)
 
 static const uint32_t ld_pat_hyper_glass_build[] = {
     0xa9bf79fdu, 0xaa0f03fdu, 0xd10821efu, 0xaa0103e0u, 0xf81d03a1u, 0xb840b001u,

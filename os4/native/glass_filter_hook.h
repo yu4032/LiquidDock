@@ -46,10 +46,12 @@ static void ld_glass_apply_obj(void *obj, int from_unwrap)
     }
     if (vt != expect) return;
     int prismal_active = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
-    int scope = LD_GLASS_SCOPE_GLOBAL;
+    int scope = ld_glass_filter_scope_lookup((uintptr_t)obj);
+    if (scope == LD_GLASS_SCOPE_GLOBAL) {
 #ifdef LD_GLASS_SUPERELLIPSE_H
-    scope = ld_prismal_scope_for_kind(g_ld_gse_tls_kind);
+        scope = ld_prismal_scope_for_kind(g_ld_gse_tls_kind);
 #endif
+    }
     if (!prismal_active && g_home_options.soft_glass_enabled) {
         if (g_home_options.native_glass.mask) {
             ld_native_glass_apply((uintptr_t)obj, &g_home_options.native_glass, ld_glass_fast_read, ld_glass_fast_write);

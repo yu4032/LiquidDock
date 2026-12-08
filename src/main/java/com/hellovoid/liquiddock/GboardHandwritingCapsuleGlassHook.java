@@ -94,8 +94,9 @@ final class GboardHandwritingCapsuleGlassHook {
             return;
         }
 
-        ConfigReader liveReader = ConfigReader.load();
-        LiquidDockConfig liveConfig = LiquidDockConfig.from(liveReader);
+        ExternalGlassLiveConfigState.Snapshot snapshot = ExternalGlassLiveConfigState.currentSnapshot();
+        ConfigReader liveReader = snapshot.reader;
+        LiquidDockConfig liveConfig = snapshot.config;
         GboardGlassPreferences.Appearance liveAppearance =
                 GboardGlassPreferences.resolve(liveReader, liveConfig.glass);
         if (!liveConfig.enabled || !liveConfig.glass.enabled || !liveAppearance.enabled) {

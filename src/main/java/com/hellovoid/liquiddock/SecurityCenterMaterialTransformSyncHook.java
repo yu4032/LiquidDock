@@ -16,6 +16,7 @@ final class SecurityCenterMaterialTransformSyncHook {
     private static final Object LOCK = new Object();
     private static final Map<View, WeakReference<SecurityCenterGlassSinkView>> SINKS =
             new WeakHashMap<>();
+    private static volatile boolean hasBindings;
     private static boolean installed;
 
     private SecurityCenterMaterialTransformSyncHook() {}
@@ -38,6 +39,7 @@ final class SecurityCenterMaterialTransformSyncHook {
         install();
         synchronized (LOCK) {
             SINKS.put(material, new WeakReference<>(sink));
+            hasBindings = true;
         }
     }
 
@@ -47,6 +49,7 @@ final class SecurityCenterMaterialTransformSyncHook {
             WeakReference<SecurityCenterGlassSinkView> ref = SINKS.get(material);
             SecurityCenterGlassSinkView current = ref != null ? ref.get() : null;
             if (current == null || current == sink) SINKS.remove(material);
+            hasBindings = !SINKS.isEmpty();
         }
     }
 
@@ -80,12 +83,15 @@ final class SecurityCenterMaterialTransformSyncHook {
     }
 
     private static void notifyMutation(Object receiver) {
-        if (!(receiver instanceof View)) return;
+        if (!hasBindings || !(receiver instanceof View)) return;
         SecurityCenterGlassSinkView sink;
         synchronized (LOCK) {
             WeakReference<SecurityCenterGlassSinkView> ref = SINKS.get((View) receiver);
             sink = ref != null ? ref.get() : null;
-            if (sink == null && ref != null) SINKS.remove((View) receiver);
+            if (sink == null && ref != null) {
+                SINKS.remove((View) receiver);
+                hasBindings = !SINKS.isEmpty();
+            }
         }
         if (sink != null) sink.onNativeMaterialTransformMutated();
     }

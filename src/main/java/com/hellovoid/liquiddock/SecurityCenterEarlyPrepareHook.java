@@ -187,7 +187,9 @@ final class SecurityCenterEarlyPrepareHook {
     }
 
     private static final class PendingPrepare
-            implements ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+            implements ViewTreeObserver.OnPreDrawListener,
+                    View.OnAttachStateChangeListener,
+                    View.OnLayoutChangeListener {
         final WeakReference<View> turboRef;
         final int type;
         final SecurityCenterSemanticContractResolver.ResolvedContract contract;
@@ -196,6 +198,7 @@ final class SecurityCenterEarlyPrepareHook {
         private WeakReference<View> boundDockRef = new WeakReference<>(null);
         private WeakReference<View> boundAbstractDockRef = new WeakReference<>(null);
         private WeakReference<View> boundBoxRef = new WeakReference<>(null);
+        private boolean layoutWatchRegistered;
         private boolean disposed;
 
         PendingPrepare(
@@ -216,8 +219,8 @@ final class SecurityCenterEarlyPrepareHook {
                 return;
             }
             turbo.addOnAttachStateChangeListener(this);
-            if (tryBindWhenReady(this) && !keepsWatchingCarrierIdentity()) {
-                dispose();
+            if (tryBindWhenReady(this)) {
+                onBound(turbo);
                 return;
             }
             armPreDrawIfAttached(turbo);
@@ -231,8 +234,8 @@ final class SecurityCenterEarlyPrepareHook {
                 dispose();
                 return true;
             }
-            if (tryBindWhenReady(this) && !keepsWatchingCarrierIdentity()) {
-                dispose();
+            if (tryBindWhenReady(this)) {
+                onBound(turbo);
             } else {
                 armPreDrawIfAttached(turbo);
             }
@@ -240,10 +243,23 @@ final class SecurityCenterEarlyPrepareHook {
         }
 
         @Override
+        public void onLayoutChange(
+                View v, int left, int top, int right, int bottom,
+                int oldLeft, int oldTop, int oldRight, int oldBottom) {
+            if (disposed) return;
+            View turbo = turboRef.get();
+            if (turbo == null) {
+                dispose();
+                return;
+            }
+            tryBindWhenReady(this);
+        }
+
+        @Override
         public void onViewAttachedToWindow(View view) {
             if (disposed || view != turboRef.get()) return;
-            if (tryBindWhenReady(this) && !keepsWatchingCarrierIdentity()) {
-                dispose();
+            if (tryBindWhenReady(this)) {
+                onBound(view);
                 return;
             }
             armPreDrawIfAttached(view);
@@ -252,6 +268,28 @@ final class SecurityCenterEarlyPrepareHook {
         @Override
         public void onViewDetachedFromWindow(View view) {
             if (view == turboRef.get()) dispose();
+        }
+
+        private void onBound(View turbo) {
+            if (!keepsWatchingCarrierIdentity()) {
+                dispose();
+                return;
+            }
+            // Stop per-frame OnPreDraw polling once Video Toolbox is bound; switch to layout-only
+            // observation so adapter view rebuilds rebind on demand with zero idle-frame overhead.
+            disarmPreDraw();
+            if (!layoutWatchRegistered && turbo != null) {
+                turbo.addOnLayoutChangeListener(this);
+                layoutWatchRegistered = true;
+            }
+        }
+
+        private void disarmPreDraw() {
+            ViewTreeObserver tree = observedTree;
+            observedTree = null;
+            if (tree != null && tree.isAlive()) {
+                tree.removeOnPreDrawListener(this);
+            }
         }
 
         private boolean keepsWatchingCarrierIdentity() {
@@ -288,10 +326,14 @@ final class SecurityCenterEarlyPrepareHook {
             if (disposed) return;
             disposed = true;
             View turbo = turboRef.get();
-            if (turbo != null) turbo.removeOnAttachStateChangeListener(this);
-            ViewTreeObserver tree = observedTree;
-            observedTree = null;
-            if (tree != null && tree.isAlive()) tree.removeOnPreDrawListener(this);
+            if (turbo != null) {
+                turbo.removeOnAttachStateChangeListener(this);
+                if (layoutWatchRegistered) {
+                    turbo.removeOnLayoutChangeListener(this);
+                    layoutWatchRegistered = false;
+                }
+            }
+            disarmPreDraw();
             synchronized (LOCK) {
                 if (turbo != null && PENDING.get(turbo) == this) PENDING.remove(turbo);
             }

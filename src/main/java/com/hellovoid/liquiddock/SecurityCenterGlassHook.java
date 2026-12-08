@@ -168,24 +168,13 @@ final class SecurityCenterGlassHook {
             });
 
             // Keep the native host authoritative for lifetime. A Security Center sidebar can reuse
-            // the same TurboLayout across hide/show cycles without re-running configure(). The old
-            // synthetic show/hide/terminal callbacks destroyed our session in that gap, so the
-            // second pull had no binding event with which to recreate the replacement. Observe the
-            // methods for compatibility only; attach/detach/root replacement now perform teardown.
+            // the same TurboLayout across hide/show cycles without re-running configure(). Observe
+            // show() to invalidate stale backdrops; attach/detach/root replacement perform teardown.
             HookUtil.hook(sidebarLifecycle.show(), chain -> {
                 SecurityCenterGlassCoordinator live = currentCoordinator(contract);
                 if (live != null) live.onSidebarShowRequested();
                 return chain.proceed(chain.getArgs().toArray(new Object[0]));
             });
-            HookUtil.hook(sidebarLifecycle.hideImmediate(), chain ->
-                    chain.proceed(chain.getArgs().toArray(new Object[0])));
-            HookUtil.hook(sidebarLifecycle.hideAnimated(), chain ->
-                    chain.proceed(chain.getArgs().toArray(new Object[0])));
-
-            for (Method terminalMethod : terminalCleanup.methods()) {
-                HookUtil.hook(terminalMethod, chain ->
-                        chain.proceed(chain.getArgs().toArray(new Object[0])));
-            }
 
             ACTIVATION.onCallbacksRegistered();
             ACTIVATION.onValidationCommitted();

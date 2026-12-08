@@ -318,6 +318,7 @@ final class SecurityCenterVendorMaterialState {
     }
 
     private static void hook(Method method, Recorder recorder) {
+        final boolean isSetBackground = method == setBackground;
         HookUtil.hook(method, chain -> {
             if (isModuleMutation()) {
                 return chain.proceed(chain.getArgs().toArray(new Object[0]));
@@ -327,12 +328,32 @@ final class SecurityCenterVendorMaterialState {
                 return chain.proceed(chain.getArgs().toArray(new Object[0]));
             }
             View target = (View) receiver;
+            if (isSetBackground && !isPotentialSidebarView(target)) {
+                return chain.proceed(chain.getArgs().toArray(new Object[0]));
+            }
             synchronized (LOCK) {
                 recorder.record(target, chain.getArgs());
                 if (isClaimedLocked(target)) return successfulSuppressionResult(method);
             }
             return chain.proceed(chain.getArgs().toArray(new Object[0]));
         });
+    }
+
+    private static boolean isPotentialSidebarView(View view) {
+        android.view.ViewParent parent = view.getParent();
+        if (parent == null) return true;
+        View current = view;
+        for (int depth = 0; depth < 8 && current != null; depth++) {
+            String name = current.getClass().getName();
+            if (name.contains("TurboLayout") || name.contains("dock")
+                    || name.contains("Dock") || name.contains("GameBox")
+                    || name.contains("VideoBox") || name.contains("Sidebar")) {
+                return true;
+            }
+            android.view.ViewParent p = current.getParent();
+            current = p instanceof View ? (View) p : null;
+        }
+        return false;
     }
 
     private static boolean isModuleMutation() {

@@ -79,7 +79,7 @@ final class GboardFloatingHandlePolicy {
     }
 
     private static boolean autoResizeAfterHandleDragEnabled() {
-        ConfigReader reader = ConfigReader.load();
+        ConfigReader reader = ExternalGlassLiveConfigState.currentSnapshot().reader;
         return reader.b(
                 GboardGlassPreferences.AUTO_RESIZE_AFTER_HANDLE_DRAG_KEY,
                 GboardGlassPreferences.AUTO_RESIZE_AFTER_HANDLE_DRAG_DEFAULT);

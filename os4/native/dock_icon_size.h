@@ -29,7 +29,6 @@
 static void *g_orig_dock_icon_scale __attribute__((used));
 static void *g_orig_dock_item_w __attribute__((used));
 static void *g_orig_dock_item_h __attribute__((used));
-static void *g_orig_dock_calc_scaled __attribute__((used));
 static void *g_orig_sc_dim_0 __attribute__((used));
 static void *g_orig_sc_dim_1 __attribute__((used));
 static void *g_orig_sc_dim_2 __attribute__((used));
@@ -197,14 +196,6 @@ static inline double ld_sc_select_ratio(int64_t container, int *is_dock_out,
     return ld_ws_icon_ratio(pct_out);
 }
 
-__attribute__((used)) static void ld_post_dock_calc_scaled(struct ld_ws_ctx *c)
-{
-    /* calcScaledIconSize(avail_w) already receives the slot width scaled by
-     * _getItemActualWidth; multiplying its output by ratio again double-scales
-     * Dock containers (ratio^2) and overflows squeezed portrait slots. */
-    (void)c;
-}
-
 __attribute__((used)) static void ld_pre_sc_dim_site(struct ld_ws_ctx *c, size_t idx)
 {
     uint32_t slot = (g_ws_shadow_depth - 1u) & (LD_WS_SHADOW_MAX - 1u);
@@ -367,14 +358,12 @@ __attribute__((naked, used)) static void name(void) { \
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_icon_scale, ld_post_dock_icon_scale, g_orig_dock_icon_scale)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_w, ld_post_dock_item_dim, g_orig_dock_item_w)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_item_h, ld_post_dock_item_dim, g_orig_dock_item_h)
-LD_WS_POST_OBSERVER_GC_SAFE(repl_dock_calc_scaled_inner, ld_post_dock_calc_scaled, g_orig_dock_calc_scaled)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_0_inner, ld_pre_sc_dim_0, ld_post_sc_dim_0, g_orig_sc_dim_0)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_1_inner, ld_pre_sc_dim_1, ld_post_sc_dim_1, g_orig_sc_dim_1)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_2_inner, ld_pre_sc_dim_2, ld_post_sc_dim_2, g_orig_sc_dim_2)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_dim_3_inner, ld_pre_sc_dim_3, ld_post_sc_dim_3, g_orig_sc_dim_3)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_vsync_0_inner, ld_pre_sc_vsync_0, ld_post_sc_vsync_noop, g_orig_sc_vsync_0)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_sc_vsync_1_inner, ld_pre_sc_vsync_1, ld_post_sc_vsync_noop, g_orig_sc_vsync_1)
-LD_DIS_GATED_SC_DIM(repl_dock_calc_scaled, repl_dock_calc_scaled_inner, g_sc_dim_active, g_orig_dock_calc_scaled)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_0, repl_sc_dim_0_inner, g_sc_dim_active, g_orig_sc_dim_0)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_1, repl_sc_dim_1_inner, g_sc_dim_active, g_orig_sc_dim_1)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_2, repl_sc_dim_2_inner, g_sc_dim_active, g_orig_sc_dim_2)
@@ -479,7 +468,7 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
     void **vsync_origs[2] = { &g_orig_sc_vsync_0, &g_orig_sc_vsync_1 };
     size_t sc_idx = 0;
     size_t vsync_idx = 0;
-    int calc_scaled_ok = 0;
+    int calc_scaled_skipped = 0;
     for (size_t i = 1; i < g_home_options.dock_icon_size_target_count && i < 12; i++) {
         uintptr_t fn = 0;
         size_t fsz = g_home_options.dock_icon_size_size[i];
@@ -518,14 +507,11 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
                 vsync_idx++;
                 ok++;
             }
-        } else if (!calc_scaled_ok && ld_decode_calc_scaled_prologue(fn, fsz)) {
-            if (executable_range(fn, 16u) &&
-                api->hook((void *)fn, (void *)repl_dock_calc_scaled, &g_orig_dock_calc_scaled) == 0 &&
-                g_orig_dock_calc_scaled) {
-                pin_installed_hook(fn);
-                calc_scaled_ok = 1;
-                ok++;
-            }
+        } else if (!calc_scaled_skipped && ld_decode_calc_scaled_prologue(fn, fsz)) {
+            /* calcScaledIconSize already receives the slot width scaled by _getItemActualWidth;
+             * skip it explicitly so it does not consume an item_repls slot. */
+            calc_scaled_skipped = 1;
+            continue;
         } else if (executable_range(fn, 16u) && item_idx < 2u) {
             if (api->hook((void *)fn, item_repls[item_idx], item_origs[item_idx]) == 0 &&
                 *item_origs[item_idx]) {
@@ -541,8 +527,8 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
                     g_home_options.ws_dock_icon_size_percent != 100)) ? 1 : 0;
     __atomic_store_n(&g_sc_dim_active, any_pct, __ATOMIC_RELEASE);
     g_dock_icon_scale_installed = ok;
-    ld_blog("dock_icon_size: installed %d prologue hooks (item=%zu sc=%zu calc=%d vsync=%zu info=[0x%x,0x%x,0x%x,0x%x] vinfo=[0x%x,0x%x] cont=0x%x)",
-            ok, item_idx, sc_idx, calc_scaled_ok, vsync_idx,
+    ld_blog("dock_icon_size: installed %d prologue hooks (item=%zu sc=%zu calc_skip=%d vsync=%zu info=[0x%x,0x%x,0x%x,0x%x] vinfo=[0x%x,0x%x] cont=0x%x)",
+            ok, item_idx, sc_idx, calc_scaled_skipped, vsync_idx,
             g_ws_sc_info_off[0], g_ws_sc_info_off[1], g_ws_sc_info_off[2], g_ws_sc_info_off[3],
             g_ws_sc_vsync_info_off[0], g_ws_sc_vsync_info_off[1],
             g_ws_sc_cont_off[0]);

@@ -185,10 +185,8 @@ static inline enum ld_glass_kind ld_gse_classify_rect(float w, float h, float rx
     if (aspect > 4.0f) return LD_GLASS_KIND_NONE;
     int lf_n = __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE);
     int matches_lf = ld_gse_matches_recorded_large_folder_n(w, h, lf_n);
-    int is_known_folder_size = matches_lf ||
-                               (lf_n == 0 && fabsf(w - h) < 4.0f && fabsf(w - 169.7f) < 12.0f);
     if (min_dim >= 68.0f && aspect <= 3.2f &&
-        (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f && !is_known_folder_size))) {
+        (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f && !matches_lf))) {
         return LD_GLASS_KIND_WIDGET;
     }
     if (max_dim >= 120.0f && rx > 15.2f) {
@@ -262,7 +260,7 @@ static int ld_gse_rect_is_dock(const float *rect, float *w_out, float *h_out)
     float w1 = fabsf(r - l), h1 = fabsf(b - t); /* (l,t,r,b) */
     *w_out = w1;
     *h_out = h1;
-    int full1 = fabsf(w1 - 1880.0f) < 2.0f && fabsf(h1 - 3008.0f) < 2.0f;
+    int full1 = w1 >= 1200.0f && h1 >= 1200.0f;
     if (full1) return 1;
     /* 桌面单卡（1x1/2x1/1x2/2x2/4x2）通过 SaveLayer 外扩渲染，局部原点 l≈t 且 > 4dp。 */
     int is_local_item_layer = (l >= 4.0f && l < 64.0f && fabsf(l - t) < 1.5f);

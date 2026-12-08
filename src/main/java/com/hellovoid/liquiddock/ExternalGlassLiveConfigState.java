@@ -12,13 +12,38 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * notification thread. No hook installation or EGL ownership changes occur here.
  */
 final class ExternalGlassLiveConfigState {
+    static final class Snapshot {
+        final ConfigReader reader;
+        final LiquidDockConfig config;
+
+        Snapshot(ConfigReader reader, LiquidDockConfig config) {
+            this.reader = reader;
+            this.config = config;
+        }
+    }
+
     private static final AtomicBoolean PENDING = new AtomicBoolean();
     private static SharedPreferences remote;
     private static SharedPreferences.OnSharedPreferenceChangeListener listener;
     private static Handler handler;
     private static String packageName;
+    private static volatile Snapshot cached;
 
     private ExternalGlassLiveConfigState() {}
+
+    static Snapshot currentSnapshot() {
+        Snapshot current = cached;
+        if (current != null) return current;
+        return refreshSnapshot();
+    }
+
+    private static Snapshot refreshSnapshot() {
+        ConfigReader reader = ConfigReader.load();
+        LiquidDockConfig config = LiquidDockConfig.from(reader);
+        Snapshot next = new Snapshot(reader, config);
+        cached = next;
+        return next;
+    }
 
     static synchronized void initialize(String targetPackage) {
         if (remote != null && listener != null) {
@@ -28,6 +53,7 @@ final class ExternalGlassLiveConfigState {
         packageName = targetPackage;
         handler = new Handler(Looper.getMainLooper());
         PENDING.set(false);
+        refreshSnapshot();
         listener = (preferences, key) -> {
             if (!isRelevantKey(key)) return;
             Handler main = handler;
@@ -53,9 +79,10 @@ final class ExternalGlassLiveConfigState {
         String target = packageName;
         if (target == null) return;
         try {
-            ConfigReader reader = ConfigReader.load();
+            Snapshot snapshot = refreshSnapshot();
+            ConfigReader reader = snapshot.reader;
             GlassEdgeEffects.refresh(reader);
-            LiquidDockConfig config = LiquidDockConfig.from(reader);
+            LiquidDockConfig config = snapshot.config;
             if ("com.google.android.inputmethod.latin".equals(target)) {
                 GboardFloatingGlassCoordinator.onLiveConfigChanged(reader, config);
             } else if ("com.android.quicksearchbox".equals(target)) {

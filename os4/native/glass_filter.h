@@ -9,14 +9,50 @@
 static void *g_orig_glass_filter __attribute__((used));
 static int g_native_glass_engine_ready;
 static __thread int g_ld_active_glass_scope;
+
+/* Lock-free ring table propagating authoritative Dart-side glass scope from the
+ * UI thread (ld_observe_native_glass) to the Flutter Raster thread (glass_filter_hook.h). */
+#define LD_GLASS_FILTER_SCOPE_SLOTS 64u
+static uint64_t g_ld_filter_scope_ptr[LD_GLASS_FILTER_SCOPE_SLOTS];
+static uint32_t g_ld_filter_scope_val[LD_GLASS_FILTER_SCOPE_SLOTS];
+static uint32_t g_ld_filter_scope_next;
+
+static inline void ld_glass_filter_scope_put(uintptr_t filter, int scope)
+{
+    if (!filter || scope <= LD_GLASS_SCOPE_GLOBAL || scope >= LD_GLASS_SCOPE_COUNT) return;
+    uint64_t key = (uint64_t)filter;
+    for (uint32_t i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; i++) {
+        if (__atomic_load_n(&g_ld_filter_scope_ptr[i], __ATOMIC_RELAXED) == key) {
+            __atomic_store_n(&g_ld_filter_scope_val[i], (uint32_t)scope, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+    uint32_t slot = __atomic_fetch_add(&g_ld_filter_scope_next, 1u, __ATOMIC_RELAXED)
+                    & (LD_GLASS_FILTER_SCOPE_SLOTS - 1u);
+    __atomic_store_n(&g_ld_filter_scope_val[slot], (uint32_t)scope, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ld_filter_scope_ptr[slot], key, __ATOMIC_RELEASE);
+}
+
+static inline int ld_glass_filter_scope_lookup(uintptr_t filter)
+{
+    if (!filter) return LD_GLASS_SCOPE_GLOBAL;
+    uint64_t key = (uint64_t)filter;
+    for (uint32_t i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; i++) {
+        if (__atomic_load_n(&g_ld_filter_scope_ptr[i], __ATOMIC_ACQUIRE) == key) {
+            uint32_t v = __atomic_load_n(&g_ld_filter_scope_val[i], __ATOMIC_RELAXED);
+            if (v > (uint32_t)LD_GLASS_SCOPE_GLOBAL && v < (uint32_t)LD_GLASS_SCOPE_COUNT) {
+                return (int)v;
+            }
+        }
+    }
+    return LD_GLASS_SCOPE_GLOBAL;
+}
+
 static void ld_prepare_native_glass(void)
 {
-    static const unsigned char expected[32]={0x77,0xa3,0x90,0x1d,0x9d,0xf4,0x1d,0x0d,0x7d,0xb4,0x1a,0x09,0x25,0x0e,0xa1,0x62,0x70,0x52,0x22,0x5b,0xf8,0x66,0x1d,0x0c,0x99,0x2d,0x4d,0x66,0x8c,0xc1,0x5e,0x2b};
-    const char *path="/system_ext/lib64/libhyper_os_flutter.so";
-    unsigned char digest[32];struct stat st;
-    g_native_glass_engine_ready=!g_home_options.hook_safety_enabled ||
-        (stat(path,&st)==0 && st.st_size==18882704
-        && ld_sha256_region(path,0,18882704,digest) && !memcmp(digest,expected,32));
+    struct ld_hyper_engine_info eng;
+    g_native_glass_engine_ready = !g_home_options.hook_safety_enabled ||
+        (ld_hyper_engine_locate(&eng) && eng.elf_base != 0);
     ld_blog("native glass engine ready=%d safety=%d; sparse overrides=%llx; stock shaders/capture",
         g_native_glass_engine_ready,g_home_options.hook_safety_enabled,(unsigned long long)g_home_options.native_glass.mask);
 }
@@ -67,6 +103,7 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
     Dl_info info={0};
     if(!dladdr((void *)vt,&info) || !info.dli_fbase || vt<(uintptr_t)info.dli_fbase) return;
     if(strict && (!info.dli_fname || !strstr(info.dli_fname,"libhyper_os_flutter.so"))) return;
+    ld_glass_filter_scope_put(filter, scope);
     static uintptr_t verified_base;
     uintptr_t base=(uintptr_t)info.dli_fbase;
     if(strict && __atomic_load_n(&verified_base,__ATOMIC_ACQUIRE)!=base) {

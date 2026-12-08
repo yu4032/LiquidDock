@@ -100,6 +100,7 @@ final class GboardStockVisualAuthority {
             HookUtil.hook(addView, chain -> {
                 Object[] args = chain.getArgs().toArray(new Object[0]);
                 Object result = chain.proceed(args);
+                if (!hasActiveClaims) return result;
                 Object receiver = chain.getThisObject();
                 View child = args.length > 0 && args[0] instanceof View ? (View) args[0] : null;
                 if (receiver instanceof ViewGroup && child != null) {
