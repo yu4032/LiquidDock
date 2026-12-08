@@ -270,10 +270,10 @@ __attribute__((used)) static void ld_on_dock_execute_tx(struct ld_dart_context *
     int orient = ld_dock_orient_slot();
 
     /* Idempotency: never double-add if the exact same tx instance is re-executed. */
-    if (tx == s_last_tx && s_last_target_ty > 30.0 && fabs(ty - s_last_target_ty) < 0.01) {
+    if (tx == s_last_tx && s_last_target_ty > 0.01 && fabs(ty - s_last_target_ty) < 0.01) {
         return;
     }
-    if (is_laptop != s_last_laptop || orient != s_last_orient || ty < 1.0) {
+    if (is_laptop != s_last_laptop || orient != s_last_orient || ty <= 0.01) {
         s_last_laptop = is_laptop;
         s_last_orient = orient;
         s_last_tx = 0;
@@ -281,19 +281,22 @@ __attribute__((used)) static void ld_on_dock_execute_tx(struct ld_dart_context *
     }
 
     double extra = ld_dock_hide_extra_y();
-    /* Workstation taskbar stock hide ty is ~62 dp (Normal mode is ~130 dp), so gate
-     * at 30 dp rather than 75 dp while still excluding show (0 dp) and micro-bounces. */
-    if (extra <= 0.0 || ty < 30.0 || ty > 350.0) return;
-    if (s_last_target_ty > 30.0 && fabs(ty - s_last_target_ty) < 1.5) return;
-    double target_ty = fmin(ty + extra, 480.0);
+    /* Scale hide offset linearly across [0, base_hide] -> [0, base_hide + extra]
+     * so in-app drag-up/hide gestures remain strictly continuous with zero jump
+     * while still reaching full off-screen hide_ty + extra at rest. */
+    if (extra <= 0.0 || ty <= 0.01 || ty > 350.0) return;
+    double base_hide = is_laptop ? 62.0 : 120.0;
+    double ratio = ty / base_hide;
+    if (ratio > 1.0) ratio = 1.0;
+    double target_ty = fmin(ty + extra * ratio, 480.0);
     if (!isfinite(target_ty) || target_ty <= ty + 0.01) return;
     s_last_tx = tx;
     s_last_target_ty = target_ty;
     memcpy((void *)(tx + ty_off), &target_ty, sizeof target_ty);
     static unsigned logs;
     if (__atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 5) {
-        ld_blog("dock_hide_tx: laptop=%d orient=%d ty=%.1f->%.1f extra=%.1f",
-                is_laptop, orient, ty, target_ty, extra);
+        ld_blog("dock_hide_tx: laptop=%d orient=%d ty=%.1f->%.1f extra=%.1f ratio=%.2f",
+                is_laptop, orient, ty, target_ty, extra, ratio);
     }
 }
 __attribute__((used)) static void ld_observe_dock_container_height(struct ld_dart_context *c)
