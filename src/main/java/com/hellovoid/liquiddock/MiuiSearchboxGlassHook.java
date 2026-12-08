@@ -53,6 +53,7 @@ final class MiuiSearchboxGlassHook {
     }
 
     private static final class State implements View.OnAttachStateChangeListener,
+            View.OnLayoutChangeListener,
             MiuiSearchboxGlassSession.Listener {
         final ViewGroup background;
         final ViewGroup outputHost;
@@ -62,8 +63,6 @@ final class MiuiSearchboxGlassHook {
         final MiuiSearchboxGlassSession session;
         final MiuiSearchboxGlassView glassView;
         final boolean freshOnResume;
-        ViewTreeObserver observer;
-        ViewTreeObserver.OnPreDrawListener preDrawListener;
         boolean disposed;
 
         State(
@@ -88,30 +87,30 @@ final class MiuiSearchboxGlassHook {
 
         void attach() {
             background.addOnAttachStateChangeListener(this);
+            background.addOnLayoutChangeListener(this);
+            outputHost.addOnLayoutChangeListener(this);
             background.setBackgroundColor(Color.TRANSPARENT);
             outputHost.addView(glassView, contentIndex, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
-            ViewTreeObserver nextObserver = outputHost.getViewTreeObserver();
-            ViewTreeObserver.OnPreDrawListener listener = () -> {
-                if (!disposed) {
-                    session.updateGeometry();
-                    session.updateOutputGeometry(glassView);
-                }
-                return true;
-            };
-            if (nextObserver.isAlive()) {
-                nextObserver.addOnPreDrawListener(listener);
-                observer = nextObserver;
-                preDrawListener = listener;
-            }
             background.post(this::refreshVisible);
+        }
+
+        @Override
+        public void onLayoutChange(
+                View v, int left, int top, int right, int bottom,
+                int oldLeft, int oldTop, int oldRight, int oldBottom) {
+            if (!disposed) {
+                session.updateGeometry();
+                session.updateOutputGeometry(glassView);
+            }
         }
 
         void refreshVisible() {
             if (disposed || !background.isAttachedToWindow()) return;
             glassView.setAlpha(0f);
             session.updateGeometry();
+            session.updateOutputGeometry(glassView);
             session.reconcileRoot();
             session.requestFreshCapture();
             Api101Bridge.log(TAG + " visible freshness barrier requested");
@@ -154,13 +153,8 @@ final class MiuiSearchboxGlassHook {
             if (disposed) return;
             disposed = true;
             background.removeOnAttachStateChangeListener(this);
-            if (observer != null && preDrawListener != null) {
-                try {
-                    if (observer.isAlive()) observer.removeOnPreDrawListener(preDrawListener);
-                } catch (Throwable ignored) {}
-            }
-            observer = null;
-            preDrawListener = null;
+            background.removeOnLayoutChangeListener(this);
+            outputHost.removeOnLayoutChangeListener(this);
             synchronized (STATES) {
                 if (STATES.get(background) == this) STATES.remove(background);
             }
@@ -235,8 +229,9 @@ final class MiuiSearchboxGlassHook {
             Activity activity,
             Class<?> backgroundClass,
             Method blurEnabledMethod) {
-        ConfigReader reader = ConfigReader.load();
-        LiquidDockConfig config = LiquidDockConfig.from(reader);
+        ExternalGlassLiveConfigState.Snapshot snapshot = ExternalGlassLiveConfigState.currentSnapshot();
+        ConfigReader reader = snapshot.reader;
+        LiquidDockConfig config = snapshot.config;
         ThirdPartyGlassAppearance appearance =
                 MiuiSearchboxGlassPreferences.resolve(reader, config.glass);
         if (!config.enabled || !config.glass.enabled || !appearance.enabled) return;

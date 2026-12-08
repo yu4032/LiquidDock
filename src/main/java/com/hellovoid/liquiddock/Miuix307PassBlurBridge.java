@@ -459,11 +459,25 @@ final class Miuix307PassBlurBridge {
                 MainHook.log(TAG + " PassBlur detach callback failed: " + error));
     }
 
+    private static volatile Method cachedGetLayerIdMethod;
+    private static volatile boolean getLayerIdResolved;
+
     static int surfaceLayerId(SurfaceControl surface) {
         if (surface == null) return -1;
         try {
-            Method method = SurfaceControl.class.getDeclaredMethod("getLayerId");
-            method.setAccessible(true);
+            Method method = cachedGetLayerIdMethod;
+            if (!getLayerIdResolved) {
+                try {
+                    method = SurfaceControl.class.getDeclaredMethod("getLayerId");
+                    method.setAccessible(true);
+                    cachedGetLayerIdMethod = method;
+                } catch (Throwable ignored) {
+                    cachedGetLayerIdMethod = null;
+                } finally {
+                    getLayerIdResolved = true;
+                }
+            }
+            if (method == null) return -1;
             Object value = method.invoke(surface);
             return value instanceof Number ? ((Number) value).intValue() : -1;
         } catch (Throwable ignored) {

@@ -272,7 +272,8 @@ final class SystemUiGestureHandleFadeHook {
                     viewClass, "setAlpha", new Class<?>[]{float.class});
             DOMAIN.hookDynamic(setAlpha, chain -> {
                 Object[] args = chain.getArgs().toArray(new Object[0]);
-                if (!Boolean.TRUE.equals(OWN_ALPHA_WRITE.get())
+                if (viewClass.isInstance(chain.getThisObject())
+                        && !Boolean.TRUE.equals(OWN_ALPHA_WRITE.get())
                         && DOMAIN.isActive() && GestureHandleRuntimeState.isEnabled()
                         && SCENE.shouldHide()
                         && args.length >= 1 && args[0] instanceof Number) {
@@ -474,11 +475,19 @@ final class SystemUiGestureHandleFadeHook {
             if (!(typeObj instanceof Integer) || !(modeObj instanceof Integer)) continue;
             int activityType = (Integer) typeObj;
             int mode = (Integer) modeObj;
-            boolean opening = (mode == 1 || mode == 3);
-            boolean closing = (mode == 2 || mode == 4);
-            if (activityType == 2 && opening) {
+            // WindowManager.TRANSIT_OPEN(1)/TO_FRONT(3), TRANSIT_CLOSE(2)/TO_BACK(4)
+            // WindowConfiguration.ACTIVITY_TYPE_STANDARD(1), ACTIVITY_TYPE_HOME(2)
+            final int transitOpen = 1;
+            final int transitClose = 2;
+            final int transitToFront = 3;
+            final int transitToBack = 4;
+            final int activityStandard = 1;
+            final int activityHome = 2;
+            boolean opening = (mode == transitOpen || mode == transitToFront);
+            boolean closing = (mode == transitClose || mode == transitToBack);
+            if (activityType == activityHome && opening) {
                 homeOpening = true;
-            } else if (activityType == 1) {
+            } else if (activityType == activityStandard) {
                 if (opening) appOpening = true;
                 if (closing) appClosing = true;
             }

@@ -188,55 +188,6 @@ static bool ld_icon_is_hotseat_owner(struct ld_dart_context *c, uintptr_t owner)
 
 static bool ld_icon_owner_allowed(uint32_t cid);
 
-static void ld_call_dart_2(struct ld_dart_context *c, uintptr_t fn, uintptr_t arg1, uintptr_t arg2)
-{
-    if (!c || !fn || !arg1 || !arg2) return;
-    volatile uint64_t call_args[4] = { (uint64_t)(uintptr_t)c->x, fn, arg1, arg2 };
-    register volatile uint64_t *r_args __asm__("x9") = call_args;
-    __asm__ volatile(
-        "stp x19, x20, [sp, #-16]!\n"
-        "stp x21, x22, [sp, #-16]!\n"
-        "stp x23, x24, [sp, #-16]!\n"
-        "stp x25, x26, [sp, #-16]!\n"
-        "stp x27, x28, [sp, #-16]!\n"
-        "stp x29, x30, [sp, #-16]!\n"
-        "stp d8,  d9,  [sp, #-16]!\n"
-        "stp d10, d11, [sp, #-16]!\n"
-        "stp d12, d13, [sp, #-16]!\n"
-        "stp d14, d15, [sp, #-16]!\n"
-        "ldr x10, [%[a], #0]\n"
-        "sub x15, sp, #64\n"
-        "ldp x19, x20, [x10, #152]\n"
-        "ldp x21, x22, [x10, #168]\n"
-        "ldp x23, x24, [x10, #184]\n"
-        "ldp x25, x26, [x10, #200]\n"
-        "ldp x27, x28, [x10, #216]\n"
-        "ldr x29, [x10, #232]\n"
-        "ldr x16, [%[a], #8]\n"
-        "ldr x1,  [%[a], #16]\n"
-        "ldr x2,  [%[a], #24]\n"
-        "blr x16\n"
-        "ldp d14, d15, [sp], #16\n"
-        "ldp d12, d13, [sp], #16\n"
-        "ldp d10, d11, [sp], #16\n"
-        "ldp d8,  d9,  [sp], #16\n"
-        "ldp x29, x30, [sp], #16\n"
-        "ldp x27, x28, [sp], #16\n"
-        "ldp x25, x26, [sp], #16\n"
-        "ldp x23, x24, [sp], #16\n"
-        "ldp x21, x22, [sp], #16\n"
-        "ldp x19, x20, [sp], #16\n"
-        : [a] "+r"(r_args)
-        :
-        : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8",
-          "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
-          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
-          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
-          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
-          "memory", "cc"
-    );
-}
-
 enum { LD_HOTSEAT_RX_MAX = 128 };
 struct ld_hotseat_rx_entry {
     uintptr_t rx;
@@ -323,27 +274,6 @@ static void ld_call_dart_2_gc_safe(uintptr_t fn, uintptr_t arg1, uintptr_t arg2,
           "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
           "memory", "cc"
     );
-}
-
-static int ld_icon_refresh_cached_rx(struct ld_dart_context *c)
-{
-    if (!g_getstream_add_rt) return 0;
-    int refreshed = 0;
-    for (int i = 0; i < LD_HOTSEAT_RX_MAX; i++) {
-        uintptr_t rx = g_hotseat_rx_cache[i].rx;
-        if (!rx) continue;
-        if (ld_icon_owner_class_id(rx) != g_hotseat_rx_cache[i].rx_cid) {
-            g_hotseat_rx_cache[i].rx = 0;
-            continue;
-        }
-        uintptr_t subject = ld_heap_pointer(c, rx, g_off_rx_subject);
-        uintptr_t val = ld_heap_pointer(c, rx, g_off_rx_val);
-        if (!subject || !val) continue;
-        if (ld_icon_owner_class_id(subject) != g_hotseat_rx_cache[i].subj_cid) continue;
-        ld_call_dart_2(c, g_getstream_add_rt, subject, val);
-        refreshed++;
-    }
-    return refreshed;
 }
 
 __attribute__((used)) static void ld_icon_refresh_cached_rx_from_regs(const uint64_t *regs)
@@ -438,7 +368,6 @@ __attribute__((used)) static void ld_icon_record_dock_size(struct ld_dart_contex
     if (prev > 1.0 && fabs(d - prev) > 0.25) {
         __atomic_store_n(&g_dock_size_dirty, 1u, __ATOMIC_RELEASE);
     }
-    (void)ld_icon_refresh_cached_rx;
 }
 
 /* Owner class of the workspace icon host. Known IDs serve as fallback while

@@ -129,35 +129,37 @@ final class SystemUiHandleMenuGlassHook {
             log("MIUI captionMenu hook unavailable: " + error);
         }
 
-        try {
-            HookUtil.hookMethod(
-                    LayoutInflater.class,
-                    "inflate",
-                    new Class<?>[]{int.class, ViewGroup.class},
-                    chain -> {
-                        Object[] args = chain.getArgs().toArray(new Object[0]);
-                        LayoutInflater inflater = chain.getThisObject() instanceof LayoutInflater
-                                ? (LayoutInflater) chain.getThisObject()
-                                : null;
-                        int resourceId = args.length > 0 && args[0] instanceof Integer
-                                ? (Integer) args[0]
-                                : 0;
-                        boolean target = isTargetHandleMenuLayout(inflater, resourceId);
-                        Object result = chain.proceed(args);
-                        try {
-                            if (target && result instanceof View) {
-                                View root = (View) result;
-                                observeMenu(root, null, false, Float.NaN);
+        if (installedCount == 0) {
+            try {
+                HookUtil.hookMethod(
+                        LayoutInflater.class,
+                        "inflate",
+                        new Class<?>[]{int.class, ViewGroup.class},
+                        chain -> {
+                            Object[] args = chain.getArgs().toArray(new Object[0]);
+                            LayoutInflater inflater = chain.getThisObject() instanceof LayoutInflater
+                                    ? (LayoutInflater) chain.getThisObject()
+                                    : null;
+                            int resourceId = args.length > 0 && args[0] instanceof Integer
+                                    ? (Integer) args[0]
+                                    : 0;
+                            boolean target = isTargetHandleMenuLayout(inflater, resourceId);
+                            Object result = chain.proceed(args);
+                            try {
+                                if (target && result instanceof View) {
+                                    View root = (View) result;
+                                    observeMenu(root, null, false, Float.NaN);
+                                }
+                            } catch (Throwable error) {
+                                log("AOSP HandleMenu observation failed; original result preserved: "
+                                        + error);
                             }
-                        } catch (Throwable error) {
-                            log("AOSP HandleMenu observation failed; original result preserved: "
-                                    + error);
-                        }
-                        return result;
-                    });
-            installedCount++;
-        } catch (Throwable error) {
-            log("AOSP HandleMenu hook unavailable: " + error);
+                            return result;
+                        });
+                installedCount++;
+            } catch (Throwable error) {
+                log("AOSP HandleMenu hook unavailable: " + error);
+            }
         }
 
         installed = installedCount > 0;
@@ -167,13 +169,18 @@ final class SystemUiHandleMenuGlassHook {
         }
     }
 
+    private static volatile int cachedHandleMenuLayoutId = -1;
+
     private static boolean isTargetHandleMenuLayout(LayoutInflater inflater, int resourceId) {
         if (inflater == null || resourceId == 0) return false;
+        int cached = cachedHandleMenuLayoutId;
+        if (cached > 0) return resourceId == cached;
+        if (cached == 0) return false;
         try {
             Resources resources = inflater.getContext().getResources();
-            return SYSTEM_UI_PACKAGE.equals(resources.getResourcePackageName(resourceId))
-                    && "layout".equals(resources.getResourceTypeName(resourceId))
-                    && HANDLE_MENU_LAYOUT.equals(resources.getResourceEntryName(resourceId));
+            int id = resources.getIdentifier(HANDLE_MENU_LAYOUT, "layout", SYSTEM_UI_PACKAGE);
+            cachedHandleMenuLayoutId = id;
+            return id != 0 && resourceId == id;
         } catch (Throwable ignored) {
             return false;
         }

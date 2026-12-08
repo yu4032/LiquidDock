@@ -385,11 +385,9 @@ static void *g_dp_bg_orig __attribute__((used));
 
 __attribute__((used)) static void ld_dp_bg_cb(struct ld_dart_context *c)
 {
-    /* Most users leave divider customization off; avoid mutexes and stats
-     * on every box/background paint. The inotify poller publishes config updates. */
+    /* Fast lock-free rejections before taking g_dp_cfg_lock: most paints are
+     * non-divider BoxDecorations. */
     if (!__atomic_load_n(&g_dp_enabled_fast, __ATOMIC_ACQUIRE)) return;
-    struct ld_dp_cfg cfg = ld_dp_cfg_snapshot();
-    if (!cfg.enabled) return;
     if (!__atomic_load_n(&g_dp_const_color, __ATOMIC_ACQUIRE)) return;
     uintptr_t heap = (uintptr_t)((uint64_t)c->x[28] << 32);
     uintptr_t painter = (uintptr_t)c->x[1] & ~(uintptr_t)1;
@@ -398,9 +396,11 @@ __attribute__((used)) static void ld_dp_bg_cb(struct ld_dart_context *c)
     double h = ld_dp_ldd(rectp + 32) - ld_dp_ldd(rectp + 16);
     if (!(w > 0.0 && w <= 3.0 && h >= 18.0 && h <= 90.0)) return;
     if (!ld_dp_is_divider(painter, heap)) return;
+    struct ld_dp_cfg cfg = ld_dp_cfg_snapshot();
+    if (!cfg.enabled) return;
     unsigned n = __atomic_fetch_add(&g_dp_hits, 1u, __ATOMIC_RELAXED);
     if (n < 3u) ld_blog("divider: hit #%u painter=%p", n + 1u, (void *)painter);
-    ld_dp_apply_rect((uintptr_t)c->x[3] & ~(uintptr_t)1, &cfg);
+    ld_dp_apply_rect(rectp, &cfg);
     ld_dp_apply_color(painter, heap, &cfg);
 }
 

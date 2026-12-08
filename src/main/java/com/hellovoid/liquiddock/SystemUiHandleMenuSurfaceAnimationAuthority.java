@@ -106,6 +106,10 @@ final class SystemUiHandleMenuSurfaceAnimationAuthority {
     private static int stableLayerId(SurfaceControl surface) {
         if (surface == null) return -1;
         try {
+            int id = Miuix307PassBlurBridge.surfaceLayerId(surface);
+            if (id >= 0) return id;
+        } catch (Throwable ignored) {}
+        try {
             String label = String.valueOf(surface);
             int hash = label.lastIndexOf('#');
             int end = hash >= 0 ? label.indexOf(')', hash) : -1;
@@ -113,11 +117,7 @@ final class SystemUiHandleMenuSurfaceAnimationAuthority {
                 return Integer.parseInt(label.substring(hash + 1, end));
             }
         } catch (Throwable ignored) {}
-        try {
-            return Miuix307PassBlurBridge.surfaceLayerId(surface);
-        } catch (Throwable ignored) {
-            return -1;
-        }
+        return -1;
     }
 
     private static void safeLog(String message, Throwable error) {

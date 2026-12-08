@@ -111,7 +111,8 @@ final class MiuiSearchboxGlassSession implements RootPassBlurBackend.Consumer {
 
         float density = root.getResources().getDisplayMetrics().density;
         LiquidDockConfig.Glass scopedGlass = ScopedGlassOptics.resolve(
-                ConfigReader.load(), glassConfig, ScopedGlassOptics.SEARCHBOX);
+                ExternalGlassLiveConfigState.currentSnapshot().reader,
+                glassConfig, ScopedGlassOptics.SEARCHBOX);
         Miuix307PrismalMaterial.Params optical = scopedGlass != null
                 ? Miuix307PrismalMaterial.fromConfig(scopedGlass, density)
                 : Miuix307PrismalMaterial.defaults(density);
@@ -152,7 +153,8 @@ final class MiuiSearchboxGlassSession implements RootPassBlurBackend.Consumer {
         PrismalParams next = ThirdPartyPrismalParams.apply(
                 Miuix307PrismalAdapter.toPortable(
                         Miuix307PrismalMaterial.fromConfig(
-                                ScopedGlassOptics.resolve(ConfigReader.load(), glass,
+                                ScopedGlassOptics.resolve(
+                                        ExternalGlassLiveConfigState.currentSnapshot().reader, glass,
                                         ScopedGlassOptics.SEARCHBOX), density)), appearance);
         boolean blurChanged = Float.compare(appliedBlur, next.blurRadiusPx) != 0;
         appliedBlur = next.blurRadiusPx;

@@ -432,6 +432,7 @@ final class SecurityCenterSidebarCommandBridge {
             HookUtil.hook(performClick, chain -> {
                 Object owner = chain.getThisObject();
                 boolean sidebarRoot = owner instanceof ViewGroup
+                        && !(((ViewGroup) owner).getParent() instanceof View)
                         && containsTurboLayout((ViewGroup) owner, turboLayoutClass);
                 Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
                 if (sidebarRoot) {
@@ -500,10 +501,16 @@ final class SecurityCenterSidebarCommandBridge {
         }
     }
 
+    private static volatile Field cachedMiuiFlagsField;
+
     private static void ensureClickPassDownBit(WindowManager.LayoutParams layoutParams)
             throws ReflectiveOperationException {
-        Field miuiFlags = WindowManager.LayoutParams.class.getDeclaredField("miuiFlags");
-        miuiFlags.setAccessible(true);
+        Field miuiFlags = cachedMiuiFlagsField;
+        if (miuiFlags == null) {
+            miuiFlags = WindowManager.LayoutParams.class.getDeclaredField("miuiFlags");
+            miuiFlags.setAccessible(true);
+            cachedMiuiFlagsField = miuiFlags;
+        }
         int flags = miuiFlags.getInt(layoutParams);
         if ((flags & MIUI_FLAG_CLICK_PASS_DOWN) == 0) {
             miuiFlags.setInt(layoutParams, flags | MIUI_FLAG_CLICK_PASS_DOWN);
