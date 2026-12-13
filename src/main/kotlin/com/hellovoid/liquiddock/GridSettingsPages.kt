@@ -245,6 +245,17 @@ internal fun GridBasicsPage(
                 )
             }
         }
+        item(key = "grid-folder-swipe-page-enabled") {
+            SettingsCard {
+                BooleanSetting(
+                    prefs,
+                    ConfigSchema.Grid.FOLDER_SWIPE_PAGE_ENABLED,
+                    "大文件夹滑动翻页",
+                    "在 2×2 及以上的多页大文件夹上左右滑动翻页，单页文件夹不受影响；重启桌面生效",
+                    masterEnabled,
+                )
+            }
+        }
         item(key = "grid-folder-preview-inset") {
             SettingsCard {
                 IntSetting(

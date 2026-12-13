@@ -12,7 +12,7 @@ __attribute__((used)) static int ld_w1x1_on_is_valid(struct ld_dart_context *c)
     if (cid) g_w1x1_size_adapt_cid = cid;
     if (widget && (widget & 1) && widget != c->x[22]) {
         int is_1x1 = 0;
-        g_w1x1_last_widget = widget;
+        g_w1x1_last_widget_id = ld_heap_i64(widget, g_ld_off.item_id);
         g_w1x1_last_valid = ld_w1x1_is_toggle_target(c, widget, &is_1x1);
         g_w1x1_last_is_1x1 = is_1x1;
     }
@@ -28,7 +28,7 @@ __attribute__((used)) static int ld_w1x1_on_support(struct ld_dart_context *c)
     int is_1x1 = 0;
     int match = ld_w1x1_is_toggle_target(c, widget, &is_1x1);
     if (match) {
-        g_w1x1_last_widget = widget;
+        g_w1x1_last_widget_id = ld_heap_i64(widget, g_ld_off.item_id);
         g_w1x1_last_valid = 1;
         g_w1x1_last_is_1x1 = is_1x1;
         c->x[0] = c->x[22] + 0x20; /* Dart TRUE */
@@ -41,7 +41,7 @@ __attribute__((used)) static int ld_w1x1_on_support(struct ld_dart_context *c)
         int64_t sy = ld_heap_i64(widget, g_ld_off.item_span_y);
         if (sx == 2 && sy == 2) {
             int native_ok = ld_w1x1_native_supports_resize(c, c->x[1], widget);
-            g_w1x1_last_widget = widget;
+            g_w1x1_last_widget_id = ld_heap_i64(widget, g_ld_off.item_id);
             if (!native_ok) {
                 g_w1x1_last_valid = 1;
                 g_w1x1_last_is_1x1 = LD_WRESIZE_2X2_TO_4X4;
@@ -87,11 +87,8 @@ __attribute__((used)) static int ld_w1x1_on_title(struct ld_dart_context *c)
     uintptr_t item = c->x[1];
     uint32_t cid = ld_dart_cid(item);
     if (!cid || cid != g_w1x1_size_adapt_cid) return 0;
-    int is_1x1 = 0;
-    if (!ld_w1x1_is_toggle_target(c, g_w1x1_last_widget, &is_1x1)) {
-        if (!g_w1x1_last_valid) return 0;
-        is_1x1 = g_w1x1_last_is_1x1;
-    }
+    if (!g_w1x1_last_valid) return 0;
+    int is_1x1 = g_w1x1_last_is_1x1;
 
     if (g_orig_w1x1_title) {
         uint64_t args[8] = { 0, c->x[1], c->x[2], 0, 0, 0, 0, 0 };
@@ -115,11 +112,8 @@ __attribute__((used)) static int ld_w1x1_on_menu_item_build(struct ld_dart_conte
     if (!widget || widget == c->x[22]) return 0;
     uint32_t title_comp = ld_heap_u32(widget, 0xf);
     if (title_comp != g_w1x1_stock_title_comp) return 0;
-    int is_1x1 = 0;
-    if (!ld_w1x1_is_toggle_target(c, g_w1x1_last_widget, &is_1x1)) {
-        if (!g_w1x1_last_valid) return 0;
-        is_1x1 = g_w1x1_last_is_1x1;
-    }
+    if (!g_w1x1_last_valid) return 0;
+    int is_1x1 = g_w1x1_last_is_1x1;
     uintptr_t s = ld_w1x1_make_dart_string(c, is_1x1);
     if (s && (s & 1) && !ld_dart_is_ro_addr(widget)) {
         uint32_t s_comp = (uint32_t)(s & 0xFFFFFFFFu);
@@ -149,7 +143,7 @@ __attribute__((used)) static int ld_w1x1_on_item_click(struct ld_dart_context *c
     int is_1x1 = 0;
     if (!ld_w1x1_resolve_toggle_mode(c, widget, &is_1x1)) return 0;
     uintptr_t ws_ctrl = g_w1x1_ws_ctrl;
-    if (!ws_ctrl || !g_w1x1_rt[LD_W1X1_I_ON_ITEM_CLICK] ||
+    if (!ws_ctrl || (ws_ctrl & 7u) != 1u || !g_w1x1_rt[LD_W1X1_I_ON_ITEM_CLICK] ||
         (g_w1x1_ws_ctrl_cid && ld_dart_cid(ws_ctrl) != g_w1x1_ws_ctrl_cid)) {
         ld_blog("widget 1x1 onItemClick: ws_ctrl=%#lx invalid (cid=%u)",
                 (unsigned long)ws_ctrl, (unsigned)g_w1x1_ws_ctrl_cid);

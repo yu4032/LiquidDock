@@ -268,7 +268,7 @@ static void ld_install_os4_glass(const struct native_api *api,const ld_lib_info 
         ld_blog("OS4 PassBlur gate unavailable: passblur_target was not published");
     }
     if(ready && g_home_options.glass_observers_present) {
-        for(size_t i=0;i<4;i++) {
+        for(size_t i=0;i<3;i++) {
             uint64_t v=g_home_options.glass_obs_vaddr[i];
             uint64_t len=g_home_options.glass_obs_size[i];
             if(!ld_vaddr_to_runtime(lib,(uintptr_t)v,&pipeline[i])
@@ -471,14 +471,14 @@ static void ld_install_os4_glass(const struct native_api *api,const ld_lib_info 
             g_widget_corner_hook_installed = true;
         }
     }
-    const char *label[4]={"Dock.light","Dock.dark","ImageFilter.glass","LightConfig.applyTo"};
-    void *wrapper[4]={(void *)repl_os4_trace_light,(void *)repl_os4_trace_dark,
-        (void *)repl_os4_trace_filter,(void *)repl_os4_trace_apply};
-    void **original[4]={&g_os4_trace_light_original,&g_os4_trace_dark_original,
-        &g_os4_trace_filter_original,&g_os4_trace_apply_original};
+    const char *label[3]={"Dock.light","Dock.dark","ImageFilter.glass"};
+    void *wrapper[3]={(void *)repl_os4_trace_light,(void *)repl_os4_trace_dark,
+        (void *)repl_os4_trace_filter};
+    void **original[3]={&g_os4_trace_light_original,&g_os4_trace_dark_original,
+        &g_os4_trace_filter_original};
     if(!g_home_options.glass_observers_present)
         ld_blog("OS4 glass pipeline unavailable: observer addresses not published");
-    for(size_t i=0;i<4 && g_home_options.glass_observers_present;i++) {
+    for(size_t i=0;i<3 && g_home_options.glass_observers_present;i++) {
         if(!pipeline_verified[i]) {
             ld_blog("OS4 glass pipeline skipped %s: complete AOT body mismatch",label[i]);
             continue;

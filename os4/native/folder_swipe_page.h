@@ -1,0 +1,1103 @@
+/* ColorOS-style horizontal swipe paging for HyperOS 4 big folders (>= 2x2).
+ *
+ * Architecture (100% Dart UI thread, dynamic offset/CID decode, zero raw-pointer GC hazard):
+ *   1. Data slicing:
+ *      - Hook FolderIconGetxController.runLoadAction & createView (pre/post TLS scope).
+ *      - Hook FolderInfoModel.getRealContentCount (post: subtract page_offset when in scope).
+ *      - Hook FolderLayoutStrategy.updateFolderItemsCount (post: learn large_icon_num from
+ *        previewItemInfos big_mask so 2x2Grid4, 2x2Grid9, 4x2Grid10, 4x2Grid18, and any
+ *        future >= 2x2 strategy work automatically; single-page folders stay untouched).
+ *      - Hook ShortcutsAdapter.getItem (pre: add page_offset to index when in scope).
+ *      Because HyperOS renders preview icons and click handlers directly from the items
+ *      loaded by runLoadAction / createView, tapping any icon on Page 1+ launches the exact
+ *      right app natively, and the last page automatically promotes the bottom-right slot
+ *      from a 2x2 mini-thumbnail to full-size clickable icons.
+ *   2. Gesture interception:
+ *      - Hook GestureBinding._handlePointerEventImmediately (LD_DART_ROUTED_OBSERVER).
+ *      - Hit-test PointerDownEvent(x, y) against visible multi-page >= 2x2 folders on the
+ *        active workspace screenId using live GridConfig (originX, originY, cellW, cellH).
+ *      - On horizontal drag beyond slop (12 dp) in a valid page direction, lock the gesture,
+ *        call GestureBinding.cancelPointer(binding, pointer) so Workspace PageView stops
+ *        scrolling immediately, and swallow subsequent Move/Up events.
+ *      - Edge swipes (Page 0 swiping right, or Last Page swiping left) pass straight through
+ *        to Workspace PageView so normal desktop page flipping stays seamless.
+ *      - On PointerUpEvent beyond commit threshold (24 dp), advance/retreat current_page and
+ *        invoke FolderIconGetxController.runLoadAction(ctrl, predictBool) on the Dart UI thread.
+ */
+#ifndef LD_FOLDER_SWIPE_PAGE_H
+#define LD_FOLDER_SWIPE_PAGE_H
+
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+#include "bootlog.h"
+#include "dart_field_offsets.h"
+#include "dart_heap.h"
+#include "dart_observer.h"
+#include "executable_range.h"
+#include "folder_layout_sync.h"
+#include "home_margins.h"
+#include "workstation.h"
+
+#define LD_FSP_MAX_FOLDERS 64
+#define LD_FSP_MAX_STRATS  16
+
+struct ld_fsp_folder {
+    int valid;
+    int64_t folder_id;
+    int64_t screen_id;
+    int cell_x, cell_y;
+    int span_x, span_y;
+    int container;
+    uint32_t strat_cid;
+    int large_icon_num;
+    int total_count;
+    int page_count;
+    int current_page;
+    uintptr_t ctrl_hint; /* Verified via ctrl_cid + model_cid + model.id == folder_id before use. */
+};
+
+struct ld_fsp_strat_cap {
+    int valid;
+    uint32_t cid;
+    int large_icon_num;
+};
+
+static struct ld_fsp_folder g_fsp_folders[LD_FSP_MAX_FOLDERS] __attribute__((used));
+static struct ld_fsp_strat_cap g_fsp_strats[LD_FSP_MAX_STRATS] __attribute__((used));
+
+static volatile int g_fsp_enabled __attribute__((used));
+static int g_fsp_installed __attribute__((used));
+static int g_fsp_hooks_count __attribute__((used));
+static volatile int64_t g_fsp_cur_screen_id __attribute__((used)) = -1;
+
+/* Dynamically decoded offsets & CIDs. */
+static unsigned g_fsp_model_off __attribute__((used));
+static unsigned g_fsp_strat_off __attribute__((used));
+static unsigned g_fsp_predict_off __attribute__((used));
+static unsigned g_fsp_pos_off __attribute__((used));
+static unsigned g_fsp_ptr_off __attribute__((used));
+static uint32_t g_fsp_cid_down_a __attribute__((used));
+static uint32_t g_fsp_cid_down_b __attribute__((used));
+static uint32_t g_fsp_cid_up_a __attribute__((used));
+static uint32_t g_fsp_cid_up_b __attribute__((used));
+static uint32_t g_fsp_cid_cancel_a __attribute__((used));
+static uint32_t g_fsp_cid_cancel_b __attribute__((used));
+static uint32_t g_fsp_ctrl_cid __attribute__((used));
+static uint32_t g_fsp_model_cid __attribute__((used));
+static uint32_t g_fsp_ws_ctrl_cid __attribute__((used));
+static uintptr_t g_fsp_ws_ctrl_hint __attribute__((used));
+static uint32_t g_fsp_lws_ctrl_cid __attribute__((used));
+static uintptr_t g_fsp_lws_ctrl_hint __attribute__((used));
+static unsigned g_fsp_ws_list_off __attribute__((used));
+static unsigned g_fsp_ws_idx_off __attribute__((used));
+static unsigned g_fsp_lws_list_off __attribute__((used));
+static unsigned g_fsp_lws_idx_off __attribute__((used));
+static unsigned g_fsp_rx_list_val_off __attribute__((used));
+static unsigned g_fsp_rx_int_val_off __attribute__((used));
+static unsigned g_fsp_singl_ft_off __attribute__((used));
+static unsigned g_fsp_dep_off __attribute__((used));
+static unsigned g_fsp_edit_editing_off __attribute__((used));
+static unsigned g_fsp_edit_quick_off __attribute__((used));
+static unsigned g_fsp_edit_menu_off __attribute__((used));
+static uintptr_t g_fsp_edit_ctrl_hint __attribute__((used));
+static uint32_t g_fsp_edit_ctrl_cid __attribute__((used));
+
+/* Hook originals & callable targets. */
+static void *g_orig_fsp_run_load __attribute__((used));
+static void *g_orig_fsp_create_view __attribute__((used));
+static void *g_orig_fsp_get_count __attribute__((used));
+static void *g_orig_fsp_get_item __attribute__((used));
+static void *g_orig_fsp_direct_idx __attribute__((used));
+static void *g_orig_fsp_inline_idx __attribute__((used));
+static void *g_orig_fsp_inline_idx2 __attribute__((used));
+static void *g_orig_fsp_handle_pointer __attribute__((used));
+static void *g_orig_fsp_ws_screen_id __attribute__((used));
+static void *g_orig_fsp_lws_screen_id __attribute__((used));
+static void *g_orig_fsp_update_items_count __attribute__((used));
+static void *g_orig_fsp_anim_normal __attribute__((used));
+static void *g_orig_fsp_anim_reset __attribute__((used));
+static void *g_orig_fsp_anim_target_x __attribute__((used));
+static void *g_orig_fsp_stack_paint __attribute__((used));
+static volatile uint64_t g_fsp_clip_until_ms __attribute__((used));
+static volatile int64_t g_fsp_clip_folder_id __attribute__((used));
+static unsigned g_fsp_stack_clip_off __attribute__((used));
+static unsigned g_fsp_stack_ovf_off __attribute__((used));
+static unsigned g_fsp_box_size_off __attribute__((used));
+static unsigned g_fsp_clip_none_pp_off __attribute__((used));
+static uint32_t g_fsp_clip_hard_edge __attribute__((used));
+static void *g_orig_fsp_anim_alpha_join __attribute__((used));
+static void *g_orig_fsp_has_empty_slot __attribute__((used));
+static void *g_orig_fsp_value_to __attribute__((used));
+static uintptr_t g_fn_fsp_alpha_alloc __attribute__((used));
+static int32_t g_fsp_alpha_ctx_fp_off __attribute__((used));
+static uintptr_t g_fn_fsp_run_load __attribute__((used));
+static uintptr_t g_fn_fsp_cancel_pointer __attribute__((used));
+static uintptr_t g_fn_fsp_anim_normal __attribute__((used));
+static uintptr_t g_fn_fsp_value_set __attribute__((used));
+
+/* TLS scope for active FolderIconGetxController.runLoadAction / createView. */
+static __thread int g_fsp_tls_depth;
+static __thread int g_fsp_tls_offset;
+static __thread int g_fsp_tls_total_count;
+static __thread int g_fsp_tls_folder_idx = -1;
+static __thread uintptr_t g_fsp_tls_strat;
+static __thread int g_fsp_anim_in_scope;
+static __thread int g_fsp_anim_depth;
+static __thread int g_fsp_anim_instant;
+static __thread int g_fsp_anim_alpha_done;
+static __thread double g_fsp_anim_dx;
+static __thread double g_fsp_anim_alpha = -1.0;
+static __thread int g_fsp_anim_in_flip;
+static __thread int g_fsp_anim_enter_slide;
+static __thread int g_fsp_anim_flip_dir;
+static int64_t g_fsp_expect_self_cancel_ptr = -1;
+
+/* Active touch gesture state (Dart UI thread only). */
+enum {
+    LD_FSP_GEST_IDLE = 0,
+    LD_FSP_GEST_PENDING = 1,
+    LD_FSP_GEST_LOCKED = 2,
+    LD_FSP_GEST_REJECTED = 3,
+};
+
+static struct {
+    int state;
+    int64_t pointer;
+    int64_t folder_id;
+    int64_t down_ns;
+    double down_x;
+    double down_y;
+    double last_x;
+} g_fsp_gest;
+
+static inline int64_t ld_fsp_mono_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+__attribute__((naked, used)) static void ld_fsp_return_null(void)
+{
+    __asm__ volatile("mov x0, x22\n\tret\n\t");
+}
+
+static inline uint32_t ld_fsp_obj_cid(uintptr_t obj)
+{
+    uint32_t hdr = 0;
+    if (!(obj & 1u) || obj < 0x100000u) return 0u;
+    if (!ld_read_heap(obj - 1u, &hdr, sizeof hdr)) return 0u;
+    return (hdr >> 12) & 0xfffffu;
+}
+
+static int ld_fsp_lookup_strat_cap(uint32_t cid)
+{
+    if (!cid) return 0;
+    for (int i = 0; i < LD_FSP_MAX_STRATS; i++) {
+        if (g_fsp_strats[i].valid && g_fsp_strats[i].cid == cid) {
+            return g_fsp_strats[i].large_icon_num;
+        }
+    }
+    return 0;
+}
+
+static void ld_fsp_record_strat_cap(uint32_t cid, int large_icon_num)
+{
+    if (!cid || large_icon_num < 2 || large_icon_num > 30) return;
+    int free_idx = -1;
+    for (int i = 0; i < LD_FSP_MAX_STRATS; i++) {
+        if (g_fsp_strats[i].valid && g_fsp_strats[i].cid == cid) {
+            g_fsp_strats[i].large_icon_num = large_icon_num;
+            return;
+        }
+        if (!g_fsp_strats[i].valid && free_idx < 0) free_idx = i;
+    }
+    int slot = (free_idx >= 0) ? free_idx : 0;
+    g_fsp_strats[slot].valid = 1;
+    g_fsp_strats[slot].cid = cid;
+    g_fsp_strats[slot].large_icon_num = large_icon_num;
+}
+
+static void ld_fsp_recompute_pages(struct ld_fsp_folder *f)
+{
+    if (!f) return;
+    if (f->span_x < 2 || f->span_y < 2 || f->large_icon_num < 2) {
+        f->page_count = 1;
+        f->current_page = 0;
+        return;
+    }
+    int single_cap = f->large_icon_num + 1;
+    if (f->total_count <= single_cap) {
+        f->page_count = 1;
+        f->current_page = 0;
+        return;
+    }
+    int extra = f->total_count - single_cap;
+    int pages = 1 + (extra + f->large_icon_num - 1) / f->large_icon_num;
+    if (pages < 1) pages = 1;
+    if (pages > 32) pages = 32;
+    f->page_count = pages;
+    if (f->current_page < 0) f->current_page = 0;
+    if (f->current_page >= pages) f->current_page = pages - 1;
+}
+
+static int ld_fsp_find_or_alloc_folder(int64_t folder_id)
+{
+    if (folder_id <= 0) return -1;
+    int free_idx = -1;
+    for (int i = 0; i < LD_FSP_MAX_FOLDERS; i++) {
+        if (g_fsp_folders[i].valid && g_fsp_folders[i].folder_id == folder_id) return i;
+        if (!g_fsp_folders[i].valid && free_idx < 0) free_idx = i;
+    }
+    int slot = (free_idx >= 0) ? free_idx : 0;
+    memset(&g_fsp_folders[slot], 0, sizeof g_fsp_folders[slot]);
+    g_fsp_folders[slot].valid = 1;
+    g_fsp_folders[slot].folder_id = folder_id;
+    g_fsp_folders[slot].page_count = 1;
+    return slot;
+}
+
+static int ld_fsp_find_folder(int64_t folder_id)
+{
+    if (folder_id <= 0) return -1;
+    for (int i = 0; i < LD_FSP_MAX_FOLDERS; i++) {
+        if (g_fsp_folders[i].valid && g_fsp_folders[i].folder_id == folder_id) return i;
+    }
+    return -1;
+}
+
+/* --- Dynamic Decoders --- */
+
+#include "folder_swipe_decode.h"
+
+static void ld_fsp_enter_load(struct ld_ws_ctx *c)
+{
+    if (!c) return;
+    uintptr_t ctrl = (uintptr_t)c->x[1];
+    uintptr_t null_obj = (uintptr_t)c->x[22];
+    uint64_t x28 = c->x[28];
+    if (!(ctrl & 1u) || ctrl == null_obj || !g_fsp_model_off || !g_fsp_strat_off) {
+        g_fsp_tls_depth++;
+        return;
+    }
+
+    uint32_t mw = 0, sw = 0;
+    uintptr_t model = 0, strat = 0;
+    if (ld_read_heap(ctrl + g_fsp_model_off, &mw, sizeof mw) && (mw & 1u) && mw >= 0x100000u) {
+        model = (uintptr_t)mw + (uintptr_t)(x28 << 32);
+        if (model == null_obj) model = 0;
+    }
+    if (ld_read_heap(ctrl + g_fsp_strat_off, &sw, sizeof sw) && (sw & 1u) && sw >= 0x100000u) {
+        strat = (uintptr_t)sw + (uintptr_t)(x28 << 32);
+        if (strat == null_obj) strat = 0;
+    }
+
+    if (g_fsp_tls_depth == 0) {
+        g_fsp_tls_offset = 0;
+        g_fsp_tls_total_count = 0;
+        g_fsp_tls_folder_idx = -1;
+        g_fsp_tls_strat = strat;
+
+        if (model) {
+            uint32_t ccid = ld_fsp_obj_cid(ctrl);
+            uint32_t mcid = ld_fsp_obj_cid(model);
+            uint32_t scid = strat ? ld_fsp_obj_cid(strat) : 0u;
+            if (ccid && !g_fsp_ctrl_cid) g_fsp_ctrl_cid = ccid;
+            if (mcid && !g_fsp_model_cid) g_fsp_model_cid = mcid;
+
+            int64_t fid = ld_heap_i64(model, g_ld_off.item_id);
+            int64_t sx = ld_heap_i64(model, g_ld_off.item_span_x);
+            int64_t sy = ld_heap_i64(model, g_ld_off.item_span_y);
+            int64_t cx = ld_heap_i64(model, g_ld_off.item_cell_x);
+            int64_t cy = ld_heap_i64(model, g_ld_off.item_cell_y);
+            int64_t scr = ld_heap_i64(model, g_ld_off.item_screen);
+            int64_t cont = ld_heap_i64(model, g_ld_off.item_container);
+
+            int idx = ld_fsp_find_or_alloc_folder(fid);
+            if (idx >= 0) {
+                struct ld_fsp_folder *f = &g_fsp_folders[idx];
+                int prev_sx = f->span_x, prev_sy = f->span_y;
+                uint32_t prev_scid = f->strat_cid;
+                f->screen_id = scr;
+                f->cell_x = (int)cx;
+                f->cell_y = (int)cy;
+                f->span_x = (int)sx;
+                f->span_y = (int)sy;
+                f->container = (int)cont;
+                f->strat_cid = scid;
+                f->ctrl_hint = ctrl;
+                if (prev_sx != f->span_x || prev_sy != f->span_y || prev_scid != scid) {
+                    f->large_icon_num = ld_fsp_lookup_strat_cap(scid);
+                    f->current_page = 0;
+                } else if (f->large_icon_num < 2 && scid) {
+                    f->large_icon_num = ld_fsp_lookup_strat_cap(scid);
+                }
+                ld_fsp_recompute_pages(f);
+                g_fsp_tls_folder_idx = idx;
+                if (__atomic_load_n(&g_fsp_enabled, __ATOMIC_ACQUIRE) &&
+                    f->page_count > 1 && f->current_page > 0 && f->large_icon_num >= 2) {
+                    g_fsp_tls_offset = f->current_page * f->large_icon_num;
+                }
+            }
+        }
+    }
+    g_fsp_tls_depth++;
+}
+
+static void ld_fsp_exit_load(struct ld_ws_ctx *c)
+{
+    (void)c;
+    if (g_fsp_tls_depth > 0) g_fsp_tls_depth--;
+    if (g_fsp_tls_depth == 0) {
+        g_fsp_tls_offset = 0;
+        g_fsp_tls_total_count = 0;
+        g_fsp_tls_folder_idx = -1;
+        g_fsp_tls_strat = 0;
+    }
+}
+
+__attribute__((used)) static void ld_fsp_pre_run_load(struct ld_ws_ctx *c) { ld_fsp_enter_load(c); }
+__attribute__((used)) static void ld_fsp_post_run_load(struct ld_ws_ctx *c) { ld_fsp_exit_load(c); }
+__attribute__((used)) static void ld_fsp_pre_create_view(struct ld_ws_ctx *c) { ld_fsp_enter_load(c); }
+__attribute__((used)) static void ld_fsp_post_create_view(struct ld_ws_ctx *c) { ld_fsp_exit_load(c); }
+
+/* Post FolderInfoModel.getRealContentCount: record real total_count and return
+ * remaining items for the active page when inside runLoadAction / createView. */
+__attribute__((used)) static void ld_fsp_post_get_count(struct ld_ws_ctx *c)
+{
+    if (!c || g_fsp_tls_depth <= 0 || g_fsp_tls_folder_idx < 0) return;
+    int real_total = (int)(int64_t)c->ret_x0;
+    if (real_total < 0 || real_total > 10000) return;
+    g_fsp_tls_total_count = real_total;
+
+    struct ld_fsp_folder *f = &g_fsp_folders[g_fsp_tls_folder_idx];
+    f->total_count = real_total;
+    ld_fsp_recompute_pages(f);
+
+    if (!__atomic_load_n(&g_fsp_enabled, __ATOMIC_ACQUIRE) ||
+        f->page_count <= 1 || f->current_page <= 0 || f->large_icon_num < 2) {
+        g_fsp_tls_offset = 0;
+        return;
+    }
+    int off = f->current_page * f->large_icon_num;
+    if (off > 0 && off < real_total) {
+        g_fsp_tls_offset = off;
+        c->ret_x0 = (uint64_t)(int64_t)(real_total - off);
+    } else {
+        g_fsp_tls_offset = 0;
+    }
+}
+
+/* Post FolderLayoutStrategy.updateFolderItemsCount: inspect previewItemInfos to
+ * dynamically learn large_icon_num whenever a bottom-right mini-thumbnail is present. */
+__attribute__((used)) static void ld_fsp_post_update_items_count(struct ld_ws_ctx *c)
+{
+    if (!c || g_fsp_tls_depth <= 0 || g_fsp_tls_folder_idx < 0 || !g_fls_list_off) return;
+    uintptr_t strat = g_fsp_tls_strat;
+    if (!strat) return;
+    struct ld_fsp_folder *f = &g_fsp_folders[g_fsp_tls_folder_idx];
+    if (f->span_x < 2 || f->span_y < 2) return;
+
+    uint64_t x28 = c->x[28];
+    uint32_t null_low = (uint32_t)c->x[22];
+    uint32_t lw = 0;
+    if (!ld_read_heap(strat + g_fls_list_off, &lw, sizeof lw) || !(lw & 1u) || lw < 0x100000u) return;
+    uintptr_t list = (uintptr_t)lw + (uintptr_t)(x28 << 32);
+    if (null_low && (uint32_t)list == null_low) return;
+    uint32_t lhdr = 0, len_smi = 0, aw = 0;
+    if (!ld_read_heap(list - 1u, &lhdr, sizeof lhdr) ||
+        ((lhdr >> 12) & 0xfffffu) != LD_CID_GROWABLE_LIST ||
+        !ld_read_heap(list + 0xbu, &len_smi, sizeof len_smi) || (len_smi & 1u) ||
+        !ld_read_heap(list + 0xfu, &aw, sizeof aw) || !(aw & 1u) || aw < 0x100000u) return;
+
+    unsigned len = len_smi >> 1;
+    /* HyperOS big folder strategies pre-allocate (largeIconNum + 4) previewItemInfos:
+     * 2x2Grid4=7 (3+4), 2x2Grid9=12 (8+4), 4x2Grid10=13 (9+4), 4x2Grid18=21 (17+4). */
+    if (len < 6u || len > 32u) return;
+    int cap = (int)len - 4;
+    if (cap >= 2 && cap <= 28) {
+        uint32_t scid = f->strat_cid ? f->strat_cid : ld_fsp_obj_cid(strat);
+        ld_fsp_record_strat_cap(scid, cap);
+        if (f->large_icon_num != cap) {
+            f->large_icon_num = cap;
+            ld_fsp_recompute_pages(f);
+            static unsigned cap_logs;
+            if (__atomic_fetch_add(&cap_logs, 1u, __ATOMIC_RELAXED) < 12u) {
+                ld_blog("folder_swipe_page: learned folder=%lld (%dx%d) large_icon_num=%d total=%d pages=%d",
+                        (long long)f->folder_id, f->span_x, f->span_y,
+                        cap, f->total_count, f->page_count);
+            }
+        }
+    }
+}
+
+#include "folder_swipe_anim.h"
+
+__attribute__((used)) static void ld_fsp_pre_get_item(struct ld_dart_context *c)
+{
+    if (!c || g_fsp_tls_depth <= 0 || g_fsp_tls_offset <= 0) return;
+    int64_t idx = (int64_t)c->x[2];
+    if (idx >= 0 && idx + g_fsp_tls_offset < g_fsp_tls_total_count) {
+        c->x[2] = (uint64_t)(idx + g_fsp_tls_offset);
+    }
+}
+
+/* Mid-function observer in runLoadAction's direct model.contents[x6] fast path:
+ * shift untagged loop index x6 by page_offset (stack slot [x29, #-0x38] stays unshifted for output). */
+__attribute__((used)) static void ld_fsp_pre_direct_idx(struct ld_dart_context *c)
+{
+    if (!c || g_fsp_tls_depth <= 0 || g_fsp_tls_offset <= 0) return;
+    int64_t idx = (int64_t)c->x[6];
+    if (idx >= 0 && idx + g_fsp_tls_offset < g_fsp_tls_total_count) {
+        c->x[6] = (uint64_t)(idx + g_fsp_tls_offset);
+    }
+}
+
+/* Mid-function observer right after `ldur x3, [x29, #-simm9]` in runLoadAction's inlined
+ * ShortcutsAdapter fast paths: shift untagged loop index x3 by page_offset. */
+__attribute__((used)) static void ld_fsp_pre_inline_idx(struct ld_dart_context *c)
+{
+    if (!c || g_fsp_tls_depth <= 0 || g_fsp_tls_offset <= 0) return;
+    int64_t idx = (int64_t)c->x[3];
+    if (idx >= 0 && idx + g_fsp_tls_offset < g_fsp_tls_total_count) {
+        c->x[3] = (uint64_t)(idx + g_fsp_tls_offset);
+    }
+}
+
+/* Post WorkspaceGetxController / LaptopWorkspaceGetxController.getCurrentScreenId. */
+__attribute__((used)) static void ld_fsp_post_ws_screen_id(struct ld_ws_ctx *c)
+{
+    if (!c) return;
+    uintptr_t ctrl = (uintptr_t)c->x[1];
+    uint32_t cid = ld_fsp_obj_cid(ctrl);
+    if (cid) {
+        g_fsp_ws_ctrl_cid = cid;
+        g_fsp_ws_ctrl_hint = ctrl;
+    }
+    int64_t sid = (int64_t)c->ret_x0;
+    if (sid >= 0 && sid < 1000000) {
+        __atomic_store_n(&g_fsp_cur_screen_id, sid, __ATOMIC_RELAXED);
+    }
+}
+
+__attribute__((used)) static void ld_fsp_post_lws_screen_id(struct ld_ws_ctx *c)
+{
+    if (!c) return;
+    uintptr_t ctrl = (uintptr_t)c->x[1];
+    uint32_t cid = ld_fsp_obj_cid(ctrl);
+    if (cid) {
+        g_fsp_lws_ctrl_cid = cid;
+        g_fsp_lws_ctrl_hint = ctrl;
+    }
+    int64_t sid = (int64_t)c->ret_x0;
+    if (sid >= 0 && sid < 1000000) {
+        __atomic_store_n(&g_fsp_cur_screen_id, sid, __ATOMIC_RELAXED);
+    }
+}
+
+static int64_t ld_fsp_query_cur_screen_id(const struct ld_dart_context *c)
+{
+    int is_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED);
+    uintptr_t ctrl = is_laptop ? g_fsp_lws_ctrl_hint : g_fsp_ws_ctrl_hint;
+    uint32_t want_cid = is_laptop ? g_fsp_lws_ctrl_cid : g_fsp_ws_ctrl_cid;
+    unsigned list_off = is_laptop ? g_fsp_lws_list_off : g_fsp_ws_list_off;
+    unsigned idx_off = is_laptop ? g_fsp_lws_idx_off : g_fsp_ws_idx_off;
+
+    if (c && ctrl && want_cid && list_off && idx_off &&
+        g_fsp_rx_list_val_off && g_fsp_rx_int_val_off &&
+        ld_fsp_obj_cid(ctrl) == want_cid) {
+        uintptr_t null_obj = (uintptr_t)c->x[22];
+        uintptr_t rx_list = ld_heap_pointer(c, ctrl, list_off);
+        uintptr_t rx_idx = ld_heap_pointer(c, ctrl, idx_off);
+        if (rx_list && rx_list != null_obj && rx_idx && rx_idx != null_obj) {
+            uint32_t idx_w = 0;
+            uintptr_t list = ld_heap_pointer(c, rx_list, g_fsp_rx_list_val_off);
+            if (list && list != null_obj &&
+                ld_read_heap(rx_idx + g_fsp_rx_int_val_off, &idx_w, sizeof idx_w)) {
+                int64_t cur_idx = -1;
+                if (!(idx_w & 1u)) {
+                    cur_idx = (int64_t)((int32_t)idx_w >> 1);
+                } else if (idx_w >= 0x100000u) {
+                    uintptr_t mint = (uintptr_t)idx_w + (uintptr_t)(c->x[28] << 32);
+                    int64_t mv = 0;
+                    if (ld_read_heap(mint + 7u, &mv, sizeof mv)) cur_idx = mv;
+                }
+                uint32_t len_smi = 0;
+                uintptr_t backing = 0;
+                if (cur_idx >= 0 &&
+                    ld_fsp_obj_cid(list) == LD_CID_GROWABLE_LIST &&
+                    ld_read_heap(list + 0xbu, &len_smi, sizeof len_smi) && !(len_smi & 1u) &&
+                    (uint64_t)cur_idx < (uint64_t)(len_smi >> 1) &&
+                    (backing = ld_heap_pointer(c, list, 0xfu)) != 0 && backing != null_obj) {
+                    uintptr_t scr_obj = ld_heap_pointer(c, backing, 0xfu + (unsigned)cur_idx * 4u);
+                    int64_t sid = -1;
+                    if (scr_obj && scr_obj != null_obj &&
+                        ld_read_heap(scr_obj + 7u, &sid, sizeof sid) &&
+                        sid >= 0 && sid < 1000000) {
+                        __atomic_store_n(&g_fsp_cur_screen_id, sid, __ATOMIC_RELAXED);
+                        return sid;
+                    }
+                }
+            }
+        }
+    }
+    return __atomic_load_n(&g_fsp_cur_screen_id, __ATOMIC_RELAXED);
+}
+
+/* --- Pointer Gesture Interception & Page Flip --- */
+
+static uintptr_t ld_fsp_find_live_ctrl(const struct ld_dart_context *c, struct ld_fsp_folder *f);
+
+/* Refresh live cell/span/screen coordinates from FolderInfoModel so dragging or resizing
+ * a folder on the desktop never leaves stale hit-test coordinates. */
+static void ld_fsp_refresh_folder_geom(const struct ld_dart_context *c, struct ld_fsp_folder *f)
+{
+    if (!c || !f || !g_fsp_model_off) return;
+    uintptr_t ctrl = ld_fsp_find_live_ctrl(c, f);
+    if (!ctrl) return;
+    uintptr_t model = ld_heap_pointer(c, ctrl, g_fsp_model_off);
+    if (!model || model == (uintptr_t)c->x[22]) return;
+    int64_t sx = ld_heap_i64(model, g_ld_off.item_span_x);
+    int64_t sy = ld_heap_i64(model, g_ld_off.item_span_y);
+    int64_t cx = ld_heap_i64(model, g_ld_off.item_cell_x);
+    int64_t cy = ld_heap_i64(model, g_ld_off.item_cell_y);
+    int64_t scr = ld_heap_i64(model, g_ld_off.item_screen);
+    int64_t cont = ld_heap_i64(model, g_ld_off.item_container);
+    if (sx >= 1 && sx <= 12 && sy >= 1 && sy <= 12 && cx >= 0 && cx < 24 && cy >= 0 && cy < 24) {
+        f->cell_x = (int)cx;
+        f->cell_y = (int)cy;
+        f->span_x = (int)sx;
+        f->span_y = (int)sy;
+        f->screen_id = scr;
+        f->container = (int)cont;
+    }
+}
+
+static int ld_fsp_hit_test(const struct ld_dart_context *c, double x, double y)
+{
+    double ox = g_hm_active_ox;
+    double oy = g_hm_active_oy;
+    double cw = g_hm_active_cw;
+    double ch = g_hm_active_ch;
+    if (!isfinite(cw) || !isfinite(ch) || cw < 20.0 || ch < 20.0) return -1;
+    int64_t cur_scr = ld_fsp_query_cur_screen_id(c);
+    int fallback = -1;
+    for (int i = 0; i < LD_FSP_MAX_FOLDERS; i++) {
+        struct ld_fsp_folder *f = &g_fsp_folders[i];
+        if (!f->valid || f->page_count <= 1) continue;
+        ld_fsp_refresh_folder_geom(c, f);
+        if (f->span_x < 2 || f->span_y < 2) continue;
+        if (f->container != -100 && f->container != 0) continue;
+        double l = ox + (double)f->cell_x * cw;
+        double t = oy + (double)f->cell_y * ch;
+        double r = l + (double)f->span_x * cw;
+        double b = t + (double)f->span_y * ch;
+        if (x < l || x > r || y < t || y > b) continue;
+        if (cur_scr >= 0 && f->screen_id == cur_scr) return i;
+        if (cur_scr < 0 && fallback < 0) fallback = i;
+    }
+    return fallback;
+}
+
+/* Find the live FolderIconGetxController for folder_id. Fast-path verifies ctrl_hint;
+ * if Scavenger GC moved the object, scans GetInstance._singl directly from the live
+ * IsolateGroup field table (zero Dart calls, 100% GC-proof). */
+static uintptr_t ld_fsp_find_live_ctrl(const struct ld_dart_context *c, struct ld_fsp_folder *f)
+{
+    if (!c || !f || !g_fsp_ctrl_cid || !g_fsp_model_cid || !g_fsp_model_off) return 0;
+    uintptr_t null_obj = (uintptr_t)c->x[22];
+
+    uintptr_t ctrl = f->ctrl_hint;
+    if ((ctrl & 1u) && ctrl != null_obj && ld_fsp_obj_cid(ctrl) == g_fsp_ctrl_cid) {
+        uintptr_t model = ld_heap_pointer(c, ctrl, g_fsp_model_off);
+        if (model && model != null_obj &&
+            ld_fsp_obj_cid(model) == g_fsp_model_cid &&
+            ld_heap_i64(model, g_ld_off.item_id) == f->folder_id) {
+            return ctrl;
+        }
+    }
+
+    if (!g_fsp_singl_ft_off || !g_fsp_dep_off) return 0;
+    uintptr_t ft = 0, map = 0;
+    if (!ld_read_heap((uintptr_t)c->x[26] + 0x78u, &ft, sizeof ft) || ft < 0x100000u) return 0;
+    if (!ld_read_heap(ft + g_fsp_singl_ft_off, &map, sizeof map) || !(map & 1u) || map == null_obj) return 0;
+    uintptr_t data = ld_heap_pointer(c, map, 0xfu);
+    if (!data || data == null_obj) return 0;
+    uint32_t len_smi = 0;
+    if (!ld_read_heap(data + 0xbu, &len_smi, sizeof len_smi) || (len_smi & 1u)) return 0;
+    unsigned len = len_smi >> 1;
+    if (len > 4096u) len = 4096u;
+    for (unsigned k = 1u; k < len; k += 2u) {
+        uintptr_t val = ld_heap_pointer(c, data, 0xfu + k * 4u);
+        if (!val || val == null_obj) continue;
+        uintptr_t dep = ld_heap_pointer(c, val, g_fsp_dep_off);
+        if (!dep || dep == null_obj || ld_fsp_obj_cid(dep) != g_fsp_ctrl_cid) continue;
+        uintptr_t model = ld_heap_pointer(c, dep, g_fsp_model_off);
+        if (!model || model == null_obj || ld_fsp_obj_cid(model) != g_fsp_model_cid) continue;
+        if (ld_heap_i64(model, g_ld_off.item_id) == f->folder_id) {
+            f->ctrl_hint = dep;
+            return dep;
+        }
+    }
+    return 0;
+}
+
+/* Read live EditModeGetxController state (isInEditing || inQuickEditing || inShortcutMenu)
+ * directly from GetInstance._singl (zero Dart calls, 100% GC-proof). */
+static int ld_fsp_rx_bool_is_true(const struct ld_dart_context *c, uintptr_t obj, unsigned rx_off)
+{
+    if (!obj || !rx_off || !g_fsp_rx_int_val_off) return 0;
+    uintptr_t null_obj = (uintptr_t)c->x[22];
+    uintptr_t rx = ld_heap_pointer(c, obj, rx_off);
+    if (!rx || rx == null_obj) return 0;
+    uint32_t val_low = ld_heap_u32(rx, g_fsp_rx_int_val_off);
+    return val_low == (uint32_t)(null_obj + 0x20u);
+}
+
+static uintptr_t ld_fsp_find_edit_ctrl(const struct ld_dart_context *c)
+{
+    if (!c || !g_fsp_singl_ft_off || !g_fsp_dep_off) return 0;
+    uintptr_t null_obj = (uintptr_t)c->x[22];
+    if (g_fsp_edit_ctrl_cid && (g_fsp_edit_ctrl_hint & 1u) && g_fsp_edit_ctrl_hint != null_obj &&
+        ld_fsp_obj_cid(g_fsp_edit_ctrl_hint) == g_fsp_edit_ctrl_cid) {
+        return g_fsp_edit_ctrl_hint;
+    }
+    uintptr_t ft = 0, map = 0;
+    if (!ld_read_heap((uintptr_t)c->x[26] + 0x78u, &ft, sizeof ft) || ft < 0x100000u) return 0;
+    if (!ld_read_heap(ft + g_fsp_singl_ft_off, &map, sizeof map) || !(map & 1u) || map == null_obj) return 0;
+    uintptr_t data = ld_heap_pointer(c, map, 0xfu);
+    if (!data || data == null_obj) return 0;
+    uint32_t len_smi = 0;
+    if (!ld_read_heap(data + 0xbu, &len_smi, sizeof len_smi) || (len_smi & 1u)) return 0;
+    unsigned len = len_smi >> 1;
+    if (len > 4096u) len = 4096u;
+    static const char k_edit_key[22] = "EditModeGetxController";
+    for (unsigned k = 1u; k < len; k += 2u) {
+        uintptr_t key = ld_heap_pointer(c, data, 0xfu + (k - 1u) * 4u);
+        if (!key || key == null_obj) continue;
+        uint32_t slen = 0;
+        if (!ld_read_heap(key + 7u, &slen, sizeof slen) || slen != (22u << 1)) continue;
+        char buf[22];
+        if (!ld_read_heap(key + 15u, buf, sizeof buf) || memcmp(buf, k_edit_key, sizeof buf) != 0) continue;
+        uintptr_t val = ld_heap_pointer(c, data, 0xfu + k * 4u);
+        if (!val || val == null_obj) continue;
+        uintptr_t dep = ld_heap_pointer(c, val, g_fsp_dep_off);
+        if (!dep || dep == null_obj) continue;
+        uint32_t cid = ld_fsp_obj_cid(dep);
+        if (cid >= 0x20u) {
+            g_fsp_edit_ctrl_cid = cid;
+            g_fsp_edit_ctrl_hint = dep;
+            return dep;
+        }
+    }
+    return 0;
+}
+
+static int ld_fsp_is_editing_or_dragging(const struct ld_dart_context *c)
+{
+    if (!g_fsp_edit_editing_off && !g_fsp_edit_quick_off && !g_fsp_edit_menu_off) return 0;
+    uintptr_t ctrl = ld_fsp_find_edit_ctrl(c);
+    if (!ctrl) return 0;
+    return ld_fsp_rx_bool_is_true(c, ctrl, g_fsp_edit_editing_off) ||
+           ld_fsp_rx_bool_is_true(c, ctrl, g_fsp_edit_quick_off) ||
+           ld_fsp_rx_bool_is_true(c, ctrl, g_fsp_edit_menu_off);
+}
+
+/* Validate live FolderIconGetxController and configure a pure Dart tail-call to runLoadAction.
+ * Zero C frames on the Dart stack -> 100% GC-safe even if runLoadAction triggers Scavenger GC. */
+static int ld_fsp_route_reload(struct ld_dart_context *c, struct ld_fsp_folder *f)
+{
+    if (!c || !f || !g_fn_fsp_run_load || !g_fsp_predict_off) return 0;
+    uintptr_t ctrl = ld_fsp_find_live_ctrl(c, f);
+    if (!ctrl) return 0;
+    uintptr_t null_obj = (uintptr_t)c->x[22];
+    uintptr_t predict_bool = ld_heap_pointer(c, ctrl, g_fsp_predict_off);
+    if (!predict_bool) predict_bool = null_obj + 0x30u; /* Dart false */
+
+    c->x[1] = (uint64_t)ctrl;
+    c->x[2] = (uint64_t)predict_bool;
+    c->x[3] = (uint64_t)(null_obj + 0x30u); /* Dart false -> runLoadAction calls animReset at end */
+    c->reserved = g_fn_fsp_run_load;
+    return 1;
+}
+
+__attribute__((used)) static void ld_fsp_on_pointer_event(struct ld_dart_context *c)
+{
+    c->reserved = (uintptr_t)g_orig_fsp_handle_pointer;
+    if (!c || !__atomic_load_n(&g_fsp_enabled, __ATOMIC_ACQUIRE)) return;
+
+    uintptr_t event = (uintptr_t)c->x[2];
+    uintptr_t null_obj = (uintptr_t)c->x[22];
+    if (!(event & 1u) || event == null_obj) return;
+
+    uint32_t cid = ld_fsp_obj_cid(event);
+    if (!cid) return;
+
+    int64_t pointer = 0;
+    if (!ld_read_heap(event + g_fsp_ptr_off, &pointer, sizeof pointer)) return;
+
+    uintptr_t pos = ld_heap_pointer(c, event, g_fsp_pos_off);
+    double x = 0.0, y = 0.0;
+    if (!pos || pos == null_obj ||
+        !ld_read_heap(pos + 7u, &x, sizeof x) ||
+        !ld_read_heap(pos + 0xfu, &y, sizeof y) ||
+        !isfinite(x) || !isfinite(y)) {
+        return;
+    }
+
+    int is_down = (cid == g_fsp_cid_down_a || cid == g_fsp_cid_down_b);
+    int is_up = (cid == g_fsp_cid_up_a || cid == g_fsp_cid_up_b);
+    int is_cancel = (cid == g_fsp_cid_cancel_a || cid == g_fsp_cid_cancel_b);
+
+    if (is_down) {
+        g_fsp_gest.state = LD_FSP_GEST_IDLE;
+        g_fsp_expect_self_cancel_ptr = -1;
+        if (__atomic_load_n(&g_fsp_folder_open, __ATOMIC_ACQUIRE)) return;
+        if (__atomic_load_n(&g_ws_in_allapps_build, __ATOMIC_ACQUIRE)) return;
+        if (ld_fsp_is_editing_or_dragging(c)) return;
+
+        int idx = ld_fsp_hit_test(c, x, y);
+        if (idx >= 0) {
+            g_fsp_gest.state = LD_FSP_GEST_PENDING;
+            g_fsp_gest.pointer = pointer;
+            g_fsp_gest.folder_id = g_fsp_folders[idx].folder_id;
+            g_fsp_gest.down_ns = ld_fsp_mono_ns();
+            g_fsp_gest.down_x = x;
+            g_fsp_gest.down_y = y;
+            g_fsp_gest.last_x = x;
+        }
+        return;
+    }
+
+    if (g_fsp_gest.state == LD_FSP_GEST_IDLE || pointer != g_fsp_gest.pointer) return;
+
+    /* GestureBinding.cancelPointer enqueues a synthetic PointerCancelEvent asynchronously.
+     * Let that exact self-cancel pass through to Flutter so ScreenPageView cancels cleanly,
+     * while keeping our own gesture LOCKED until the real PointerUpEvent arrives. */
+    if (is_cancel && pointer == g_fsp_expect_self_cancel_ptr) {
+        g_fsp_expect_self_cancel_ptr = -1;
+        return;
+    }
+
+    if (is_up || is_cancel) {
+        int was_locked = (g_fsp_gest.state == LD_FSP_GEST_LOCKED);
+        int64_t fid = g_fsp_gest.folder_id;
+        double dx = x - g_fsp_gest.down_x;
+        g_fsp_gest.state = LD_FSP_GEST_IDLE;
+        g_fsp_expect_self_cancel_ptr = -1;
+
+        if (was_locked) {
+            c->reserved = (uintptr_t)ld_fsp_return_null;
+            int flipped = 0;
+            int idx = ld_fsp_find_folder(fid);
+            if (idx >= 0) {
+                struct ld_fsp_folder *f = &g_fsp_folders[idx];
+                if (is_up && fabs(dx) >= 20.0) {
+                    int dir = (dx < 0.0) ? 1 : -1;
+                    int next = f->current_page + dir;
+                    if (next >= 0 && next < f->page_count) {
+                        f->current_page = next;
+                        g_fsp_anim_in_flip = 1;
+                        g_fsp_anim_flip_dir = dir;
+                        ld_fsp_arm_clip(fid);
+                        if (ld_fsp_route_reload(c, f)) {
+                            flipped = 1;
+                            ld_blog("folder_swipe_page: folder=%lld flipped page -> %d/%d (dx=%.1f)",
+                                    (long long)fid, next + 1, f->page_count, dx);
+                        } else {
+                            g_fsp_anim_in_flip = 0;
+                        }
+                    }
+                }
+                if (!flipped && g_fn_fsp_anim_normal) {
+                    /* Swipe cancelled / short drag: smoothly slide back to 0.0 and fade to 1.0. */
+                    uintptr_t ctrl = ld_fsp_find_live_ctrl(c, f);
+                    if (ctrl) {
+                        g_fsp_anim_instant = 0;
+                        g_fsp_anim_dx = 0.0;
+                        g_fsp_anim_alpha = 1.0;
+                        g_fsp_anim_in_scope = 1;
+                        c->x[1] = (uint64_t)ctrl;
+                        c->reserved = g_fn_fsp_anim_normal;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    /* PointerMoveEvent (or other non-Down/Up/Cancel event for our active pointer). */
+    if (g_fsp_gest.state == LD_FSP_GEST_REJECTED) return;
+
+    double dx = x - g_fsp_gest.down_x;
+    double dy = y - g_fsp_gest.down_y;
+    if (g_fsp_gest.state == LD_FSP_GEST_PENDING) {
+        /* Reject immediately if Launcher entered edit mode, quick-edit drag mode,
+         * or opened the shortcut popup menu on this folder. */
+        if (ld_fsp_is_editing_or_dragging(c)) {
+            g_fsp_gest.state = LD_FSP_GEST_REJECTED;
+            return;
+        }
+        /* Safety backstop only when EditModeGetxController offsets were unavailable. */
+        if (!g_fsp_edit_editing_off && !g_fsp_edit_quick_off && !g_fsp_edit_menu_off) {
+            int64_t now_ns = ld_fsp_mono_ns();
+            if (g_fsp_gest.down_ns > 0 && now_ns > g_fsp_gest.down_ns &&
+                (now_ns - g_fsp_gest.down_ns) >= 500000000LL) {
+                g_fsp_gest.state = LD_FSP_GEST_REJECTED;
+                return;
+            }
+        }
+        /* Lock at 5 dp (well below Flutter's 18 dp kTouchSlop) so cancelPointer beats
+         * Workspace ScreenPageView's HorizontalDragGestureRecognizer before it starts scrolling. */
+        if (fabs(dy) > 8.0 && fabs(dy) > fabs(dx)) {
+            g_fsp_gest.state = LD_FSP_GEST_REJECTED;
+            return;
+        }
+        if (fabs(dx) > 5.0 && fabs(dx) > fabs(dy) * 1.25) {
+            int idx = ld_fsp_find_folder(g_fsp_gest.folder_id);
+            if (idx < 0 || g_fsp_folders[idx].page_count <= 1) {
+                g_fsp_gest.state = LD_FSP_GEST_REJECTED;
+                return;
+            }
+            /* Match ColorOS BigFolderTouchController: ALWAYS intercept horizontal swipes
+             * on multi-page big folders even at first/last page (damped overscroll at edges,
+             * never leaking to Workspace PageView). */
+            g_fsp_gest.state = LD_FSP_GEST_LOCKED;
+            g_fsp_gest.last_x = x;
+            ld_fsp_arm_clip(g_fsp_gest.folder_id);
+            if (g_fn_fsp_cancel_pointer) {
+                g_fsp_expect_self_cancel_ptr = pointer;
+                c->x[2] = (uint64_t)(pointer << 1);
+                c->reserved = g_fn_fsp_cancel_pointer;
+            } else {
+                c->reserved = (uintptr_t)ld_fsp_return_null;
+            }
+        }
+        return;
+    }
+
+    if (g_fsp_gest.state == LD_FSP_GEST_LOCKED) {
+        c->reserved = (uintptr_t)ld_fsp_return_null;
+        if (g_fn_fsp_anim_normal && fabs(x - g_fsp_gest.last_x) >= 2.0) {
+            g_fsp_gest.last_x = x;
+            int idx = ld_fsp_find_folder(g_fsp_gest.folder_id);
+            if (idx >= 0) {
+                struct ld_fsp_folder *f = &g_fsp_folders[idx];
+                uintptr_t ctrl = ld_fsp_find_live_ctrl(c, f);
+                if (ctrl) {
+                    int dir = (dx < 0.0) ? 1 : -1;
+                    int next = f->current_page + dir;
+                    double drag_dx, alpha;
+                    if (next >= 0 && next < f->page_count) {
+                        /* Valid page turn: full slide distance; overflow is clipped by RenderStack clip. */
+                        drag_dx = dx * 0.45;
+                        if (drag_dx > 40.0) drag_dx = 40.0;
+                        if (drag_dx < -40.0) drag_dx = -40.0;
+                        double prog = fabs(dx) / 55.0;
+                        if (prog > 1.0) prog = 1.0;
+                        double inv = 1.0 - prog;
+                        alpha = 0.15 + 0.85 * inv * inv;
+                    } else {
+                        /* ColorOS boundary overscroll: 1/3 damped resistance, stay opaque. */
+                        drag_dx = dx * 0.16;
+                        if (drag_dx > 16.0) drag_dx = 16.0;
+                        if (drag_dx < -16.0) drag_dx = -16.0;
+                        alpha = 1.0;
+                    }
+                    g_fsp_anim_instant = 0;
+                    ld_fsp_arm_clip(f->folder_id);
+                    g_fsp_anim_dx = drag_dx;
+                    g_fsp_anim_alpha = alpha;
+                    g_fsp_anim_in_scope = 1;
+                    c->x[1] = (uint64_t)ctrl;
+                    c->reserved = g_fn_fsp_anim_normal;
+                }
+            }
+        }
+    }
+}
+
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fsp_run_load, ld_fsp_pre_run_load, ld_fsp_post_run_load, g_orig_fsp_run_load)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fsp_create_view, ld_fsp_pre_create_view, ld_fsp_post_create_view, g_orig_fsp_create_view)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_fsp_get_count, ld_fsp_post_get_count, g_orig_fsp_get_count)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_fsp_update_items_count, ld_fsp_post_update_items_count, g_orig_fsp_update_items_count)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_fsp_ws_screen_id, ld_fsp_post_ws_screen_id, g_orig_fsp_ws_screen_id)
+LD_WS_POST_OBSERVER_GC_SAFE(repl_fsp_lws_screen_id, ld_fsp_post_lws_screen_id, g_orig_fsp_lws_screen_id)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fsp_anim_normal, ld_fsp_pre_anim_normal, ld_fsp_post_anim_normal, g_orig_fsp_anim_normal)
+LD_DART_OBSERVER(repl_fsp_get_item, ld_fsp_pre_get_item, g_orig_fsp_get_item)
+LD_DART_OBSERVER(repl_fsp_direct_idx, ld_fsp_pre_direct_idx, g_orig_fsp_direct_idx)
+LD_DART_OBSERVER(repl_fsp_inline_idx, ld_fsp_pre_inline_idx, g_orig_fsp_inline_idx)
+LD_DART_OBSERVER(repl_fsp_inline_idx2, ld_fsp_pre_inline_idx, g_orig_fsp_inline_idx2)
+LD_DART_OBSERVER(repl_fsp_anim_target_x, ld_fsp_pre_anim_target_x, g_orig_fsp_anim_target_x)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fsp_stack_paint, ld_fsp_pre_stack_paint, ld_fsp_post_stack_paint, g_orig_fsp_stack_paint)
+LD_DART_ROUTED_OBSERVER(repl_fsp_anim_alpha_join, ld_fsp_on_anim_alpha_join)
+LD_DART_ROUTED_OBSERVER(repl_fsp_has_empty_slot, ld_fsp_on_has_empty_slot)
+LD_DART_ROUTED_OBSERVER(repl_fsp_value_to, ld_fsp_on_value_to)
+LD_DART_ROUTED_OBSERVER(repl_fsp_anim_reset, ld_fsp_on_anim_reset)
+LD_DART_ROUTED_OBSERVER(repl_fsp_handle_pointer, ld_fsp_on_pointer_event)
+
+static void ld_folder_swipe_page_install(const struct native_api *api, const ld_lib_info *lib)
+{
+    __atomic_store_n(&g_fsp_enabled, g_home_options.folder_swipe_page_enabled ? 1 : 0, __ATOMIC_RELEASE);
+    if (g_fsp_installed || !api || !api->hook || !lib) return;
+    if (!g_home_options.folder_swipe_page_enabled) return;
+    if (!g_home_options.folder_swipe_page_present) {
+        ld_blog("folder_swipe_page: skipped (targets not published)");
+        return;
+    }
+
+    uintptr_t fns[23] = {0};
+    for (size_t i = 0; i < 20; i++) {
+        if (!ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.folder_swipe_page_vaddr[i], &fns[i]) ||
+            !executable_range(fns[i], g_home_options.folder_swipe_page_size[i])) {
+            ld_blog("folder_swipe_page: target[%zu] invalid", i);
+            return;
+        }
+    }
+    for (size_t i = 20; i < 23; i++) {
+        if (g_home_options.folder_swipe_page_vaddr[i]) {
+            uintptr_t rt = 0;
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.folder_swipe_page_vaddr[i], &rt) &&
+                executable_range(rt, g_home_options.folder_swipe_page_size[i])) {
+                fns[i] = rt;
+            }
+        }
+    }
+    if (fns[20]) g_fsp_edit_editing_off = ld_fsp_decode_edit_rx_off(fns[20], g_home_options.folder_swipe_page_size[20]);
+    if (fns[21]) g_fsp_edit_quick_off = ld_fsp_decode_edit_rx_off(fns[21], g_home_options.folder_swipe_page_size[21]);
+    if (fns[22]) g_fsp_edit_menu_off = ld_fsp_decode_edit_rx_off(fns[22], g_home_options.folder_swipe_page_size[22]);
+
+    unsigned model_off = 0, strat_off = 0, predict_off = 0, pos_off = 0, ptr_off = 0;
+    uint32_t down_a = 0, down_b = 0, up_a = 0, up_b = 0, cancel_a = 0, cancel_b = 0;
+    if (!ld_fsp_decode_run_load(fns[0], g_home_options.folder_swipe_page_size[0],
+                                fns[3], fns[11], &model_off, &strat_off) ||
+        !ld_fsp_decode_load_item_icons(fns[2], g_home_options.folder_swipe_page_size[2],
+                                       fns[0], &predict_off) ||
+        !ld_fsp_decode_pos_off(fns[7], g_home_options.folder_swipe_page_size[7], &pos_off) ||
+        !ld_fsp_decode_ptr_off(fns[8], g_home_options.folder_swipe_page_size[8], &ptr_off) ||
+        !ld_fsp_decode_pointer_cids(fns[5], g_home_options.folder_swipe_page_size[5],
+                                    &down_a, &down_b, &up_a, &up_b, &cancel_a, &cancel_b)) {
+        ld_blog("folder_swipe_page: decode failed (model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x)",
+                model_off, strat_off, predict_off, pos_off, ptr_off);
+        return;
+    }
+
+    g_fsp_model_off = model_off;
+    g_fsp_strat_off = strat_off;
+    g_fsp_predict_off = predict_off;
+    g_fsp_pos_off = pos_off;
+    g_fsp_ptr_off = ptr_off;
+    g_fsp_cid_down_a = down_a;
+    g_fsp_cid_down_b = down_b;
+    g_fsp_cid_up_a = up_a;
+    g_fsp_cid_up_b = up_b;
+    g_fsp_cid_cancel_a = cancel_a;
+    g_fsp_cid_cancel_b = cancel_b;
+    g_fn_fsp_run_load = fns[0];
+    g_fn_fsp_cancel_pointer = fns[6];
+    g_fn_fsp_anim_normal = fns[13];
+    g_fn_fsp_value_set = fns[18];
+    ld_fsp_decode_screen_id_offsets(fns[9], g_home_options.folder_swipe_page_size[9],
+                                    &g_fsp_ws_list_off, &g_fsp_ws_idx_off,
+                                    &g_fsp_rx_list_val_off, &g_fsp_rx_int_val_off);
+    ld_fsp_decode_screen_id_offsets(fns[10], g_home_options.folder_swipe_page_size[10],
+                                    &g_fsp_lws_list_off, &g_fsp_lws_idx_off,
+                                    &g_fsp_rx_list_val_off, &g_fsp_rx_int_val_off);
+    ld_fsp_decode_getx_singl(fns[12], g_home_options.folder_swipe_page_size[12],
+                             &g_fsp_singl_ft_off, &g_fsp_dep_off);
+    ld_fsp_decode_stack_paint(fns[19], g_home_options.folder_swipe_page_size[19]);
+
+    struct { uintptr_t fn; void *repl; void **orig; } hooks[] = {
+        { fns[0],  (void *)repl_fsp_run_load,           &g_orig_fsp_run_load },
+        { fns[1],  (void *)repl_fsp_create_view,        &g_orig_fsp_create_view },
+        { fns[3],  (void *)repl_fsp_get_count,          &g_orig_fsp_get_count },
+        { fns[4],  (void *)repl_fsp_get_item,           &g_orig_fsp_get_item },
+        { fns[5],  (void *)repl_fsp_handle_pointer,     &g_orig_fsp_handle_pointer },
+        { fns[9],  (void *)repl_fsp_ws_screen_id,       &g_orig_fsp_ws_screen_id },
+        { fns[10], (void *)repl_fsp_lws_screen_id,      &g_orig_fsp_lws_screen_id },
+        { fns[11], (void *)repl_fsp_update_items_count, &g_orig_fsp_update_items_count },
+        { fns[13], (void *)repl_fsp_anim_normal,        &g_orig_fsp_anim_normal },
+        { fns[14], (void *)repl_fsp_anim_reset,         &g_orig_fsp_anim_reset },
+        { fns[17], (void *)repl_fsp_value_to,           &g_orig_fsp_value_to },
+        { fns[19], (void *)repl_fsp_stack_paint,        &g_orig_fsp_stack_paint },
+    };
+
+    int ok = 0;
+    for (size_t i = 0; i < sizeof hooks / sizeof *hooks; i++) {
+        if (api->hook((void *)hooks[i].fn, hooks[i].repl, hooks[i].orig) == 0 && *hooks[i].orig) {
+            ld_pin_code_pages_soft(hooks[i].fn, 16u);
+            ok++;
+        }
+    }
+    uintptr_t direct_idx_site = ld_fsp_find_direct_idx_site(fns[0], g_home_options.folder_swipe_page_size[0]);
+    if (direct_idx_site &&
+        api->hook((void *)direct_idx_site, (void *)repl_fsp_direct_idx, &g_orig_fsp_direct_idx) == 0 &&
+        g_orig_fsp_direct_idx) {
+        ld_pin_code_pages_soft(direct_idx_site, 16u);
+        ok++;
+    }
+    uintptr_t inline_idx_site = ld_fsp_find_inline_idx_site(fns[0], g_home_options.folder_swipe_page_size[0]);
+    if (inline_idx_site &&
+        api->hook((void *)inline_idx_site, (void *)repl_fsp_inline_idx, &g_orig_fsp_inline_idx) == 0 &&
+        g_orig_fsp_inline_idx) {
+        ld_pin_code_pages_soft(inline_idx_site, 16u);
+        ok++;
+    }
+    uintptr_t inline_idx2_site = ld_fsp_find_inline_idx2_site(fns[0], g_home_options.folder_swipe_page_size[0]);
+    if (inline_idx2_site &&
+        api->hook((void *)inline_idx2_site, (void *)repl_fsp_inline_idx2, &g_orig_fsp_inline_idx2) == 0 &&
+        g_orig_fsp_inline_idx2) {
+        ld_pin_code_pages_soft(inline_idx2_site, 16u);
+        ok++;
+    }
+    uintptr_t anim_tx_site = ld_fsp_find_anim_target_x_site(fns[15], g_home_options.folder_swipe_page_size[15]);
+    if (anim_tx_site &&
+        api->hook((void *)anim_tx_site, (void *)repl_fsp_anim_target_x, &g_orig_fsp_anim_target_x) == 0 &&
+        g_orig_fsp_anim_target_x) {
+        ld_pin_code_pages_soft(anim_tx_site, 16u);
+        ok++;
+    }
+    uintptr_t anim_a_join = 0, anim_a_alloc = 0;
+    int32_t anim_a_ctx_fp = 0;
+    if (ld_fsp_find_anim_alpha_sites(fns[15], g_home_options.folder_swipe_page_size[15],
+                                     &anim_a_join, &anim_a_alloc, &anim_a_ctx_fp) &&
+        api->hook((void *)anim_a_join, (void *)repl_fsp_anim_alpha_join, &g_orig_fsp_anim_alpha_join) == 0 &&
+        g_orig_fsp_anim_alpha_join) {
+        g_fn_fsp_alpha_alloc = anim_a_alloc;
+        g_fsp_alpha_ctx_fp_off = anim_a_ctx_fp;
+        ld_pin_code_pages_soft(anim_a_join, 16u);
+        ok++;
+    }
+    /* Decode _hasEmptySlotWithZeroAlpha (first BL inside _animToNormalState). */
+    uintptr_t fn_has_empty = 0;
+    {
+        const uint32_t *wa = (const uint32_t *)fns[13];
+        size_t na = g_home_options.folder_swipe_page_size[13] / 4u;
+        if (na > 16u) na = 16u;
+        for (size_t i = 0; i < na; i++) {
+            uintptr_t tgt = ld_fsp_decode_bl(fns[13] + i * 4u, wa[i]);
+            if (tgt && executable_range(tgt, 0x30u)) {
+                fn_has_empty = tgt;
+                break;
+            }
+        }
+    }
+    if (fn_has_empty &&
+        api->hook((void *)fn_has_empty, (void *)repl_fsp_has_empty_slot, &g_orig_fsp_has_empty_slot) == 0 &&
+        g_orig_fsp_has_empty_slot) {
+        ld_pin_code_pages_soft(fn_has_empty, 16u);
+        ok++;
+    }
+    g_fsp_installed = 1;
+    g_fsp_hooks_count = ok;
+    ld_blog("folder_swipe_page: installed %d/18 hooks (model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x ws=%#x/%#x rx=%#x/%#x singl=%#x/%#x edit=%#x/%#x/%#x clip=%#x/%#x/%#x/%#x anim=%p/%p->%p empty=%p)",
+            ok, model_off, strat_off, predict_off, pos_off, ptr_off,
+            g_fsp_ws_list_off, g_fsp_ws_idx_off, g_fsp_rx_list_val_off, g_fsp_rx_int_val_off,
+            g_fsp_singl_ft_off, g_fsp_dep_off,
+            g_fsp_edit_editing_off, g_fsp_edit_quick_off, g_fsp_edit_menu_off,
+            g_fsp_stack_clip_off, g_fsp_stack_ovf_off, g_fsp_box_size_off, g_fsp_clip_none_pp_off,
+            (void *)anim_tx_site, (void *)anim_a_join, (void *)anim_a_alloc, (void *)fn_has_empty);
+}
+
+#endif /* LD_FOLDER_SWIPE_PAGE_H */

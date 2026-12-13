@@ -78,6 +78,13 @@ internal fun SoftGlassPage(
                     "禁用桌面原生在玻璃静止时的采样降级与下采样，保持完整采样分辨率；实时生效。",
                     masterEnabled && (softGlass || liquidGlass),
                 )
+                BooleanSetting(
+                    prefs,
+                    ConfigSchema.Glass.CONTINUOUS_CORNERS,
+                    "iOS 风格连续圆角",
+                    "替换所有玻璃的圆角轮廓，并同步折射、高光与阴影；关闭恢复原轮廓，重启目标应用生效",
+                    masterEnabled && (softGlass || liquidGlass),
+                )
             }
         }
         item { ModernSectionLabel("全局基准") }
@@ -265,7 +272,7 @@ internal fun LiquidPage(
                 BooleanSetting(
                     prefs,
                     ConfigSchema.Glass.CONTINUOUS_CORNERS,
-                    "iPadOS 风格连续圆角",
+                    "iOS 风格连续圆角",
                     "替换所有液态玻璃的圆角轮廓，并同步折射、高光与阴影；关闭恢复原轮廓，重启目标应用生效",
                     masterEnabled && liquidGlass,
                 )
@@ -450,7 +457,7 @@ internal fun GlassWidgetsPage(
     DenseSettingsList(
         padding,
         stringResource(R.string.page_glass_widgets),
-        if (os4Launcher) "关闭小部件玻璃将恢复隐藏的背景层；其他手动隐藏规则保持生效，切换后自动刷新桌面。"
+        if (os4Launcher) "关闭小部件玻璃将恢复隐藏的背景层，并支持独立强制深色模式；其他手动隐藏规则保持生效。"
         else "小组件玻璃、内容适配与独立外观分开调整。",
         focusItemIndex = searchFocus?.let { customDenseFocusIndex(Page.GlassWidgets, it.key) },
         focusSequence = searchFocus?.sequence,
@@ -465,6 +472,14 @@ internal fun GlassWidgetsPage(
                     "替换小组件背景；关闭后恢复隐藏的背景层并自动刷新桌面",
                     masterEnabled && liquidEnabled,
                 ) { widgetGlass = it }
+                if (os4Launcher) {
+                    ModernListDivider()
+                    BooleanSetting(
+                        prefs, ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE, "小组件强制深色模式",
+                        "模拟深色模式，仅应用于小组件自身（含 MAML、RemoteViews 与 RemoteCompose）；重启桌面生效",
+                        masterEnabled,
+                    )
+                }
             }
         }
         if (!os4Launcher) {
@@ -541,6 +556,12 @@ internal val folderGlassFocusCell: Map<String, String> = mapOf(
     smallFolderCornerRadiusSpec.key to FolderGlassCell.SMALL_GEOMETRY.id,
     ConfigSchema.Glass.LARGE_FOLDER_GLASS.name() to FolderGlassCell.LARGE_ENABLED.id,
     largeFolderSizeOffsetSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder2x1BgOffsetXSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder2x1BgOffsetYSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder2x2BgOffsetSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder1x2BgOffsetXSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder1x2BgOffsetYSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder4x2BgOffsetSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
     largeFolderCornerRadiusSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
     largeFolder2x1CornerRadiusSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
 )
@@ -581,7 +602,7 @@ internal fun GlassFoldersPage(
     DenseSettingsList(
         padding,
         stringResource(R.string.page_glass_folders),
-        "小文件夹与大文件夹分别调整，支持 2×1 与 2×2 及以上大文件夹独立圆角。",
+        "小文件夹与大文件夹分别调整，支持分尺寸（2×1、1×2、2×2、4×2）玻璃背景偏移（需开启大文件夹对齐图标尺寸）与独立圆角。",
         focusItemIndex = searchFocus?.key?.let(folderGlassFocusCell::get)
             ?.let(folderGlassCellOrder::indexOf)?.takeIf { it >= 0 }?.plus(1),
         focusSequence = searchFocus?.sequence,
@@ -636,6 +657,20 @@ internal fun GlassFoldersPage(
             SettingsCard {
                 if (!os4Launcher) {
                     IntSetting(prefs, largeFolderSizeOffsetSpec, masterEnabled && liquidEnabled && largeFolderGlass)
+                    ModernListDivider()
+                } else {
+                    val lfBgEnabled = masterEnabled && useLiquidGlass
+                    IntSetting(prefs, largeFolder2x1BgOffsetXSpec, lfBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, largeFolder2x1BgOffsetYSpec, lfBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, largeFolder1x2BgOffsetXSpec, lfBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, largeFolder1x2BgOffsetYSpec, lfBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, largeFolder2x2BgOffsetSpec, lfBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, largeFolder4x2BgOffsetSpec, lfBgEnabled)
                     ModernListDivider()
                 }
                 IntSetting(prefs, largeFolder2x1CornerRadiusSpec, masterEnabled && liquidEnabled && (os4Launcher || largeFolderGlass))

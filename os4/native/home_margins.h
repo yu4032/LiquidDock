@@ -137,6 +137,8 @@ static volatile int g_hm_cur_rows __attribute__((used));
 static volatile int g_hm_field_decode_failed __attribute__((used));
 static double g_hm_active_cw __attribute__((used));
 static double g_hm_active_ch __attribute__((used));
+static double g_hm_active_ox __attribute__((used));
+static double g_hm_active_oy __attribute__((used));
 
 static int ld_hm_has_vertical_offsets(void)
 {
@@ -695,6 +697,12 @@ __attribute__((used)) static void *ld_hm_cc_post(unsigned char *save)
         else out_geometry_valid = 0;
     } else {
         out_ox = base->ox;
+    }
+    if (isfinite(out_ox) && out_ox >= 0.0 && out_ox < 2000.0) {
+        g_hm_active_ox = out_ox;
+    }
+    if (oy_ok && isfinite(oy_now) && oy_now >= 0.0 && oy_now < 2000.0) {
+        g_hm_active_oy = oy_now;
     }
     if (scope >= 0 && scope < 3) {
         struct ld_hm_output *out = &base->output[scope];

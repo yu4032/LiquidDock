@@ -100,6 +100,8 @@ public final class ConfigSchema {
                 "os4_big_folder_align_icon_enabled", false, false, false, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> BIG_FOLDER_TITLE_ENABLED = bool(
                 "os4_big_folder_title_enabled", false, false, false, ConfigKey.ExportMode.ALWAYS);
+        public static final ConfigKey<Boolean> FOLDER_SWIPE_PAGE_ENABLED = bool(
+                "os4_folder_swipe_page_enabled", false, false, false, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> FOLDER_PREVIEW_INSET = integer(
                 "os4_folder_preview_inset", 0, 0, 0, -24, 32, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> FOLDER_GRID_ENABLED = bool(
@@ -378,6 +380,8 @@ public final class ConfigSchema {
                 "liquid_motion_downsample", true, true, true, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Boolean> WIDGET_DARK_CONTENT = bool(
                 "liquid_widget_dark_content", false, false, false, ConfigKey.ExportMode.ALWAYS);
+        public static final ConfigKey<Boolean> WIDGET_FORCE_DARK_MODE = bool(
+                "liquid_widget_force_dark_mode", false, false, false, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Boolean> ICON_GLASS = bool(
                 "liquid_icon_glass", true, true, true, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> OS4_ICON_GLASS_DOWNSAMPLE = bool(
@@ -446,6 +450,18 @@ public final class ConfigSchema {
                 "liquid_large_folder_glass", true, true, true, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> LARGE_FOLDER_SIZE_OFFSET = dp(
                 "liquid_large_folder_size_offset", 0, 0, 0, -40, 40, ConfigKey.ExportMode.ALWAYS);
+        public static final ConfigKey<Integer> LARGE_FOLDER_2X1_BG_OFFSET_X = dp(
+                "liquid_large_folder_2x1_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> LARGE_FOLDER_2X1_BG_OFFSET_Y = dp(
+                "liquid_large_folder_2x1_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> LARGE_FOLDER_2X2_BG_OFFSET = dp(
+                "liquid_large_folder_2x2_bg_offset", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> LARGE_FOLDER_1X2_BG_OFFSET_X = dp(
+                "liquid_large_folder_1x2_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> LARGE_FOLDER_1X2_BG_OFFSET_Y = dp(
+                "liquid_large_folder_1x2_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> LARGE_FOLDER_4X2_BG_OFFSET = dp(
+                "liquid_large_folder_4x2_bg_offset", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> LARGE_FOLDER_CORNER_RADIUS = dp(
                 "liquid_large_folder_corner_radius", 0, 0, 0, 0, 128, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> LARGE_FOLDER_2X1_CORNER_RADIUS = dp(
@@ -967,7 +983,7 @@ public final class ConfigSchema {
                 Animation.DISABLE_WALLPAPER_ZOOM);
         add(keys, Grid.ENABLED, Grid.NATIVE_HOOK_SAFETY, Grid.COLUMNS, Grid.ROWS,
                 Grid.ICON_SIZE_ENABLED, Grid.BIG_FOLDER_ENABLED, Grid.BIG_FOLDER_ALIGN_ICON_ENABLED,
-                Grid.BIG_FOLDER_TITLE_ENABLED, Grid.FOLDER_PREVIEW_INSET,
+                Grid.BIG_FOLDER_TITLE_ENABLED, Grid.FOLDER_SWIPE_PAGE_ENABLED, Grid.FOLDER_PREVIEW_INSET,
                 Grid.FOLDER_GRID_ENABLED, Grid.FOLDER_GRID_COLUMNS, Grid.FOLDER_GRID_ROWS,
                 Grid.WIDGET_1X1_TO_2X2_ENABLED, Grid.PREVENT_WIDGET_STRETCH,
                 Grid.ICON_SIZE_PERCENT, Grid.DOCK_ICON_SIZE_PERCENT,
@@ -1015,7 +1031,7 @@ public final class ConfigSchema {
                 Glass.USE_DRAG_MATERIAL,
                 Glass.DISABLE_STATIONARY_DOWNSAMPLE,
                 Glass.MOTION_DOWNSAMPLE,
-                Glass.WIDGET_DARK_CONTENT, Glass.ICON_GLASS, Glass.OS4_ICON_GLASS_DOWNSAMPLE,
+                Glass.WIDGET_DARK_CONTENT, Glass.WIDGET_FORCE_DARK_MODE, Glass.ICON_GLASS, Glass.OS4_ICON_GLASS_DOWNSAMPLE,
                 Glass.OS4_ICON_RETURN_FADE, Glass.OS4_ICON_GLASS_FIXED_WALLPAPER,
                 Glass.FUNCTIONAL_DOCK_ICON_GLASS, Glass.RECENTS_CAPSULE_GLASS,
                 Glass.ICON_SIZE_OFFSET, Glass.ICON_CORNER_RADIUS,
@@ -1029,7 +1045,11 @@ public final class ConfigSchema {
                 Glass.OPEN_FOLDER_IOR, Glass.OPEN_FOLDER_THICKNESS, Glass.OPEN_FOLDER_TINT_ALPHA,
                 Glass.OPEN_FOLDER_BASE_COLOR_RED, Glass.OPEN_FOLDER_BASE_COLOR_GREEN,
                 Glass.OPEN_FOLDER_BASE_COLOR_BLUE, Glass.OPEN_FOLDER_BASE_COLOR_ALPHA,
-                Glass.LARGE_FOLDER_SIZE_OFFSET, Glass.LARGE_FOLDER_CORNER_RADIUS,
+                Glass.LARGE_FOLDER_SIZE_OFFSET,
+                Glass.LARGE_FOLDER_2X1_BG_OFFSET_X, Glass.LARGE_FOLDER_2X1_BG_OFFSET_Y,
+                Glass.LARGE_FOLDER_2X2_BG_OFFSET,
+                Glass.LARGE_FOLDER_1X2_BG_OFFSET_X, Glass.LARGE_FOLDER_1X2_BG_OFFSET_Y,
+                Glass.LARGE_FOLDER_4X2_BG_OFFSET, Glass.LARGE_FOLDER_CORNER_RADIUS,
                 Glass.LARGE_FOLDER_2X1_CORNER_RADIUS,
                 Glass.BLUR_MODE,
                 Glass.BLUR, Glass.CHROMATIC,

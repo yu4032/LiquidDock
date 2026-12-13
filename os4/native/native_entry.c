@@ -170,6 +170,8 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "home_margins.h"
 #include "folder_layout_sync.h"
 #include "folder_open_fix.h"
+#include "folder_swipe_page.h"
+#include "widget_dark_mode.h"
 #include "dock_icon_size.h"
 #include "safe_mode.h"
 #include "home_indicator.h"
@@ -406,6 +408,11 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_prismal_glass_install_ex(api, g_home_options.glass_enabled,
                                 &g_home_options.prismal);
     ld_prismal_publish_scoped_opts(&g_home_options.prismal, g_home_options.prismal_scopes);
+    ld_prismal_set_large_folder_bg_offsets(
+        g_home_options.large_folder_2x1_bg_offset_x, g_home_options.large_folder_2x1_bg_offset_y,
+        g_home_options.large_folder_2x2_bg_offset,
+        g_home_options.large_folder_1x2_bg_offset_x, g_home_options.large_folder_1x2_bg_offset_y,
+        g_home_options.large_folder_4x2_bg_offset);
     ld_superellipse_blur_install(se_on);
     ld_glass_superellipse_install(api, se_on,
                                   (float)g_home_options.large_folder_corner,
@@ -415,6 +422,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_home_margins_install(api,&lib);
     ld_folder_layout_sync_install(api,&lib);
     ld_folder_open_fix_install(api,&lib);
+    ld_folder_swipe_page_install(api,&lib);
+    ld_wdm_install(api, &lib, &g_home_options);
     ld_dock_icon_size_install(api,&lib);
     if (g_installed) { update_layout_ready(); return; }
 
@@ -429,41 +438,44 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         return;
     }
 
-    uintptr_t pipe_fn = ld_resolve_sym_or_aot(
-        &lib, g_home_options.home_opt_targets_present,
-        g_home_options.home_opt_vaddr[1], g_home_options.home_opt_size[1],
-        LD_HOME_PIPELINE_FUNCTION_OFFSET, ld_home_pipeline_words,
-        sizeof ld_home_pipeline_words / sizeof(uint32_t), "home pipeline");
-    if (pipe_fn && !g_orig_home_pipeline) {
-        /* Decode gc_variables offset from the last GridConfig store before return:
-         *   ldur x0, [x29, #-simm9]; stur w0, [x1, #gc_variables]; mov x0, x1 */
-        size_t pipe_lim = ld_executable_extent(pipe_fn, 0x408u);
-        for (size_t off = 0; off < 0x400 && off + 12u <= pipe_lim; off += 4) {
-            const uint32_t *p = (const uint32_t *)(pipe_fn + off);
-            if ((p[0] & 0xffe00fffu) == 0xf84003a0u &&
-                (p[1] & 0xffe00fffu) == 0xb8000020u &&
-                p[2] == 0xaa0103e0u) {
-                int32_t v_s9 = (int32_t)((p[1] >> 12) & 0x1ffu);
-                if (!(v_s9 & 0x100) && v_s9 >= 0x70 && v_s9 <= 0xb0) {
-                    g_ld_off.gc_variables = (size_t)v_s9;
-                    break;
+    if (!g_orig_home_pipeline) {
+        uintptr_t pipe_fn = ld_resolve_sym_or_aot(
+            &lib, g_home_options.home_opt_targets_present,
+            g_home_options.home_opt_vaddr[1], g_home_options.home_opt_size[1],
+            LD_HOME_PIPELINE_FUNCTION_OFFSET, ld_home_pipeline_words,
+            sizeof ld_home_pipeline_words / sizeof(uint32_t), "home pipeline");
+        if (pipe_fn) {
+            /* Decode gc_variables offset from the last GridConfig store before return:
+             *   ldur x0, [x29, #-simm9]; stur w0, [x1, #gc_variables]; mov x0, x1 */
+            size_t pipe_lim = ld_executable_extent(pipe_fn, 0x408u);
+            for (size_t off = 0; off < 0x400 && off + 12u <= pipe_lim; off += 4) {
+                const uint32_t *p = (const uint32_t *)(pipe_fn + off);
+                if ((p[0] & 0xffe00fffu) == 0xf84003a0u &&
+                    (p[1] & 0xffe00fffu) == 0xb8000020u &&
+                    p[2] == 0xaa0103e0u) {
+                    int32_t v_s9 = (int32_t)((p[1] >> 12) & 0x1ffu);
+                    if (!(v_s9 & 0x100) && v_s9 >= 0x70 && v_s9 <= 0xb0) {
+                        g_ld_off.gc_variables = (size_t)v_s9;
+                        break;
+                    }
                 }
             }
-        }
-        if (executable_range(pipe_fn, 16u)) {
-            int rc = api->hook((void *)pipe_fn, (void *)repl_home_pipeline, &g_orig_home_pipeline);
-            if (rc == 0 && g_orig_home_pipeline) pin_installed_hook(pipe_fn);
-            ld_blog("home pipeline prologue observer installed at %p (vars=0x%zx) result=%d",
-                    (void *)pipe_fn, g_ld_off.gc_variables, rc);
+            if (executable_range(pipe_fn, 16u)) {
+                int rc = api->hook((void *)pipe_fn, (void *)repl_home_pipeline, &g_orig_home_pipeline);
+                if (rc == 0 && g_orig_home_pipeline) pin_installed_hook(pipe_fn);
+                ld_blog("home pipeline prologue observer installed at %p (vars=0x%zx) result=%d",
+                        (void *)pipe_fn, g_ld_off.gc_variables, rc);
+            }
         }
     }
 
-    uintptr_t hw_fn = ld_resolve_sym_or_aot(
-        &lib, g_home_options.home_opt_targets_present,
-        g_home_options.home_opt_vaddr[2], g_home_options.home_opt_size[2],
-        LD_HOME_WIDGET_FUNCTION_OFFSET, ld_home_widget_words,
-        sizeof ld_home_widget_words / sizeof(uint32_t), "home widget");
-    if (hw_fn && !g_orig_home_widget) {
+    if (!g_orig_home_widget) {
+        uintptr_t hw_fn = ld_resolve_sym_or_aot(
+            &lib, g_home_options.home_opt_targets_present,
+            g_home_options.home_opt_vaddr[2], g_home_options.home_opt_size[2],
+            LD_HOME_WIDGET_FUNCTION_OFFSET, ld_home_widget_words,
+            sizeof ld_home_widget_words / sizeof(uint32_t), "home widget");
+        if (hw_fn) {
         size_t hw_sz = (g_home_options.home_opt_targets_present && g_home_options.home_opt_size[2] >= 0x200u)
             ? g_home_options.home_opt_size[2] : 0x300u;
         uintptr_t hw_hook = 0, hw_alloc = 0;
@@ -500,6 +512,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
             ld_blog("home widget observer installed at %p (alloc=%p) result=%d", (void *)hw_hook, (void *)hw_alloc, rc);
         } else {
             ld_blog("home widget observer skipped: site scan miss hook=%p alloc=%p", (void *)hw_hook, (void *)hw_alloc);
+        }
         }
     }
     if (g_home_options.widget_geometry_targets_present &&
@@ -602,6 +615,11 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     for(size_t i=0;i<sizeof home_hooks/sizeof *home_hooks;i++) {
         if(*home_hooks[i].orig) continue;
         if(home_hooks[i].size < 16) continue;
+        /* Unconditionally skip duplicate mid-function Dock hooks whenever the
+         * unified prologue hooks (ws_margin_bottom / dock_bg_sync) are active,
+         * even if home_opt_targets_present == 0 (AOT fallback path). */
+        if (i == 4 && g_orig_ws_margin_bottom) continue;
+        if ((i == 7 || i == 8) && g_orig_dock_bg_sync) continue;
         uintptr_t fn = 0;
         if (i == 0 && g_home_options.glass_scope_targets_present) {
             fn = ld_resolve_sym_or_aot(
@@ -609,19 +627,12 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                 home_hooks[i].start, (const uint32_t *)home_hooks[i].words,
                 home_hooks[i].size / 4, "home_opt glass_v7");
         } else if (i == 4 && g_home_options.home_opt_targets_present) {
-            /* When ws_margin_bottom is installed at prologue, it handles both
-             * Workstation and Normal-mode dock.bottom; skip the duplicate mid-hook. */
-            if (g_orig_ws_margin_bottom) continue;
             fn = ld_resolve_sym_scan_or_aot(
                 &lib, 1, g_home_options.home_opt_vaddr[5], g_home_options.home_opt_size[5], 0x100u,
                 home_hooks[i].start, (const uint32_t *)home_hooks[i].words,
                 home_hooks[i].size / 4, "home_opt margin_bottom");
         } else if (g_home_options.home_opt_targets_present &&
                    (i == 2 || i == 3 || i == 6 || i == 7 || i == 8 || i == 9)) {
-            /* When dock_bg_sync (_DockBackgroundViewState._syncSpringToTarget) is hooked
-             * at prologue, it already handles all DockBgParams producers cleanly; skip
-             * the brittle mid-function repl_dock_background / repl_dock_diff_bg hooks. */
-            if ((i == 7 || i == 8) && g_orig_dock_bg_sync) continue;
             int opt_idx = (i == 2) ? 3 : (i == 3) ? 4 : (i == 6) ? 6 : (i == 7) ? 7 : (i == 8) ? 8 : 9;
             if (i == 2 && g_home_options.home_opt_vaddr[opt_idx]) {
                 /* HotSeatsConstants2.calcScaledIconSize prologue may already be hooked by
@@ -918,6 +929,7 @@ static void on_library_loaded(const char *name, void *handle)
         else if(!strcmp(base,"librust_maml_sdk.so")) {
             pthread_mutex_lock(&g_install_lock);
             ld_widget_inventory_reset_once();
+            ld_wdm_refresh_maml_range();
             (void)ld_maml_install(g_api);
             pthread_mutex_unlock(&g_install_lock);
         }
@@ -928,8 +940,7 @@ static void *trace_thread(void *unused)
 {
     (void)unused;
     unsigned last_calls = 0, last_glass_calls = 0;
-    unsigned last_pipeline[4]={0};
-    int light_sample_reported=0;
+    unsigned last_pipeline[3]={0};
     int last_hm_state = __atomic_load_n(&g_hm_status, __ATOMIC_RELAXED);
     int last_hm_hit_seen = __atomic_load_n(&g_hm_context_hits, __ATOMIC_RELAXED) > 0 ? 1 : 0;
     unsigned last_hm_scopes = __atomic_load_n(&g_hm_scope_mask, __ATOMIC_RELAXED);
@@ -971,8 +982,8 @@ static void *trace_thread(void *unused)
             dirty = 1;
             ld_blog("OS4 glass gate calls=%u",gc);
         }
-        const char *labels[4]={"Dock.light","Dock.dark","ImageFilter.glass","LightConfig.applyTo"};
-        for(size_t i=0;i<4;i++) {
+        const char *labels[3]={"Dock.light","Dock.dark","ImageFilter.glass"};
+        for(size_t i=0;i<3;i++) {
             if(!(g_os4_pipeline_mask & (1u<<i))) continue;
             unsigned now=__atomic_load_n(&g_os4_pipeline_counts[i],__ATOMIC_RELAXED);
             if(last_pipeline[i]==0 && now>0) {
@@ -981,7 +992,6 @@ static void *trace_thread(void *unused)
                 ld_blog("OS4 glass pipeline %s calls=%u",labels[i],now);
             }
         }
-        (void)light_sample_reported;
         if (dirty) {
             idle_ticks = 0;
         } else {

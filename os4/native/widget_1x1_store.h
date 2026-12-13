@@ -51,7 +51,7 @@ static void *g_orig_w1x1_menu_item_build __attribute__((used));
 static void *g_orig_w1x1_ws_on_init __attribute__((used));
 static bool g_w1x1_menu_installed;
 
-static volatile uintptr_t g_w1x1_last_widget;
+static volatile int64_t g_w1x1_last_widget_id;
 static volatile int g_w1x1_last_valid;
 static volatile int g_w1x1_last_is_1x1;
 static volatile uintptr_t g_w1x1_ws_ctrl;
@@ -548,8 +548,9 @@ static inline int ld_w1x1_is_toggle_target(struct ld_dart_context *c, uintptr_t 
 static inline int ld_w1x1_resolve_toggle_mode(struct ld_dart_context *c, uintptr_t widget, int *mode_out)
 {
     if (ld_w1x1_is_toggle_target(c, widget, mode_out)) return 1;
-    if (widget && widget == g_w1x1_last_widget && g_w1x1_last_valid &&
-            g_w1x1_last_is_1x1 == LD_WRESIZE_2X2_TO_4X4) {
+    if (widget && (widget & 1u) && widget != c->x[22] && g_w1x1_last_valid &&
+            g_w1x1_last_is_1x1 == LD_WRESIZE_2X2_TO_4X4 &&
+            ld_heap_i64(widget, g_ld_off.item_id) == g_w1x1_last_widget_id) {
         if (mode_out) *mode_out = LD_WRESIZE_2X2_TO_4X4;
         return 1;
     }
@@ -559,10 +560,10 @@ static inline int ld_w1x1_resolve_toggle_mode(struct ld_dart_context *c, uintptr
 static int ld_w1x1_native_supports_resize(struct ld_dart_context *c, uintptr_t menu, uintptr_t widget)
 {
     if (!g_orig_w1x1_support) return 0;
-    __atomic_store_n(&g_ld_widget_native_resize_probe, 1u, __ATOMIC_RELEASE);
+    uint8_t prev = __atomic_exchange_n(&g_ld_widget_native_resize_probe, 1u, __ATOMIC_ACQ_REL);
     uint64_t args[8] = { 0, menu, widget, 0, 0, 0, 0, 0 };
     uint64_t res = ld_dart_call_raw(c, g_orig_w1x1_support, args, 0);
-    __atomic_store_n(&g_ld_widget_native_resize_probe, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ld_widget_native_resize_probe, prev, __ATOMIC_RELEASE);
     return (res && (res & 1u) && res != c->x[22] && !(res & 0x10u)) ? 1 : 0;
 }
 

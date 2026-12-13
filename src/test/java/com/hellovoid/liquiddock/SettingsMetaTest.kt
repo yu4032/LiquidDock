@@ -93,6 +93,7 @@ class SettingsMetaTest {
             com.hellovoid.liquiddock.config.ConfigSchema.Grid.BIG_FOLDER_ENABLED.name(),
             com.hellovoid.liquiddock.config.ConfigSchema.Grid.BIG_FOLDER_ALIGN_ICON_ENABLED.name(),
             com.hellovoid.liquiddock.config.ConfigSchema.Grid.BIG_FOLDER_TITLE_ENABLED.name(),
+            com.hellovoid.liquiddock.config.ConfigSchema.Grid.FOLDER_SWIPE_PAGE_ENABLED.name(),
             os4FolderPreviewInsetSpec.key,
             com.hellovoid.liquiddock.config.ConfigSchema.Grid.WIDGET_1X1_TO_2X2_ENABLED.name(),
             com.hellovoid.liquiddock.config.ConfigSchema.Grid.PREVENT_WIDGET_STRETCH.name(),

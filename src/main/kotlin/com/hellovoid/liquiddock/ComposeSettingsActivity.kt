@@ -391,8 +391,8 @@ private fun LiquidDockSettings(
                             os4NativeGlassSettings(
                                 prefs,
                                 masterEnabled && prefs.getBoolean(
-                                    ConfigSchema.Glass.ENABLED.name(),
-                                    ConfigSchema.Glass.ENABLED.uiDefault(),
+                                    ConfigSchema.Glass.SOFT_GLASS_ENABLED.name(),
+                                    ConfigSchema.Glass.SOFT_GLASS_ENABLED.uiDefault(),
                                 ),
                                 liquidNative,
                             )
@@ -619,6 +619,26 @@ private fun HomePage(
                 prefs = prefs,
                 masterEnabled = masterEnabled,
                 onOpenLogs = { open(Page.Logs) },
+                onOpenItem = { item ->
+                    val useLiquid = prefs.getBoolean(
+                        ConfigSchema.Glass.ENABLED.name(),
+                        ConfigSchema.Glass.ENABLED.uiDefault(),
+                    )
+                    val target = when (item.id) {
+                        "glass" -> if (useLiquid) Page.Liquid else Page.SoftGlass
+                        "glass_icons" -> Page.GlassIcons
+                        "glass_widgets", "widget_dark_mode" -> Page.GlassWidgets
+                        "grid", "big_folder", "folder_grid", "folder_swipe_page", "widget_1x1" -> Page.GridBasics
+                        "home_icons" -> Page.IconSize
+                        "home_margins" -> Page.Grid
+                        "dock" -> Page.Dock
+                        "divider" -> Page.Divider
+                        "recents" -> Page.Recents
+                        "workstation" -> Page.Workstation
+                        else -> null
+                    }
+                    if (target != null) open(target)
+                },
                 modifier = Modifier.padding(horizontal = 14.dp),
             )
         }

@@ -292,6 +292,12 @@ object Os4ConfigSync {
                     if (resolvedTargets.folderTitleAnimTargets.isNotEmpty()) {
                         append("folder_title_anim_targets=").append(resolvedTargets.folderTitleAnimTargets).append('\n')
                     }
+                    if (resolvedTargets.folderSwipePageTargets.isNotEmpty()) {
+                        append("folder_swipe_page_targets=").append(resolvedTargets.folderSwipePageTargets).append('\n')
+                    }
+                    if (resolvedTargets.widgetDarkModeTargets.isNotEmpty()) {
+                        append("widget_dark_mode_targets=").append(resolvedTargets.widgetDarkModeTargets).append('\n')
+                    }
                 }
                 conf.replace("end=1\n",lines + "end=1\n")
             }

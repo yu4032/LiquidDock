@@ -143,25 +143,71 @@ static inline void ld_gse_record_large_folder_dim(int span_x, int span_y, int ve
     }
 }
 
-static inline int ld_gse_matches_recorded_large_folder_n(float w, float h, int n)
+static inline int ld_gse_match_large_folder_span_ex(float w, float h, int n,
+                                                    int *out_sx, int *out_sy,
+                                                    float *out_scale)
 {
-    if (n <= 0) return 0;
+    if (n <= 0 || !(w > 10.0f && h > 10.0f)) return 0;
     if (n > LD_GSE_LF_DIM_SLOTS) n = LD_GSE_LF_DIM_SLOTS;
+    /* Pass 1: exact unscaled match (±4.5 dp). */
     for (int i = 0; i < n; i++) {
         float fw = g_ld_gse_lf_dims[i].w;
         float fh = g_ld_gse_lf_dims[i].h;
         if (fw > 10.0f && fh > 10.0f &&
             fabsf(w - fw) < 4.5f && fabsf(h - fh) < 4.5f) {
+            if (out_sx) *out_sx = g_ld_gse_lf_dims[i].span_x;
+            if (out_sy) *out_sy = g_ld_gse_lf_dims[i].span_y;
+            if (out_scale) *out_scale = 1.0f;
             return 1;
         }
     }
+    /* Pass 2: uniform-scale match for drag lift (~1.05-1.15x) or edit mode (~0.80-0.95x).
+     * Pick the closest scale factor to 1.0 whose aspect ratio matches within 4%. */
+    int best = -1;
+    float best_dist = 1e9f;
+    float best_k = 1.0f;
+    for (int i = 0; i < n; i++) {
+        float fw = g_ld_gse_lf_dims[i].w;
+        float fh = g_ld_gse_lf_dims[i].h;
+        if (!(fw > 10.0f && fh > 10.0f)) continue;
+        float kx = w / fw;
+        float ky = h / fh;
+        if (kx >= 0.70f && kx <= 1.35f && fabsf(kx - ky) < 0.04f) {
+            float k = 0.5f * (kx + ky);
+            float dist = fabsf(k - 1.0f);
+            if (dist < best_dist) {
+                best_dist = dist;
+                best = i;
+                best_k = k;
+            }
+        }
+    }
+    if (best >= 0) {
+        if (out_sx) *out_sx = g_ld_gse_lf_dims[best].span_x;
+        if (out_sy) *out_sy = g_ld_gse_lf_dims[best].span_y;
+        if (out_scale) *out_scale = best_k;
+        return 1;
+    }
     return 0;
+}
+
+static inline int ld_gse_matches_recorded_large_folder_n(float w, float h, int n)
+{
+    return ld_gse_match_large_folder_span_ex(w, h, n, NULL, NULL, NULL);
 }
 
 static inline int ld_gse_matches_recorded_large_folder(float w, float h)
 {
     return ld_gse_matches_recorded_large_folder_n(
         w, h, __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE));
+}
+
+static inline int ld_gse_match_large_folder_span(float w, float h, int *out_sx, int *out_sy,
+                                                 float *out_scale)
+{
+    return ld_gse_match_large_folder_span_ex(
+        w, h, __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE),
+        out_sx, out_sy, out_scale);
 }
 
 /* Single source of truth for classifying glass rects across glass_superellipse.h,

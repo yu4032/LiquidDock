@@ -204,12 +204,16 @@ struct ld_grid_conf {
     struct ld_prismal_options prismal;
     struct ld_prismal_options prismal_scopes[LD_GLASS_SCOPE_COUNT];
     int debug_logging;  /* settings log switch; gates optional diagnostics */
-    int glass_icons, glass_widgets, widget_overrides;
+    int glass_icons, glass_widgets, widget_overrides, widget_force_dark_mode;
     int hide_mirror_shortcut;
     uint64_t mirror_dock_visible_vaddr;
     size_t mirror_dock_visible_size;
     int large_folder_glass, large_folder_native_outline;
     double glass_icon_size, glass_icon_corner, large_folder_corner, large_folder_2x1_corner;
+    double large_folder_2x1_bg_offset_x, large_folder_2x1_bg_offset_y;
+    double large_folder_2x2_bg_offset;
+    double large_folder_1x2_bg_offset_x, large_folder_1x2_bg_offset_y;
+    double large_folder_4x2_bg_offset;
     struct ld_native_glass_options native_glass;
     struct ld_native_glass_options scoped_glass[LD_GLASS_SCOPE_COUNT];
     int glass_targets_present;
@@ -260,6 +264,7 @@ struct ld_grid_conf {
     int big_folder_enabled;
     int big_folder_align_icon;
     int big_folder_title_enabled;
+    int folder_swipe_page_enabled;
     int folder_preview_inset;
     int folder_grid_cols;
     int folder_grid_rows;
@@ -371,6 +376,12 @@ struct ld_grid_conf {
     int folder_title_anim_present;
     uint64_t folder_title_anim_vaddr[5];
     size_t folder_title_anim_size[5];
+    int folder_swipe_page_present;
+    uint64_t folder_swipe_page_vaddr[23];
+    size_t folder_swipe_page_size[23];
+    int widget_dark_mode_present;
+    uint64_t widget_dark_mode_vaddr[3];
+    size_t widget_dark_mode_size[3];
     char launcher_apk_path[256];
 };
 

@@ -69,6 +69,8 @@ static void ld_write_hook_status(void) {
             && (folder_cols_ready || folder_rows_ready)) ? 1 : 0;
     int ws_hooks = __atomic_load_n(&g_ws_hooks_installed_count, __ATOMIC_ACQUIRE);
     int workstation_ok = ws_hooks > 0 ? 1 : 0;
+    int folder_swipe_ok = (g_fsp_installed && g_fsp_hooks_count > 0) ? 1 : 0;
+    int widget_dark_ok = g_wdm_hooks_count > 0 ? 1 : 0;
 
     int boot_glass = (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) ? 1 : 0;
     int boot_glass_icons = (boot_glass && g_home_options.glass_icons) ? 1 : 0;
@@ -89,6 +91,8 @@ static void ld_write_hook_status(void) {
     int boot_folder_grid = (g_home_options.folder_grid_cols > 0
             || g_home_options.folder_grid_rows > 0) ? 1 : 0;
     int boot_workstation = g_home_options.ws.dock_custom ? 1 : 0;
+    int boot_folder_swipe = g_home_options.folder_swipe_page_enabled ? 1 : 0;
+    int boot_widget_dark = g_home_options.widget_force_dark_mode ? 1 : 0;
 
     fprintf(fp,
             "pid=%d\n"
@@ -122,6 +126,10 @@ static void ld_write_hook_status(void) {
             "folder_open_fix=%d\n"
             "workstation=%d\n"
             "workstation_hooks=%d\n"
+            "folder_swipe_page=%d\n"
+            "folder_swipe_hooks=%d\n"
+            "widget_dark_mode=%d\n"
+            "widget_dark_mode_hooks=%d\n"
             "boot_glass=%d\n"
             "boot_glass_icons=%d\n"
             "boot_glass_icon_radius=%d\n"
@@ -135,7 +143,9 @@ static void ld_write_hook_status(void) {
             "boot_big_folder=%d\n"
             "boot_widget_1x1=%d\n"
             "boot_folder_grid=%d\n"
-            "boot_workstation=%d\n",
+            "boot_workstation=%d\n"
+            "boot_folder_swipe_page=%d\n"
+            "boot_widget_dark_mode=%d\n",
             (int)getpid(), starttime,
             pin_locked, pin_enomem, pin_failed,
             patch_total, patch_intact,
@@ -148,10 +158,13 @@ static void ld_write_hook_status(void) {
             folder_grid_ok, folder_cols_ready, folder_rows_ready,
             g_fof.installed_count,
             workstation_ok, ws_hooks,
+            folder_swipe_ok, g_fsp_hooks_count,
+            widget_dark_ok, g_wdm_hooks_count,
             boot_glass, boot_glass_icons, boot_glass_icon_radius, boot_glass_widgets,
             boot_grid, boot_dock, boot_divider, boot_recents,
             boot_home_icons, boot_home_margins, boot_big_folder, boot_widget_1x1,
-            boot_folder_grid, boot_workstation);
+            boot_folder_grid, boot_workstation,
+            boot_folder_swipe, boot_widget_dark);
     fclose(fp);
     rename(tmp, dst);
 }

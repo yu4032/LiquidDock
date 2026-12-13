@@ -236,6 +236,36 @@ internal object Os4GlassSymbols {
         "BigFolderCommonStrategy.previewItemWidth" to 8L,
         "BigFolderCommonStrategy.previewItemHeight" to 8L,
     )
+    private val folderSwipePageSymbolSpecs = listOf(
+        "FolderIconGetxController.runLoadAction" to 64L,
+        "FolderIconGetxController.createView" to 64L,
+        "FolderIconGetxController.loadItemIcons" to 64L,
+        "FolderInfoModel.getRealContentCount" to 16L,
+        "ShortcutsAdapter.getItem" to 32L,
+        "GestureBinding._handlePointerEventImmediately" to 256L,
+        "GestureBinding.cancelPointer" to 64L,
+        "PointerEvent.position" to 8L,
+        "_TransformedPointerEvent.pointer" to 16L,
+        "WorkspaceGetxController.getCurrentScreenId" to 64L,
+        "LaptopWorkspaceGetxController.getCurrentScreenId" to 64L,
+        "FolderLayoutStrategy.updateFolderItemsCount" to 64L,
+        "FolderIconGetxController.find" to 32L,
+        "FolderIconGetxController._animToNormalState" to 64L,
+        "FolderIconGetxController.animReset" to 32L,
+        "FolderPreviewIconAnimController.refreshIconProperties" to 256L,
+        "FolderIconGetxController._resetLayoutThresholdScale" to 32L,
+        "Value.to" to 64L,
+        "Value.set" to 32L,
+        "RenderStack.paint" to 64L,
+        "EditModeGetxController.isInEditing" to 16L,
+        "EditModeGetxController.inQuickEditing" to 16L,
+        "EditModeGetxController.inShortcutMenu" to 16L,
+    )
+    private val widgetDarkModeSymbolSpecs = listOf(
+        "resolveAppWidgetHostApplyBrightness" to 32L,
+        "_RemoteComposeViewState._applyHostTheme" to 64L,
+        "_CarouselWidgetState._wrapServiceDeliveryAppWidgetMaterial" to 64L,
+    )
     private val shortcutBlurSymbolNames = listOf(
         "BlurLayerParams.getShortcutShowParams",
         "BlurUtilities.getShortcutMenuBlurRadiusPx",
@@ -324,6 +354,8 @@ internal object Os4GlassSymbols {
         folderLayoutSyncSymbolNames.forEach(::registerSpec)
         folderOpenFixSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
         folderPreviewDimSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
+        folderSwipePageSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
+        widgetDarkModeSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
         shortcutBlurSymbolNames.forEach(::registerSpec)
         wsAllAppsBlurSymbolNames.forEach(::registerSpec)
         singleExtraSymbolNames.forEach(::registerSpec)
@@ -393,6 +425,8 @@ internal object Os4GlassSymbols {
         val rvExtraTargets: String = "",
         val widgetScaleTargets: String = "",
         val dockExecuteTxTarget: String = "",
+        val folderSwipePageTargets: String = "",
+        val widgetDarkModeTargets: String = "",
     )
     private data class CacheKey(
         val source: String,
@@ -568,6 +602,8 @@ internal object Os4GlassSymbols {
                 }
             },
             fromIndexedSingle(idx, "DockViewManager.executeTransaction"),
+            fromIndexedSymbolSpecs(idx, folderSwipePageSymbolSpecs),
+            fromIndexedSymbolSpecs(idx, widgetDarkModeSymbolSpecs),
         )
     }
 

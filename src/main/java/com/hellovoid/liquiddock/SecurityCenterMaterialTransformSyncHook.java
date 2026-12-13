@@ -5,6 +5,8 @@ import android.view.ViewGroup;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -13,10 +15,21 @@ import java.util.WeakHashMap;
  * stable View properties. This is observation only: LiquidDock never supplies animation values.
  */
 final class SecurityCenterMaterialTransformSyncHook {
+    private static final class Entry {
+        final WeakReference<View> viewRef;
+        final WeakReference<SecurityCenterGlassSinkView> sinkRef;
+
+        Entry(View view, SecurityCenterGlassSinkView sink) {
+            this.viewRef = new WeakReference<>(view);
+            this.sinkRef = new WeakReference<>(sink);
+        }
+    }
+
+    private static final Entry[] EMPTY = new Entry[0];
     private static final Object LOCK = new Object();
     private static final Map<View, WeakReference<SecurityCenterGlassSinkView>> SINKS =
             new WeakHashMap<>();
-    private static volatile boolean hasBindings;
+    private static volatile Entry[] snapshot = EMPTY;
     private static boolean installed;
 
     private SecurityCenterMaterialTransformSyncHook() {}
@@ -39,7 +52,7 @@ final class SecurityCenterMaterialTransformSyncHook {
         install();
         synchronized (LOCK) {
             SINKS.put(material, new WeakReference<>(sink));
-            hasBindings = true;
+            rebuildSnapshotLocked();
         }
     }
 
@@ -49,8 +62,22 @@ final class SecurityCenterMaterialTransformSyncHook {
             WeakReference<SecurityCenterGlassSinkView> ref = SINKS.get(material);
             SecurityCenterGlassSinkView current = ref != null ? ref.get() : null;
             if (current == null || current == sink) SINKS.remove(material);
-            hasBindings = !SINKS.isEmpty();
+            rebuildSnapshotLocked();
         }
+    }
+
+    private static void rebuildSnapshotLocked() {
+        if (SINKS.isEmpty()) {
+            snapshot = EMPTY;
+            return;
+        }
+        List<Entry> list = new ArrayList<>(SINKS.size());
+        for (Map.Entry<View, WeakReference<SecurityCenterGlassSinkView>> e : SINKS.entrySet()) {
+            View v = e.getKey();
+            SecurityCenterGlassSinkView s = e.getValue() != null ? e.getValue().get() : null;
+            if (v != null && s != null) list.add(new Entry(v, s));
+        }
+        snapshot = list.isEmpty() ? EMPTY : list.toArray(new Entry[0]);
     }
 
     private static void hookFloatSetter(String name) {
@@ -83,17 +110,16 @@ final class SecurityCenterMaterialTransformSyncHook {
     }
 
     private static void notifyMutation(Object receiver) {
-        if (!hasBindings || !(receiver instanceof View)) return;
-        SecurityCenterGlassSinkView sink;
-        synchronized (LOCK) {
-            WeakReference<SecurityCenterGlassSinkView> ref = SINKS.get((View) receiver);
-            sink = ref != null ? ref.get() : null;
-            if (sink == null && ref != null) {
-                SINKS.remove((View) receiver);
-                hasBindings = !SINKS.isEmpty();
+        Entry[] current = snapshot;
+        if (current.length == 0 || !(receiver instanceof View)) return;
+        for (int i = 0; i < current.length; i++) {
+            Entry e = current[i];
+            if (e.viewRef.get() == receiver) {
+                SecurityCenterGlassSinkView sink = e.sinkRef.get();
+                if (sink != null) sink.onNativeMaterialTransformMutated();
+                return;
             }
         }
-        if (sink != null) sink.onNativeMaterialTransformMutated();
     }
 
     private static void log(String message, Throwable error) {

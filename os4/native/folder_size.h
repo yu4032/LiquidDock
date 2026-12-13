@@ -313,8 +313,11 @@ static void ld_folder_toggle_open_title(struct ld_dart_context *c, bool hide)
     (void)ld_dart_call_raw(c, (void *)g_fn_set_is_hide_title, args, 0);
 }
 
+static volatile int g_fsp_folder_open __attribute__((used));
+
 __attribute__((used)) static void ld_observe_folder_open_title(struct ld_dart_context *c)
 {
+    __atomic_store_n(&g_fsp_folder_open, 1, __ATOMIC_RELEASE);
     ld_folder_toggle_open_title(c, true);
 }
 
@@ -322,6 +325,7 @@ __attribute__((used)) static void ld_observe_folder_start_anim_title(struct ld_d
 {
     /* startAnim(this, isOpen): x2 is Dart false (null + 0x30) when close anim starts. */
     if ((uintptr_t)c->x[2] == (uintptr_t)c->x[22] + 0x30u) {
+        __atomic_store_n(&g_fsp_folder_open, 0, __ATOMIC_RELEASE);
         ld_folder_toggle_open_title(c, false);
     }
 }

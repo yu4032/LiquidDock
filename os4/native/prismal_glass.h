@@ -189,6 +189,26 @@ static __thread int g_tls_render_kind;
 static __thread int g_tls_render_kind_known;
 
 static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns);
+static volatile float g_prismal_lf_bg_off_2x1_x;
+static volatile float g_prismal_lf_bg_off_2x1_y;
+static volatile float g_prismal_lf_bg_off_2x2;
+static volatile float g_prismal_lf_bg_off_1x2_x;
+static volatile float g_prismal_lf_bg_off_1x2_y;
+static volatile float g_prismal_lf_bg_off_4x2;
+
+static inline void ld_prismal_set_large_folder_bg_offsets(double o2x1_x, double o2x1_y,
+                                                          double o2x2,
+                                                          double o1x2_x, double o1x2_y,
+                                                          double o4x2)
+{
+    g_prismal_lf_bg_off_2x1_x = isfinite(o2x1_x) ? (float)o2x1_x : 0.0f;
+    g_prismal_lf_bg_off_2x1_y = isfinite(o2x1_y) ? (float)o2x1_y : 0.0f;
+    g_prismal_lf_bg_off_2x2 = isfinite(o2x2) ? (float)o2x2 : 0.0f;
+    g_prismal_lf_bg_off_1x2_x = isfinite(o1x2_x) ? (float)o1x2_x : 0.0f;
+    g_prismal_lf_bg_off_1x2_y = isfinite(o1x2_y) ? (float)o1x2_y : 0.0f;
+    g_prismal_lf_bg_off_4x2 = isfinite(o4x2) ? (float)o4x2 : 0.0f;
+}
+
 static void ld_prismal_maybe_reload_ns(int64_t now_ns);
 
 static void ld_prismal_update_motion(void *pass)
@@ -719,6 +739,14 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
             g_ld_gse_large_folder_2x1_corner = (float)conf.large_folder_2x1_corner;
             g_ld_gse_widget_corner = (float)conf.prismal.widget_corner;
 #endif
+            ld_prismal_set_large_folder_bg_offsets(
+                conf.large_folder_2x1_bg_offset_x, conf.large_folder_2x1_bg_offset_y,
+                conf.large_folder_2x2_bg_offset,
+                conf.large_folder_1x2_bg_offset_x, conf.large_folder_1x2_bg_offset_y,
+                conf.large_folder_4x2_bg_offset);
+#ifdef LIQUIDDOCK_WIDGET_DARK_MODE_H
+            ld_wdm_set_enabled(conf.widget_force_dark_mode);
+#endif
             if (g_icon_glass_radius_installed && conf.glass_icon_corner > 0.0 &&
                 fabs(conf.glass_icon_corner - g_home_options.glass_icon_corner) > 0.05) {
                 g_home_options.glass_icon_corner = conf.glass_icon_corner;
@@ -1174,6 +1202,43 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
         }
         float taskbar_lr_ov_dp = 0.0f;
         float taskbar_b_ov_dp = 0.0f;
+        float lf_bg_off_x_dp = 0.0f;
+        float lf_bg_off_y_dp = 0.0f;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+        if ((g_tls_render_kind == (int)LD_GLASS_KIND_LARGE_FOLDER ||
+             g_tls_render_kind == (int)LD_GLASS_KIND_LARGE_FOLDER_2X1) &&
+            isfinite(orig_geo[0]) && isfinite(orig_geo[1]) &&
+            orig_geo[0] > 8.0f && orig_geo[1] > 8.0f) {
+            int sx = 0, sy = 0;
+            float lf_scale = 1.0f;
+            if (ld_gse_match_large_folder_span(orig_geo[0] / d, orig_geo[1] / d,
+                                               &sx, &sy, &lf_scale)) {
+                if (sx == 2 && sy == 1) {
+                    lf_bg_off_x_dp = g_prismal_lf_bg_off_2x1_x * lf_scale;
+                    lf_bg_off_y_dp = g_prismal_lf_bg_off_2x1_y * lf_scale;
+                } else if (sx == 1 && sy == 2) {
+                    lf_bg_off_x_dp = g_prismal_lf_bg_off_1x2_x * lf_scale;
+                    lf_bg_off_y_dp = g_prismal_lf_bg_off_1x2_y * lf_scale;
+                } else if (sx == 2 && sy == 2) {
+                    lf_bg_off_x_dp = lf_bg_off_y_dp = g_prismal_lf_bg_off_2x2 * lf_scale;
+                } else if (sx == 4 && sy == 2) {
+                    lf_bg_off_x_dp = lf_bg_off_y_dp = g_prismal_lf_bg_off_4x2 * lf_scale;
+                }
+            }
+            if (lf_bg_off_x_dp != 0.0f) {
+                float min_half_x = orig_geo[0] / (2.0f * d) - 12.0f;
+                if (min_half_x < 0.0f) min_half_x = 0.0f;
+                if (lf_bg_off_x_dp < -min_half_x) lf_bg_off_x_dp = -min_half_x;
+                if (lf_bg_off_x_dp > 40.0f) lf_bg_off_x_dp = 40.0f;
+            }
+            if (lf_bg_off_y_dp != 0.0f) {
+                float min_half_y = orig_geo[1] / (2.0f * d) - 12.0f;
+                if (min_half_y < 0.0f) min_half_y = 0.0f;
+                if (lf_bg_off_y_dp < -min_half_y) lf_bg_off_y_dp = -min_half_y;
+                if (lf_bg_off_y_dp > 40.0f) lf_bg_off_y_dp = 40.0f;
+            }
+        }
+#endif
 #ifdef LD_WORKSTATION_H
         if (__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED) &&
             g_home_options.ws.dock_custom && g_home_options.ws.taskbar_mode &&
@@ -1195,7 +1260,8 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
             }
         }
 #endif
-        if (pad_dp > 0.0f || taskbar_lr_ov_dp > 0.0f || taskbar_b_ov_dp > 0.0f) {
+        if (pad_dp > 0.0f || taskbar_lr_ov_dp > 0.0f || taskbar_b_ov_dp > 0.0f ||
+            lf_bg_off_x_dp != 0.0f || lf_bg_off_y_dp != 0.0f) {
             float w = use_alt ? orig_alt[2] : (orig_rect[2] - orig_rect[0]);
             float h = use_alt ? orig_alt[3] : (orig_rect[3] - orig_rect[1]);
             if (isfinite(w) && isfinite(h) && w > 8.0f && h > 8.0f && w < 4000.0f && h < 4000.0f &&
@@ -1206,37 +1272,42 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                      * cannot extend past the 4 straight RT edges and would clip to 4 corner triangles. */
                     eff_pad_dp = 0.0f;
                 }
-                if (eff_pad_dp > 0.0f || taskbar_lr_ov_dp > 0.0f || taskbar_b_ov_dp > 0.0f) {
+                if (eff_pad_dp > 0.0f || taskbar_lr_ov_dp > 0.0f || taskbar_b_ov_dp > 0.0f ||
+                    lf_bg_off_x_dp != 0.0f || lf_bg_off_y_dp != 0.0f) {
                     float pad_px = eff_pad_dp * d;
                     float lr_px = taskbar_lr_ov_dp * d;
                     float b_px = taskbar_b_ov_dp * d;
+                    float lf_x_px = lf_bg_off_x_dp * d;
+                    float lf_y_px = lf_bg_off_y_dp * d;
                     float qscale = orig_geo[0] / w;
                     if (!(qscale > 0.25f && qscale < 8.0f)) qscale = d;
                     float pad_q = pad_px / qscale;
                     float lr_q = lr_px / qscale;
                     float b_q = b_px / qscale;
+                    float lf_x_q = lf_x_px / qscale;
+                    float lf_y_q = lf_y_px / qscale;
                     if (use_alt) {
                         float exp_alt[4] = {
-                            orig_alt[0] - pad_q - lr_q,
-                            orig_alt[1] - pad_q,
-                            orig_alt[2] + 2.0f * (pad_q + lr_q),
-                            orig_alt[3] + 2.0f * pad_q + b_q
+                            orig_alt[0] - pad_q - lr_q - lf_x_q,
+                            orig_alt[1] - pad_q - lf_y_q,
+                            orig_alt[2] + 2.0f * (pad_q + lr_q + lf_x_q),
+                            orig_alt[3] + 2.0f * (pad_q + lf_y_q) + b_q
                         };
                         memcpy((uint8_t *)self + 0x1d8u, exp_alt, sizeof exp_alt);
                         expanded_alt = 1;
                     } else {
                         float exp_rect[4] = {
-                            orig_rect[0] - pad_q - lr_q,
-                            orig_rect[1] - pad_q,
-                            orig_rect[2] + pad_q + lr_q,
-                            orig_rect[3] + pad_q + b_q
+                            orig_rect[0] - pad_q - lr_q - lf_x_q,
+                            orig_rect[1] - pad_q - lf_y_q,
+                            orig_rect[2] + pad_q + lr_q + lf_x_q,
+                            orig_rect[3] + pad_q + lf_y_q + b_q
                         };
                         memcpy((uint8_t *)self + 0x28u, exp_rect, sizeof exp_rect);
                         expanded_rect = 1;
                     }
                     float exp_geo[2] = {
-                        orig_geo[0] + 2.0f * (pad_px + lr_px),
-                        orig_geo[1] + 2.0f * pad_px + b_px
+                        orig_geo[0] + 2.0f * (pad_px + lr_px + lf_x_px),
+                        orig_geo[1] + 2.0f * (pad_px + lf_y_px) + b_px
                     };
                     memcpy((uint8_t *)self + 0x1c8u, exp_geo, sizeof exp_geo);
                     expanded_geo = 1;

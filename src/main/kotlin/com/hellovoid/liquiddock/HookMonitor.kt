@@ -15,21 +15,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import com.hellovoid.liquiddock.config.ConfigSchema
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -66,7 +72,9 @@ data class HookFeatureConfig(
     val homeMarginsEnabled: Boolean = false,
     val bigFolderEnabled: Boolean,
     val folderGridEnabled: Boolean = false,
+    val folderSwipePageEnabled: Boolean = false,
     val widget1x1Enabled: Boolean,
+    val widgetDarkModeEnabled: Boolean = false,
     val dockEnabled: Boolean,
     val dividerEnabled: Boolean,
     val recentsBlurEnabled: Boolean,
@@ -132,7 +140,9 @@ data class HookFeatureConfig(
                 homeMarginsEnabled = homeMarginKeys.any(::nonZero),
                 bigFolderEnabled = bool(ConfigSchema.Grid.BIG_FOLDER_ENABLED),
                 folderGridEnabled = bool(ConfigSchema.Grid.FOLDER_GRID_ENABLED),
+                folderSwipePageEnabled = bool(ConfigSchema.Grid.FOLDER_SWIPE_PAGE_ENABLED),
                 widget1x1Enabled = bool(ConfigSchema.Grid.WIDGET_1X1_TO_2X2_ENABLED),
+                widgetDarkModeEnabled = bool(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE),
                 dockEnabled = bool(ConfigSchema.Dock.ENABLED),
                 dividerEnabled = bool(ConfigSchema.Divider.ENABLED),
                 recentsBlurEnabled = recentsBlur,
@@ -146,15 +156,25 @@ data class HookMonitorSnapshot(
     val pid: Int?,
     val hasStatusFile: Boolean,
     val items: List<HookProbeItem>,
+    val patchTotal: Int = 0,
+    val patchIntact: Int = 0,
+    val pinFailed: Int = 0,
+    val frbReady: Boolean = false,
+    val folderOpenFixCount: Int = 0,
+    val safeModeActive: Boolean = false,
 ) {
     val enabledCount: Int get() = items.count { it.state != HookProbeState.DISABLED }
     val activeCount: Int get() = items.count { it.state == HookProbeState.ACTIVE }
     val pendingRestartCount: Int get() = items.count { it.state == HookProbeState.PENDING_RESTART }
     val missingCount: Int get() = items.count { it.state == HookProbeState.MISSING }
+    val disabledCount: Int get() = items.count { it.state == HookProbeState.DISABLED }
+    val patchDegraded: Boolean get() = patchTotal > 0 && patchIntact < patchTotal
 }
 
 private val PAD_BYPASS_REGEX = Regex("""OS4 big folder Pad bypass installed: patched=(\d+)""")
 private val WIDGET_1X1_MENU_REGEX = Regex("""OS4 widget 1x1<->2x2 menu installed=(\d+)/(\d+)""")
+private val FOLDER_SWIPE_REGEX = Regex("""folder_swipe_page: installed (\d+)/(\d+) hooks""")
+private val WIDGET_DARK_REGEX = Regex("""widget_dark_mode installed: maml=(\d) res=(\d)/(\d) rv=(\d) rc=(\d) mat=(\d)""")
 private val BOOT_PID_REGEX = Regex("""native_init enter pid=(\d+)""")
 
 internal fun parseStatusKeyValues(text: String): Map<String, String> {
@@ -386,10 +406,34 @@ internal fun evaluateHookMonitor(
         else -> "偏移或 Hook 异常"
     }
 
+    val folderSwipeHooksFromStatus = if (!statusStale) statusMap["folder_swipe_hooks"]?.toIntOrNull() else null
+    val folderSwipeMatch = FOLDER_SWIPE_REGEX.findAll(currentBootSection).lastOrNull()
+    val folderSwipeCount = folderSwipeHooksFromStatus
+        ?: (folderSwipeMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0)
+    val folderSwipeHooked = resolveHooked("folder_swipe_page") { folderSwipeCount > 0 }
+    val folderSwipeDetail = if (folderSwipeCount > 0) "已生效 ($folderSwipeCount 个 Hook)" else null
+
+    val widgetDarkHooksFromStatus = if (!statusStale) statusMap["widget_dark_mode_hooks"]?.toIntOrNull() else null
+    val widgetDarkMatch = WIDGET_DARK_REGEX.findAll(currentBootSection).lastOrNull()
+    val widgetDarkCount = widgetDarkHooksFromStatus ?: widgetDarkMatch?.let { m ->
+        (1..6).sumOf { idx -> m.groupValues.getOrNull(idx)?.toIntOrNull() ?: 0 }
+    } ?: 0
+    val widgetDarkHooked = resolveHooked("widget_dark_mode") { widgetDarkCount > 0 }
+    val widgetDarkDetail = if (widgetDarkCount > 0) "已生效 ($widgetDarkCount 个 Hook)" else null
+
+    val frbReady = (!statusStale && statusMap["frb_adapter"] == "1") ||
+        currentBootSection.contains("FRB adapter ready=1")
+    val folderOpenFixCount = if (!statusStale) {
+        statusMap["folder_open_fix"]?.toIntOrNull() ?: 0
+    } else 0
+    val safeModeActive = currentBootSection.contains("safe mode:") &&
+        currentBootSection.contains("-> enabled")
+
     val items = listOf(
         probe("glass", "液态 / 柔光玻璃", config.glassEnabled, glassHooked),
         probe("glass_icons", "图标玻璃", config.iconGlassEnabled, iconGlassHooked),
         probe("glass_widgets", "小组件玻璃", config.widgetGlassEnabled, widgetGlassHooked),
+        probe("widget_dark_mode", "小组件深色模式", config.widgetDarkModeEnabled, widgetDarkHooked, activeDetailOverride = widgetDarkDetail),
         probe("grid", "桌面网格", config.gridEnabled, gridHooked),
         probe("home_icons", "图标大小", config.iconSizeEnabled, homeIconsHooked),
         probe(
@@ -400,8 +444,9 @@ internal fun evaluateHookMonitor(
             staleOverride = homeMarginStatusStale,
         ),
         probe("big_folder", "大文件夹", config.bigFolderEnabled, folderHooked),
+        probe("folder_swipe_page", "大文件夹翻页", config.folderSwipePageEnabled, folderSwipeHooked, activeDetailOverride = folderSwipeDetail),
         probe("folder_grid", "文件夹行列", config.folderGridEnabled, folderGridHooked, folderGridMissingDetail, folderGridDetail),
-        probe("widget_1x1", "1×1↔2×2", config.widget1x1Enabled, widget1x1Hooked, activeDetailOverride = widget1x1Detail),
+        probe("widget_1x1", "小组件放大", config.widget1x1Enabled, widget1x1Hooked, activeDetailOverride = widget1x1Detail),
         probe("dock", "Dock 布局", config.dockEnabled, dockHooked),
         probe("divider", "分割线", config.dividerEnabled, dividerHooked),
         probe("recents", "背景模糊", config.recentsBlurEnabled, recentsHooked),
@@ -412,6 +457,12 @@ internal fun evaluateHookMonitor(
         pid = pid,
         hasStatusFile = statusMap.isNotEmpty(),
         items = items,
+        patchTotal = if (statusStale) 0 else patchTotal,
+        patchIntact = if (statusStale) 0 else patchIntact,
+        pinFailed = if (statusStale) 0 else pinFailed,
+        frbReady = frbReady,
+        folderOpenFixCount = folderOpenFixCount,
+        safeModeActive = safeModeActive,
     )
 }
 
@@ -440,16 +491,28 @@ object HookMonitorStore {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HookMonitorCard(
     prefs: SharedPreferences,
     masterEnabled: Boolean,
     onOpenLogs: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenItem: ((HookProbeItem) -> Unit)? = null,
 ) {
     var refreshTick by remember { mutableIntStateOf(0) }
     var snapshot by remember { mutableStateOf<HookMonitorSnapshot?>(null) }
+    var showDisabled by remember { mutableStateOf(false) }
+    var restarting by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val launcherVersion = remember(context) {
+        runCatching {
+            val raw = context.packageManager.getPackageInfo("com.miui.home", 0).versionName.orEmpty()
+            Regex("""\d+\.\d+\.\d+\.\d+""").find(raw)?.value ?: raw.take(18)
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
 
     DisposableEffect(lifecycleOwner, prefs) {
         val observer = LifecycleEventObserver { _, event ->
@@ -474,6 +537,8 @@ fun HookMonitorCard(
 
     val snap = snapshot
     val scheme = MiuixTheme.colorScheme
+    val needsRestart = snap != null && masterEnabled &&
+        (snap.pendingRestartCount > 0 || snap.missingCount > 0 || snap.safeModeActive)
 
     ModernSurface(modifier = modifier) {
         Column(
@@ -511,6 +576,7 @@ fun HookMonitorCard(
                     val summaryText = when {
                         snap == null -> "正在检测模块挂载状态..."
                         !masterEnabled -> "总开关已暂停，重启桌面或恢复开关后生效"
+                        snap.safeModeActive -> "安全模式已触发，本次启动已跳过全部 Native Hook"
                         !snap.hasStatusFile && snap.activeCount == 0 ->
                             "暂未读取到状态文件，请重启桌面后刷新"
                         snap.missingCount == 0 && snap.pendingRestartCount == 0 ->
@@ -525,15 +591,33 @@ fun HookMonitorCard(
                     Text(
                         text = summaryText,
                         fontSize = 12.sp,
-                        color = if (snap != null && (snap.missingCount > 0 || snap.pendingRestartCount > 0) && masterEnabled) {
-                            Color(0xFFD97706)
-                        } else {
-                            scheme.onSurfaceVariantSummary
+                        color = when {
+                            snap?.safeModeActive == true -> Color(0xFFDC2626)
+                            snap != null && (snap.missingCount > 0 || snap.pendingRestartCount > 0) && masterEnabled ->
+                                Color(0xFFD97706)
+                            else -> scheme.onSurfaceVariantSummary
                         },
                     )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (needsRestart) {
+                        MonitorActionChip(
+                            label = if (restarting) "重启中" else "重启桌面",
+                            accentColor = Color(0xFFD97706),
+                            onClick = {
+                                if (!restarting) {
+                                    restarting = true
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { LiquidDockRestart.request() }
+                                        delay(2200)
+                                        restarting = false
+                                        refreshTick++
+                                    }
+                                }
+                            },
+                        )
+                    }
                     MonitorActionChip(
                         label = "刷新",
                         onClick = { refreshTick++ },
@@ -546,8 +630,71 @@ fun HookMonitorCard(
             }
 
             if (snap != null) {
-                Spacer(Modifier.height(12.dp))
-                val rows = snap.items.chunked(2)
+                val badges = buildList {
+                    if (snap.safeModeActive) {
+                        add("安全模式" to Color(0xFFDC2626))
+                    }
+                    if (snap.patchTotal > 0) {
+                        val ok = !snap.patchDegraded && snap.pinFailed == 0
+                        val label = if (snap.pinFailed > 0) {
+                            "补丁 ${snap.patchIntact}/${snap.patchTotal} · 锁页失败 ${snap.pinFailed}"
+                        } else {
+                            "补丁 ${snap.patchIntact}/${snap.patchTotal}"
+                        }
+                        add(label to if (ok) Color(0xFF16A34A) else Color(0xFFDC2626))
+                    }
+                    if (snap.frbReady) {
+                        add("FRB 就绪" to Color(0xFF16A34A))
+                    }
+                    if (snap.folderOpenFixCount > 0) {
+                        add("展开修复 ${snap.folderOpenFixCount}/6" to Color(0xFF16A34A))
+                    }
+                    if (launcherVersion != null) {
+                        add("桌面 $launcherVersion" to scheme.onSurfaceVariantSummary)
+                    }
+                }
+                if (badges.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        badges.forEach { (text, tint) ->
+                            Text(
+                                text = text,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = tint,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(tint.copy(alpha = 0.12f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                val priorityOrder: (HookProbeItem) -> Int = { item ->
+                    when (item.state) {
+                        HookProbeState.MISSING -> 0
+                        HookProbeState.PENDING_RESTART -> 1
+                        HookProbeState.ACTIVE -> 2
+                        HookProbeState.PAUSED -> 3
+                        HookProbeState.DISABLED -> 4
+                    }
+                }
+                val activeOrAlert = snap.items
+                    .filter { it.state != HookProbeState.DISABLED }
+                    .sortedBy(priorityOrder)
+                val disabledItems = snap.items.filter { it.state == HookProbeState.DISABLED }
+                val visibleItems = if (showDisabled || activeOrAlert.isEmpty()) {
+                    activeOrAlert + disabledItems
+                } else {
+                    activeOrAlert
+                }
+
+                val rows = visibleItems.chunked(2)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     rows.forEach { pair ->
                         Row(
@@ -557,12 +704,34 @@ fun HookMonitorCard(
                             pair.forEach { item ->
                                 HookProbeTile(
                                     item = item,
+                                    onClick = onOpenItem?.let { handler -> { handler(item) } },
                                     modifier = Modifier.weight(1f),
                                 )
                             }
                             if (pair.size == 1) {
                                 Spacer(Modifier.weight(1f))
                             }
+                        }
+                    }
+                    if (disabledItems.isNotEmpty() && activeOrAlert.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(scheme.surfaceVariant.copy(alpha = 0.28f))
+                                .clickable { showDisabled = !showDisabled }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (showDisabled) {
+                                    "收起未启用模块 (${disabledItems.size})"
+                                } else {
+                                    "展开未启用模块 (${disabledItems.size}) · 点击模块可直达设置"
+                                },
+                                fontSize = 11.sp,
+                                color = scheme.onSurfaceVariantSummary,
+                            )
                         }
                     }
                 }
@@ -574,13 +743,15 @@ fun HookMonitorCard(
 @Composable
 private fun MonitorActionChip(
     label: String,
+    accentColor: Color? = null,
     onClick: () -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
+    val tint = accentColor ?: scheme.primary
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(scheme.primary.copy(alpha = 0.12f))
+            .background(tint.copy(alpha = 0.14f))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
@@ -588,7 +759,7 @@ private fun MonitorActionChip(
             text = label,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            color = scheme.primary,
+            color = tint,
         )
     }
 }
@@ -596,6 +767,7 @@ private fun MonitorActionChip(
 @Composable
 private fun HookProbeTile(
     item: HookProbeItem,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MiuixTheme.colorScheme
@@ -611,6 +783,7 @@ private fun HookProbeTile(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(scheme.surfaceVariant.copy(alpha = 0.42f))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

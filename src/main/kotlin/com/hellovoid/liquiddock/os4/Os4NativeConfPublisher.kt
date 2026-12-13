@@ -80,6 +80,7 @@ object Os4NativeConfPublisher {
                     if (options.bigFolderTitleEnabled) append("big_folder_title_enabled=1\n")
                 }
             }
+            if (options.folderSwipePageEnabled) append("folder_swipe_page_enabled=1\n")
             if (options.folderPreviewInset != 0) {
                 append("folder_preview_inset=").append(options.folderPreviewInset).append('\n')
             }
@@ -141,11 +142,30 @@ object Os4NativeConfPublisher {
                 append("glass_icon_corner=").append(options.glassIconCorner).append('\n')
             }
             if (anyGlass && options.glassWidgets) append("glass_widgets=1\n")
+            if (options.widgetForceDarkMode) append("widget_force_dark_mode=1\n")
             if (options.useDragMaterial) append("use_drag_material=1\n")
             if (anyGlass) {
                 append("large_folder_glass=").append(if (options.glassLargeFolder) 1 else 0).append('\n')
                 append("large_folder_corner=").append(options.glassLargeFolderCorner).append('\n')
                 append("large_folder_2x1_corner=").append(options.glassLargeFolder2x1Corner).append('\n')
+                if (options.glassLargeFolder2x1BgOffsetX != 0.0) {
+                    append("large_folder_2x1_bg_offset_x=").append(options.glassLargeFolder2x1BgOffsetX).append('\n')
+                }
+                if (options.glassLargeFolder2x1BgOffsetY != 0.0) {
+                    append("large_folder_2x1_bg_offset_y=").append(options.glassLargeFolder2x1BgOffsetY).append('\n')
+                }
+                if (options.glassLargeFolder2x2BgOffset != 0.0) {
+                    append("large_folder_2x2_bg_offset=").append(options.glassLargeFolder2x2BgOffset).append('\n')
+                }
+                if (options.glassLargeFolder1x2BgOffsetX != 0.0) {
+                    append("large_folder_1x2_bg_offset_x=").append(options.glassLargeFolder1x2BgOffsetX).append('\n')
+                }
+                if (options.glassLargeFolder1x2BgOffsetY != 0.0) {
+                    append("large_folder_1x2_bg_offset_y=").append(options.glassLargeFolder1x2BgOffsetY).append('\n')
+                }
+                if (options.glassLargeFolder4x2BgOffset != 0.0) {
+                    append("large_folder_4x2_bg_offset=").append(options.glassLargeFolder4x2BgOffset).append('\n')
+                }
                 append("large_folder_native_outline=")
                     .append(if (options.glassLargeFolderNativeOutline) 1 else 0).append('\n')
             }

@@ -105,7 +105,7 @@ internal val layoutEntries = listOf(
 internal val glassEntries = listOf(
     HubEntry(Page.Liquid, R.string.page_liquid, "液态玻璃材质与光学参数"),
     HubEntry(Page.GlassComponents, R.string.page_glass_components, "图标、小组件、文件夹与菜单外观"),
-    HubEntry(Page.SoftGlass, R.string.page_soft_glass, "系统桌面原生柔光玻璃参数"),
+    HubEntry(Page.SoftGlass, R.string.page_soft_glass, "系统桌面原生柔光玻璃参数与 iOS 连续圆角"),
     HubEntry(Page.SoftGlassComponents, R.string.page_soft_glass_components, "桌面图标与小组件柔光玻璃"),
     HubEntry(Page.Recents, R.string.page_recents, "多任务、文件夹、所有应用与菜单背景模糊"),
     HubEntry(Page.AnimationSystem, R.string.page_animation_system, "通知与控制中心顶部模糊、系统手势手柄联动"),
@@ -120,7 +120,7 @@ internal val moreEntries = listOf(
 )
 
 internal val gridEntries = listOf(
-    HubEntry(Page.GridBasics, R.string.page_grid_basics, "大文件夹、小组件缩放、网格与文件夹行列"),
+    HubEntry(Page.GridBasics, R.string.page_grid_basics, "大文件夹（含滑动翻页）、小组件放大、网格与文件夹行列"),
     HubEntry(Page.GridLandscape, R.string.page_grid_landscape, "横屏距离与页面指示器"),
     HubEntry(Page.GridPortrait, R.string.page_grid_portrait, "竖屏距离与页面指示器"),
 )

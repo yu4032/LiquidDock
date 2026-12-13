@@ -231,6 +231,10 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                         bad=1; break;
                     }
                     seen |= 1ull << 58;
+                } else if (strcmp(key, "folder_swipe_page_enabled") == 0) {
+                    if (!ld_grid_parse_bool01(val, &c.folder_swipe_page_enabled)) {
+                        bad=1; break;
+                    }
                 } else if (strcmp(key, "big_folder_align_icon") == 0) {
                     if ((seen & (1ull << 60)) ||
                         !ld_grid_parse_bool01(val, &c.big_folder_align_icon)) {
@@ -492,6 +496,32 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                             bad = 1; break;
                         }
                         c.prismal.large_folder_2x1_corner = c.large_folder_2x1_corner;
+                    } else if (strcmp(key, "large_folder_2x1_bg_offset_x") == 0) {
+                        if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.large_folder_2x1_bg_offset_x)) {
+                            bad = 1; break;
+                        }
+                    } else if (strcmp(key, "large_folder_2x1_bg_offset_y") == 0) {
+                        if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.large_folder_2x1_bg_offset_y)) {
+                            bad = 1; break;
+                        }
+                    } else if (strcmp(key, "large_folder_2x2_bg_offset") == 0) {
+                        if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.large_folder_2x2_bg_offset)) {
+                            bad = 1; break;
+                        }
+                    } else if (strcmp(key, "large_folder_1x2_bg_offset_x") == 0) {
+                        if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.large_folder_1x2_bg_offset_x)) {
+                            bad = 1; break;
+                        }
+                    } else if (strcmp(key, "large_folder_1x2_bg_offset_y") == 0) {
+                        if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.large_folder_1x2_bg_offset_y)) {
+                            bad = 1; break;
+                        }
+                    } else if (strcmp(key, "large_folder_4x2_bg_offset") == 0) {
+                        if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.large_folder_4x2_bg_offset)) {
+                            bad = 1; break;
+                        }
+                    } else if (strcmp(key, "widget_force_dark_mode") == 0) {
+                        if (!ld_grid_parse_bool01(val, &c.widget_force_dark_mode)) { bad = 1; break; }
                     } else if (strncmp(key,"glass_native_",13)==0) {
                         const char *sub = key + 13;
                         struct ld_native_glass_options *dst = &c.native_glass;

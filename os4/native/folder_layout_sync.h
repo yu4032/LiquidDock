@@ -417,24 +417,42 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
     int same_shape = slot->valid && slot->cid == cid && slot->big_mask == big_mask &&
                      slot->len == len &&
                      fabs(fw - slot->fw) <= 0.5 && fabs(fh - slot->fh) <= 0.5;
+    int cur_is_our_written = 0;
+    if (slot->valid && slot->written_valid && slot->len == len) {
+        if (fabs(cur[0].width - slot->written[0].width) < 0.25 &&
+            fabs(cur[0].height - slot->written[0].height) < 0.25 &&
+            fabs(cur[len - 1].width - slot->written[len - 1].width) < 0.25 &&
+            fabs(cur[len - 1].height - slot->written[len - 1].height) < 0.25) {
+            cur_is_our_written = 1;
+        }
+    }
     if (!same_shape) {
-        slot->written_valid = 0;
-        double pad0 = fmin(cur[0].x, cur[0].y);
-        double big_w = cur[0].width;
-        if (big_w < 10.0) return;
-        for (unsigned i = 0; i < len; i++) slot->orig[i] = cur[i];
-        slot->cid = cid;
-        slot->big_mask = big_mask;
-        slot->span_x = span_x;
-        slot->span_y = span_y;
-        slot->len = len;
-        slot->fw = fw;
-        slot->fh = fh;
-        slot->pad0 = pad0;
-        slot->big_w = big_w;
-        slot->applied_inset = 0.0;
-        slot->applied_pct = 100;
-        slot->valid = 1;
+        if (cur_is_our_written) {
+            /* Margins or folder size changed, but previewItemInfos still holds
+             * our previously scaled/inset rectangles (calItemSize has not
+             * recomputed native rects yet). Never poison slot->orig[] with our
+             * own scaled output, which would compound shrinking on every edit. */
+            slot->fw = fw;
+            slot->fh = fh;
+        } else {
+            slot->written_valid = 0;
+            double pad0 = fmin(cur[0].x, cur[0].y);
+            double big_w = cur[0].width;
+            if (big_w < 10.0) return;
+            for (unsigned i = 0; i < len; i++) slot->orig[i] = cur[i];
+            slot->cid = cid;
+            slot->big_mask = big_mask;
+            slot->span_x = span_x;
+            slot->span_y = span_y;
+            slot->len = len;
+            slot->fw = fw;
+            slot->fh = fh;
+            slot->pad0 = pad0;
+            slot->big_w = big_w;
+            slot->applied_inset = 0.0;
+            slot->applied_pct = 100;
+            slot->valid = 1;
+        }
     }
     /* When same_shape holds, slot->orig[] is the immutable native geometry for
      * (cid, big_mask, len, fw, fh). Never overwrite slot->orig[] with cur[] here:
@@ -595,6 +613,10 @@ __attribute__((used)) static void ld_fls_post_cal_item_size(struct ld_ws_ctx *c)
                      hot_w == (uint32_t)(null_obj + 0x20u);
     if (in_hotseat) return;
     ld_fls_record_cid(cid, span_x, span_y, title_h);
+    if (span_x > 1 || span_y > 1) {
+        ld_gse_record_large_folder_dim(span_x, span_y, 0, (float)fw);
+        ld_gse_record_large_folder_dim(span_x, span_y, 1, (float)fh);
+    }
     if (span_x == 1 && span_y == 1 && !ld_ws_is_const_ro(strat)) {
         double ws_ratio = ld_ws_icon_ratio(NULL);
         if (ws_ratio != 1.0) {
@@ -689,7 +711,36 @@ __attribute__((used)) static void ld_fls_post_put_if_absent(struct ld_ws_ctx *c)
                                cid, e->span_x, e->span_y, fw, fh, active_ph, active_pv, 0);
 }
 
-LD_WS_POST_OBSERVER_GC_SAFE(repl_fls_cal_item_size, ld_fls_post_cal_item_size, g_orig_fls_cal_item_size)
+__attribute__((used)) static void ld_fls_pre_cal_item_size(struct ld_ws_ctx *c)
+{
+    if (!__atomic_load_n(&g_fls_ready, __ATOMIC_RELAXED) || !c) return;
+    if (!g_fls_piw_off || !g_fls_pih_off) return;
+    uintptr_t strat = (uintptr_t)c->x[1];
+    if (!(strat & 1u) || strat < 0x100000u || strat == (uintptr_t)c->x[22]) return;
+    if (ld_ws_is_const_ro(strat)) return;
+    uint32_t hdr = 0;
+    if (!ld_read_heap(strat - 1u, &hdr, sizeof hdr)) return;
+    uint32_t cid = (hdr >> 12) & 0xfffffu;
+    if (cid < 0x20u) return;
+    for (unsigned i = 0; i < LD_FLS_PREVIEW_SLOTS; i++) {
+        if (g_fls_preview_slots[i].valid && g_fls_preview_slots[i].cid == cid &&
+            g_fls_preview_slots[i].written_valid &&
+            g_fls_preview_slots[i].orig[0].width >= 10.0 &&
+            g_fls_preview_slots[i].orig[0].height >= 10.0) {
+            double cur_piw = 0.0;
+            if (ld_read_heap(strat + g_fls_piw_off, &cur_piw, sizeof cur_piw) &&
+                fabs(cur_piw - g_fls_preview_slots[i].written[0].width) < 0.25) {
+                memcpy((void *)(strat + g_fls_piw_off),
+                       &g_fls_preview_slots[i].orig[0].width, sizeof(double));
+                memcpy((void *)(strat + g_fls_pih_off),
+                       &g_fls_preview_slots[i].orig[0].height, sizeof(double));
+            }
+            break;
+        }
+    }
+}
+
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fls_cal_item_size, ld_fls_pre_cal_item_size, ld_fls_post_cal_item_size, g_orig_fls_cal_item_size)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_fls_put_if_absent, ld_fls_post_put_if_absent, g_orig_fls_put_if_absent)
 
 static void ld_folder_layout_sync_install(const struct native_api *api, ld_lib_info *lib)

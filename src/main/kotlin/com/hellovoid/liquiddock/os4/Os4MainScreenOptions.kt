@@ -109,6 +109,7 @@ data class Os4MainScreenOptions(
     val bigFolderEnabled: Boolean = false,
     val bigFolderAlignIconEnabled: Boolean = false,
     val bigFolderTitleEnabled: Boolean = false,
+    val folderSwipePageEnabled: Boolean = false,
     val folderPreviewInset: Int = 0,
     val folderGridCols: Int = 0,
     val folderGridRows: Int = 0,
@@ -139,10 +140,17 @@ data class Os4MainScreenOptions(
     val glassLargeFolderOverrides: Map<String, Double> = emptyMap(),
     val glassIcons: Boolean = false,
     val glassWidgets: Boolean = false,
+    val widgetForceDarkMode: Boolean = false,
     val useDragMaterial: Boolean = false,
     val glassLargeFolder: Boolean = true,
     val glassLargeFolderCorner: Double = 0.0,
     val glassLargeFolder2x1Corner: Double = 0.0,
+    val glassLargeFolder2x1BgOffsetX: Double = 0.0,
+    val glassLargeFolder2x1BgOffsetY: Double = 0.0,
+    val glassLargeFolder2x2BgOffset: Double = 0.0,
+    val glassLargeFolder1x2BgOffsetX: Double = 0.0,
+    val glassLargeFolder1x2BgOffsetY: Double = 0.0,
+    val glassLargeFolder4x2BgOffset: Double = 0.0,
     val glassLargeFolderNativeOutline: Boolean = true,
     val widgetOverrides: Boolean = false,
     val hideMirrorShortcut: Boolean = false,
@@ -268,6 +276,7 @@ data class Os4MainScreenOptions(
                 ConfigSchema.Grid.BIG_FOLDER_ENABLED,
                 ConfigSchema.Grid.BIG_FOLDER_ALIGN_ICON_ENABLED,
                 ConfigSchema.Grid.BIG_FOLDER_TITLE_ENABLED,
+                ConfigSchema.Grid.FOLDER_SWIPE_PAGE_ENABLED,
                 ConfigSchema.Grid.FOLDER_PREVIEW_INSET,
                 ConfigSchema.Grid.FOLDER_GRID_ENABLED,
                 ConfigSchema.Grid.FOLDER_GRID_COLUMNS,
@@ -318,6 +327,7 @@ data class Os4MainScreenOptions(
             add(ConfigSchema.Glass.OS4_LARGE_FOLDER_GLASS_OVERRIDES.name())
             add(ConfigSchema.Glass.ICON_GLASS.name())
             add(ConfigSchema.Glass.WIDGET_GLASS.name())
+            add(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE.name())
             add(ConfigSchema.Glass.USE_DRAG_MATERIAL.name())
             add(ConfigSchema.Glass.LARGE_FOLDER_GLASS.name())
             add(ConfigSchema.Glass.LARGE_FOLDER_NATIVE_OUTLINE.name())
@@ -326,6 +336,12 @@ data class Os4MainScreenOptions(
                 ConfigSchema.Glass.ICON_CORNER_RADIUS,
                 ConfigSchema.Glass.LARGE_FOLDER_CORNER_RADIUS,
                 ConfigSchema.Glass.LARGE_FOLDER_2X1_CORNER_RADIUS,
+                ConfigSchema.Glass.LARGE_FOLDER_2X1_BG_OFFSET_X,
+                ConfigSchema.Glass.LARGE_FOLDER_2X1_BG_OFFSET_Y,
+                ConfigSchema.Glass.LARGE_FOLDER_2X2_BG_OFFSET,
+                ConfigSchema.Glass.LARGE_FOLDER_1X2_BG_OFFSET_X,
+                ConfigSchema.Glass.LARGE_FOLDER_1X2_BG_OFFSET_Y,
+                ConfigSchema.Glass.LARGE_FOLDER_4X2_BG_OFFSET,
             ).forEach { add(it.name()); add("${it.name()}_tenths") }
             add(WidgetComponentStore.SELECTION_KEY)
             add(WidgetComponentStore.WHITE_SELECTION_KEY)
@@ -547,6 +563,7 @@ data class Os4MainScreenOptions(
                             bigFolderEnabled = bigFolder,
                             bigFolderAlignIconEnabled = boolean(ConfigSchema.Grid.BIG_FOLDER_ALIGN_ICON_ENABLED),
                             bigFolderTitleEnabled = boolean(ConfigSchema.Grid.BIG_FOLDER_TITLE_ENABLED),
+                            folderSwipePageEnabled = boolean(ConfigSchema.Grid.FOLDER_SWIPE_PAGE_ENABLED),
                             folderPreviewInset = integer(ConfigSchema.Grid.FOLDER_PREVIEW_INSET),
                             folderGridCols = folderGridCols,
                             folderGridRows = folderGridRows,
@@ -586,6 +603,7 @@ data class Os4MainScreenOptions(
                             glassLargeFolderOverrides = largeFolderGlassOverrides,
                             glassIcons = glassIcons,
                             glassWidgets = glassWidgets,
+                            widgetForceDarkMode = boolean(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE),
                             useDragMaterial = boolean(ConfigSchema.Glass.USE_DRAG_MATERIAL),
                             glassLargeFolder = glassLargeFolder,
                             glassLargeFolderCorner = if (glassEnabled && glassLargeFolder) {
@@ -593,6 +611,24 @@ data class Os4MainScreenOptions(
                             } else 0.0,
                             glassLargeFolder2x1Corner = if (glassEnabled && glassLargeFolder) {
                                 dp(ConfigSchema.Glass.LARGE_FOLDER_2X1_CORNER_RADIUS)
+                            } else 0.0,
+                            glassLargeFolder2x1BgOffsetX = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_2X1_BG_OFFSET_X)
+                            } else 0.0,
+                            glassLargeFolder2x1BgOffsetY = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_2X1_BG_OFFSET_Y)
+                            } else 0.0,
+                            glassLargeFolder2x2BgOffset = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_2X2_BG_OFFSET)
+                            } else 0.0,
+                            glassLargeFolder1x2BgOffsetX = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_1X2_BG_OFFSET_X)
+                            } else 0.0,
+                            glassLargeFolder1x2BgOffsetY = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_1X2_BG_OFFSET_Y)
+                            } else 0.0,
+                            glassLargeFolder4x2BgOffset = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_4X2_BG_OFFSET)
                             } else 0.0,
                             glassLargeFolderNativeOutline = glassLargeFolderNativeOutline,
                             widgetOverrides = widgetOverrides,

@@ -248,6 +248,22 @@ static inline int ld_grid_conf_parse_ext_targets(
         }
         c->folder_title_anim_present = 1;
         (*extra_seen) |= 1u << 15;
+    } else if (strcmp(key, "folder_swipe_page_targets") == 0) {
+        if (((*extra_seen) & (1u << 17)) ||
+            !ld_grid_parse_aot_targets_max(val, c->folder_swipe_page_vaddr,
+                                           c->folder_swipe_page_size, 23, 65536)) {
+            return -1;
+        }
+        c->folder_swipe_page_present = 1;
+        (*extra_seen) |= 1u << 17;
+    } else if (strcmp(key, "widget_dark_mode_targets") == 0) {
+        if (((*extra_seen) & (1u << 18)) ||
+            !ld_grid_parse_aot_targets_max(val, c->widget_dark_mode_vaddr,
+                                           c->widget_dark_mode_size, 3, 65536)) {
+            return -1;
+        }
+        c->widget_dark_mode_present = 1;
+        (*extra_seen) |= 1u << 18;
     } else {
         return 0;
     }

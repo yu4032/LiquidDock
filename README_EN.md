@@ -66,8 +66,8 @@ An LSPosed module for **HyperOS 4** and **HyperOS 3** tablets that brings Liquid
 
 ### 1. Liquid Glass & Native Soft Glass
 - **Liquid Glass**: Full control over blur, thickness, refraction, dispersion, tint, highlights, caustics, edge reflections, strokes, and outer shadows — globally or individually for the **Dock, icons, widgets, and large folders**.
-- **Native Soft Glass**: Customize the launcher's built-in Soft Glass edge band, thickness, refraction, reflection, blur, brightness, and lighting, with per-component overrides.
-- **Icon & Component Glass Details**: Live icon glass sizing and corner radius, downsampling, return fade-in, drag-state glass, and dark-content adaptation for widgets.
+- **Native Soft Glass**: Customize the launcher's built-in Soft Glass edge band, thickness, refraction, reflection, blur, brightness, and lighting, with per-component overrides and **iOS continuous corners**.
+- **Icon & Component Glass Details**: Live icon glass sizing and corner radius, downsampling, return fade-in, drag-state glass, and per-size large-folder glass background offsets.
 - **Scoped Background Blur**: Independent background blur controls for Recents, expanded folders, All Apps, Workstation All Apps, and shortcut menus.
 
 ### 2. Free Home Grid & Icon Sizing
@@ -75,10 +75,11 @@ An LSPosed module for **HyperOS 4** and **HyperOS 3** tablets that brings Liquid
 - **Per-Surface Icon Scaling**: Independently scale icons for the workspace & All Apps, normal Dock, Workstation Dock, and small/large folders.
 
 ### 3. Large Folder Customization
-- **Folder Styling**: Enable tablet large folders, align folder footprint to icon sizes, toggle titles, and tune 4×2 preview insets.
-- **Expanded Grid & Appearance**: Customize expanded folder rows and columns, plus independent glass toggles, materials, and corner radii for small and large folders.
+- **Folder Styling & Swipe Paging**: Enable tablet large folders, **swipe horizontally directly on large folders to flip pages** (with slide-fade animation, exact glass-box clipping, and automatic passthrough in edit/drag mode), align folder footprint to icon sizes, toggle titles, and tune 4×2 preview insets.
+- **Expanded Grid & Appearance**: Customize expanded folder rows and columns, plus per-size (**2×1 / 1×2 horizontal & vertical, 2×2, 4×2**) glass background expand/shrink offsets and independent corner radii.
 
 ### 4. Widget Enhancements
+- **Widget-Only Forced Dark Mode**: Simulates dark mode exclusively for widgets (MAML, RemoteViews, RemoteCompose, and widget glass containers) while keeping the system and launcher in light mode.
 - **Quick Widget Scaling**: Switch **1×1 ↔ 2×2**, **2×1 ↔ 4×2**, and **2×2 ↔ 4×4** directly from the long-press menu across system and third-party widgets while preserving circular widget corners.
 - **Anti-Stretch Protection**: Prevent widgets from being distorted across custom grid aspect ratios.
 - **Background Hiding & Whitening**: Scan active widgets on the home screen to hide unwanted background nodes or apply whitening, with rule export/import support.

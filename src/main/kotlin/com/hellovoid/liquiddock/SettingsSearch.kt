@@ -58,7 +58,10 @@ internal data class CustomGlassSearchRow(val key: String, val title: String, val
 
 internal val expandedFolderSearchSpecs: List<IntSpec> = listOf(
     smallFolderSizeOffsetSpec, smallFolderCornerRadiusSpec,
-    largeFolderSizeOffsetSpec, largeFolder2x1CornerRadiusSpec, largeFolderCornerRadiusSpec,
+    largeFolderSizeOffsetSpec, largeFolder2x1BgOffsetXSpec, largeFolder2x1BgOffsetYSpec,
+    largeFolder2x2BgOffsetSpec, largeFolder1x2BgOffsetXSpec, largeFolder1x2BgOffsetYSpec,
+    largeFolder4x2BgOffsetSpec,
+    largeFolder2x1CornerRadiusSpec, largeFolderCornerRadiusSpec,
 )
 
 /** Custom page search never creates a focus key for an item not rendered by that page. */
@@ -139,6 +142,7 @@ internal fun customGlassSearchRows(page: Page): List<CustomGlassSearchRow> {
             toggle(ConfigSchema.Grid.BIG_FOLDER_ENABLED, "启用桌面大文件夹"),
             toggle(ConfigSchema.Grid.BIG_FOLDER_ALIGN_ICON_ENABLED, "大文件夹对齐图标尺寸"),
             toggle(ConfigSchema.Grid.BIG_FOLDER_TITLE_ENABLED, "显示大文件夹标题"),
+            toggle(ConfigSchema.Grid.FOLDER_SWIPE_PAGE_ENABLED, "大文件夹滑动翻页"),
             number(os4FolderPreviewInsetSpec),
             toggle(ConfigSchema.Grid.WIDGET_1X1_TO_2X2_ENABLED, "小组件放大"),
             toggle(ConfigSchema.Grid.PREVENT_WIDGET_STRETCH, "防止小组件拉伸"),
@@ -148,6 +152,7 @@ internal fun customGlassSearchRows(page: Page): List<CustomGlassSearchRow> {
         ) + folderGridDimensionSpecs.map(::number)
         Page.SoftGlass -> listOf(
             CustomGlassSearchRow(ConfigSchema.Glass.SOFT_GLASS_ENABLED.name(), "开启自定义", "开启后自定义桌面原生柔光玻璃参数；重启桌面生效"),
+            CustomGlassSearchRow(ConfigSchema.Glass.CONTINUOUS_CORNERS.name(), "iOS 风格连续圆角", "替换所有玻璃的圆角轮廓，并同步折射、高光与阴影"),
         )
         Page.SoftGlassComponents -> listOf(
             CustomGlassSearchRow(ConfigSchema.Glass.ICON_GLASS.name(), "图标玻璃", "控制普通桌面图标与 Dock 应用图标；重启桌面生效"),
@@ -164,6 +169,7 @@ internal fun customGlassSearchRows(page: Page): List<CustomGlassSearchRow> {
         )
         Page.GlassWidgets -> listOf(
             toggle(ConfigSchema.Glass.WIDGET_GLASS, "小部件玻璃"),
+            toggle(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE, "小组件强制深色模式"),
             toggle(ConfigSchema.Glass.WIDGET_DARK_CONTENT, "小组件深色内容适配"),
             number(widgetSizeOffsetSpec), number(widgetCornerRadiusSpec),
             CustomGlassSearchRow("widget_components", "小组件隐藏与组件管理", "按精确节点隐藏 MAML 与 RemoteViews 小组件内容"),
@@ -238,15 +244,16 @@ internal fun customDenseFocusIndex(page: Page, key: String): Int? {
             ConfigSchema.Grid.BIG_FOLDER_ENABLED.name() -> 2
             ConfigSchema.Grid.BIG_FOLDER_ALIGN_ICON_ENABLED.name() -> 3
             ConfigSchema.Grid.BIG_FOLDER_TITLE_ENABLED.name() -> 4
-            os4FolderPreviewInsetSpec.key -> 5
-            ConfigSchema.Grid.WIDGET_1X1_TO_2X2_ENABLED.name() -> 7
-            ConfigSchema.Grid.PREVENT_WIDGET_STRETCH.name() -> 8
-            ConfigSchema.Grid.ENABLED.name() -> 10
-            ConfigSchema.Grid.FOLDER_GRID_ENABLED.name() -> 10 + gridDimensionSpecs.size + 2
+            ConfigSchema.Grid.FOLDER_SWIPE_PAGE_ENABLED.name() -> 5
+            os4FolderPreviewInsetSpec.key -> 6
+            ConfigSchema.Grid.WIDGET_1X1_TO_2X2_ENABLED.name() -> 8
+            ConfigSchema.Grid.PREVENT_WIDGET_STRETCH.name() -> 9
+            ConfigSchema.Grid.ENABLED.name() -> 11
+            ConfigSchema.Grid.FOLDER_GRID_ENABLED.name() -> 11 + gridDimensionSpecs.size + 2
             else -> gridDimensionSpecs.indexOfFirst { it.key == key }
-                .takeIf { it >= 0 }?.plus(11)
+                .takeIf { it >= 0 }?.plus(12)
                 ?: folderGridDimensionSpecs.indexOfFirst { it.key == key }
-                    .takeIf { it >= 0 }?.plus(11 + gridDimensionSpecs.size + 2)
+                    .takeIf { it >= 0 }?.plus(12 + gridDimensionSpecs.size + 2)
                 ?: -1
         }
         Page.GlassIcons -> when (key) {
@@ -265,7 +272,8 @@ internal fun customDenseFocusIndex(page: Page, key: String): Int? {
             else -> -1
         }
         Page.GlassWidgets -> when (key) {
-            ConfigSchema.Glass.WIDGET_GLASS.name() -> 2
+            ConfigSchema.Glass.WIDGET_GLASS.name(),
+            ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE.name() -> 2
             ConfigSchema.Glass.WIDGET_DARK_CONTENT.name() -> 3
             widgetSizeOffsetSpec.key, widgetCornerRadiusSpec.key -> 5
             "widget_components" -> 8
