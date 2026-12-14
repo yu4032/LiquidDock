@@ -40,13 +40,14 @@ object Os4NativeConfPublisher {
         if (Os4NativeGlassOptions.configLines(options.glassIconOverrides, "glass_native_icon_") == null) return null
         if (Os4NativeGlassOptions.configLines(options.glassWidgetOverrides, "glass_native_widget_") == null) return null
         if (Os4NativeGlassOptions.configLines(options.glassLargeFolderOverrides, "glass_native_large_folder_") == null) return null
-        if (options.glassEnabled && options.glassLargeFolder &&
+        val anyGlass = options.glassEnabled || options.softGlassEnabled
+        if (anyGlass && options.glassLargeFolder &&
             (!options.glassLargeFolderCorner.isFinite() || options.glassLargeFolderCorner !in 0.0..128.0) ||
             (!options.glassLargeFolder2x1Corner.isFinite() || options.glassLargeFolder2x1Corner !in 0.0..128.0)) return null
         if (grid && (!options.landscape.isValid() || !options.portrait.isValid())) return null
         if (options.dock.enabled && !options.dock.isValid()) return null
         if (options.divider.enabled && !options.divider.isValid()) return null
-        if (options.glassEnabled) {
+        if (anyGlass) {
             for ((k, v) in options.prismalOverrides) {
                 if (k == "prismal_icon_backlit_enabled" || k == "prismal_icon_outer_shadow_enabled") {
                     if (!v.isFinite() || v !in 0.0..1.0) return null
@@ -56,7 +57,7 @@ object Os4NativeConfPublisher {
                 if (!v.isFinite() || v !in spec.min..spec.max) return null
             }
         }
-        if (options.glassEnabled && options.glassIcons &&
+        if (anyGlass && options.glassIcons &&
             (!options.glassIconSize.isFinite() || options.glassIconSize !in -40.0..40.0 ||
                 !options.glassIconCorner.isFinite() || options.glassIconCorner !in 0.0..128.0)) return null
         if (options.recentsBlurPercent !in 0..100) return null
@@ -106,9 +107,20 @@ object Os4NativeConfPublisher {
                         append(k).append('=').append(if (v >= 0.5) 1 else 0).append('\n')
                     }
                 }
-            } else if (options.softGlassEnabled &&
-                (options.prismalOverrides["prismal_continuous_corners"] ?: 0.0) >= 0.5) {
-                append("prismal_continuous_corners=1\n")
+            } else if (options.softGlassEnabled && options.prismalOverrides.isNotEmpty()) {
+                for (k in listOf(
+                    "prismal_continuous_corners",
+                    "prismal_widget_corner",
+                    "prismal_small_folder_corner",
+                )) {
+                    val v = options.prismalOverrides[k] ?: continue
+                    val spec = Os4MainScreenOptions.prismalSpecsByKey[k] ?: continue
+                    if (spec.isBool) {
+                        if (v >= 0.5) append(k).append("=1\n")
+                    } else {
+                        append(k).append('=').append(Os4NativeGlassOptions.format(v)).append('\n')
+                    }
+                }
             }
             if (options.glassEnabled && options.prismalScopeOverrides.isNotEmpty()) {
                 for ((scope, scopeMap) in options.prismalScopeOverrides) {

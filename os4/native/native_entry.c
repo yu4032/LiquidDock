@@ -407,9 +407,15 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     int se_on = any_glass && g_home_options.prismal.continuous_corners;
     ld_prismal_glass_install_ex(api, g_home_options.glass_enabled,
                                 &g_home_options.prismal);
+    int soft_corner_on = !g_home_options.glass_enabled && g_home_options.soft_glass_enabled &&
+                         (g_home_options.large_folder_corner > 0.0 ||
+                          g_home_options.large_folder_2x1_corner > 0.0 ||
+                          g_home_options.prismal.widget_corner > 0.0 ||
+                          g_home_options.prismal.small_folder_corner > 0.0);
     ld_soft_glass_se_install(api, !g_home_options.glass_enabled &&
                                   g_home_options.soft_glass_enabled &&
                                   g_home_options.prismal.continuous_corners);
+    ld_soft_glass_corner_install(api, soft_corner_on);
     ld_prismal_publish_scoped_opts(&g_home_options.prismal, g_home_options.prismal_scopes);
     ld_prismal_set_large_folder_bg_offsets(
         g_home_options.large_folder_2x1_bg_offset_x, g_home_options.large_folder_2x1_bg_offset_y,
@@ -424,7 +430,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_glass_superellipse_install(api, se_on,
                                   (float)g_home_options.large_folder_corner,
                                   (float)g_home_options.large_folder_2x1_corner,
-                                  (float)g_home_options.prismal.widget_corner);
+                                  (float)g_home_options.prismal.widget_corner,
+                                  (float)g_home_options.prismal.small_folder_corner);
     ld_glass_filter_hook_install(api);
     ld_home_margins_install(api,&lib);
     ld_folder_layout_sync_install(api,&lib);
@@ -925,14 +932,21 @@ static void on_library_loaded(const char *name, void *handle)
             int se_on = (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) && g_home_options.prismal.continuous_corners;
             ld_prismal_glass_install_ex(g_api, g_home_options.glass_enabled,
                                         &g_home_options.prismal);
+            int soft_corner_on = !g_home_options.glass_enabled && g_home_options.soft_glass_enabled &&
+                                 (g_home_options.large_folder_corner > 0.0 ||
+                                  g_home_options.large_folder_2x1_corner > 0.0 ||
+                                  g_home_options.prismal.widget_corner > 0.0 ||
+                                  g_home_options.prismal.small_folder_corner > 0.0);
             ld_soft_glass_se_install(g_api, !g_home_options.glass_enabled &&
                                             g_home_options.soft_glass_enabled &&
                                             g_home_options.prismal.continuous_corners);
+            ld_soft_glass_corner_install(g_api, soft_corner_on);
             ld_superellipse_blur_install(se_on);
             ld_glass_superellipse_install(g_api, se_on,
                                           (float)g_home_options.large_folder_corner,
                                           (float)g_home_options.large_folder_2x1_corner,
-                                          (float)g_home_options.prismal.widget_corner);
+                                          (float)g_home_options.prismal.widget_corner,
+                                          (float)g_home_options.prismal.small_folder_corner);
             ld_glass_filter_hook_install(g_api);
             pthread_mutex_unlock(&g_install_lock);
         }
@@ -1040,6 +1054,12 @@ on_library_loaded_t native_init(struct native_api *api)
     ld_soft_glass_se_install(g_api, !g_home_options.glass_enabled &&
                                     g_home_options.soft_glass_enabled &&
                                     g_home_options.prismal.continuous_corners);
+    ld_soft_glass_corner_install(g_api, !g_home_options.glass_enabled &&
+                                        g_home_options.soft_glass_enabled &&
+                                        (g_home_options.large_folder_corner > 0.0 ||
+                                         g_home_options.large_folder_2x1_corner > 0.0 ||
+                                         g_home_options.prismal.widget_corner > 0.0 ||
+                                         g_home_options.prismal.small_folder_corner > 0.0));
     pthread_mutex_unlock(&g_install_lock);
     install_grid_hook(g_api);
     return on_library_loaded;

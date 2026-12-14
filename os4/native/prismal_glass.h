@@ -111,6 +111,7 @@ static const uint32_t ld_pg_pat_set_scissor[8] = {
 
 static volatile int g_prismal_glass_active __attribute__((used));
 static volatile int g_soft_glass_se_active __attribute__((used));
+static volatile int g_soft_glass_corner_active __attribute__((used));
 static volatile int g_prismal_no_downsample __attribute__((used));
 static volatile int g_prismal_motion_downsample __attribute__((used)) = 1;
 static volatile int g_prismal_icon_downsample __attribute__((used)) = 1;
@@ -1391,6 +1392,42 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                 }
             }
         }
+    } else if (self && __atomic_load_n(&g_soft_glass_corner_active, __ATOMIC_ACQUIRE)) {
+#ifdef LD_GLASS_SUPERELLIPSE_H
+        float d = ld_prismal_get_density();
+        memcpy(orig_rect, (const uint8_t *)self + 0x28u, sizeof orig_rect);
+        memcpy(orig_alt, (const uint8_t *)self + 0x1d8u, sizeof orig_alt);
+        memcpy(orig_geo, (const uint8_t *)self + 0x1c8u, sizeof orig_geo);
+        float soft_orig_cr = 0.0f;
+        memcpy(&soft_orig_cr, (const uint8_t *)self + 0x188u, sizeof soft_orig_cr);
+        if (isfinite(orig_geo[0]) && isfinite(orig_geo[1]) &&
+            orig_geo[0] > 8.0f && orig_geo[1] > 8.0f) {
+            int use_alt = (isfinite(orig_alt[2]) && isfinite(orig_alt[3]) &&
+                           orig_alt[2] > 8.0f && orig_alt[3] > 8.0f &&
+                           orig_alt[2] < 4000.0f && orig_alt[3] < 4000.0f);
+            enum ld_glass_kind rkind = g_ld_gse_tls_kind;
+            int rkind_known = (g_ld_gse_tls_kind_known || rkind != LD_GLASS_KIND_NONE);
+            if (!rkind_known) {
+                float cw = use_alt ? orig_alt[2] : (orig_rect[2] - orig_rect[0]);
+                float qscale = (isfinite(cw) && cw > 8.0f) ? (orig_geo[0] / cw) : d;
+                if (!(qscale > 0.25f && qscale < 8.0f)) qscale = d;
+                float s = qscale / d;
+                float r_dp[4] = {
+                    (use_alt ? orig_alt[0] : orig_rect[0]) * s,
+                    (use_alt ? orig_alt[1] : orig_rect[1]) * s,
+                    (use_alt ? (orig_alt[0] + orig_alt[2]) : orig_rect[2]) * s,
+                    (use_alt ? (orig_alt[1] + orig_alt[3]) : orig_rect[3]) * s,
+                };
+                float w_dp = 0.0f, h_dp = 0.0f;
+                int is_dock = ld_gse_rect_is_dock(r_dp, &w_dp, &h_dp);
+                float cr_dp = isfinite(soft_orig_cr) ? (soft_orig_cr / d) : 0.0f;
+                rkind = ld_gse_classify_rect(orig_geo[0] / d, orig_geo[1] / d, cr_dp, cr_dp,
+                                             is_dock, g_ld_gse_widget_corner);
+            }
+            g_tls_render_kind = (int)rkind;
+            g_tls_render_kind_known = 1;
+        }
+#endif
     }
 
     int scissor_widened = 0;
@@ -1511,7 +1548,58 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
                     }
                 }
             }
+    } else if (__atomic_load_n(&g_soft_glass_corner_active, __ATOMIC_ACQUIRE) &&
+               buffer_view && g_fn_devbuf_get_contents) {
+#ifdef LD_GLASS_SUPERELLIPSE_H
+        const uint8_t *bv = (const uint8_t *)buffer_view;
+        void *dev_buf = *(void *const *)(bv + 0x00u);
+        if (!dev_buf) dev_buf = *(void *const *)(bv + 0x10u);
+        uint64_t offset = *(const uint64_t *)(bv + 0x18u);
+        uint64_t length = *(const uint64_t *)(bv + 0x20u);
+        if (dev_buf && length == 0x180u) {
+            uint8_t *mapped = g_fn_devbuf_get_contents(dev_buf);
+            if (mapped) {
+                uint8_t *ubo = mapped + offset;
+                float d = ld_prismal_get_density();
+                float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+                memcpy(&gx, ubo + 0x10u, 4);
+                memcpy(&gy, ubo + 0x14u, 4);
+                memcpy(&gz, ubo + 0x18u, 4);
+                if (isfinite(gx) && isfinite(gy) && gx > 8.0f && gy > 8.0f) {
+                    enum ld_glass_kind k = g_tls_render_kind_known
+                        ? (enum ld_glass_kind)g_tls_render_kind
+                        : (g_ld_gse_tls_kind_known ? g_ld_gse_tls_kind
+                           : ld_gse_classify_rect(gx / d, gy / d, gz / d, gz / d, 0,
+                                                  g_ld_gse_widget_corner));
+                    float min_dim = fminf(gx, gy);
+                    float max_dim = fmaxf(gx, gy);
+                    float target_dp = 0.0f;
+                    if (k == LD_GLASS_KIND_LARGE_FOLDER_2X1) {
+                        float c2x1 = g_ld_gse_large_folder_2x1_corner;
+                        target_dp = c2x1 > 0.0f ? c2x1 : g_ld_gse_large_folder_corner;
+                    } else if (k == LD_GLASS_KIND_LARGE_FOLDER) {
+                        target_dp = g_ld_gse_large_folder_corner;
+                    } else if (k == LD_GLASS_KIND_WIDGET) {
+                        target_dp = g_ld_gse_widget_corner;
+                    } else if (k == LD_GLASS_KIND_SMALL_ICON &&
+                               min_dim >= 80.0f && max_dim <= 340.0f &&
+                               fabsf(gx - gy) < 12.0f) {
+                        target_dp = g_ld_gse_small_folder_corner;
+                    }
+                    if (target_dp > 0.0f &&
+                        !(k == LD_GLASS_KIND_WIDGET && gz >= min_dim * 0.45f)) {
+                        float cr_px = fminf(target_dp * d, min_dim * 0.5f);
+                        ld_write_f32(ubo, 0x18u, cr_px);
+                        if (g_fn_devbuf_flush) {
+                            ld_opt_range_t range = { offset + 0x18u, 4u, 1u, {0} };
+                            g_fn_devbuf_flush(dev_buf, &range);
+                        }
+                    }
+                }
+            }
         }
+#endif
+    }
     return g_orig_bind_ubo(binder, buffer_view);
 }
 
@@ -1690,6 +1778,58 @@ static void ld_soft_glass_se_install(const struct native_api *api, int enabled)
     } else {
         state = 2;
         ld_blog("soft_glass_se: hook failed");
+    }
+}
+
+static void ld_soft_glass_corner_install(const struct native_api *api, int enabled)
+{
+    static int state;
+    if (state || !enabled || !api || !api->hook) return;
+    if (__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)) { state = 2; return; }
+    struct ld_hyper_engine_info eng;
+    if (!ld_hyper_engine_locate(&eng)) return;
+    uintptr_t render_addr = ld_he_resolve_unique(&eng, LD_HINT_GLASS_CONTENTS_RENDER,
+                                                 ld_pg_pat_glass_render, NULL, 16);
+    uintptr_t ubo_addr = ld_he_resolve_unique(&eng, LD_HINT_BIND_UBO,
+                                              ld_pg_pat_bind_ubo, ld_pg_msk_bind_ubo, 8);
+    uintptr_t flush_addr = ld_he_resolve_unique(&eng, LD_HINT_DEVICE_BUF_FLUSH,
+                                                ld_pg_pat_devbuf_flush, NULL, 8);
+    uintptr_t getc_addr = ld_he_resolve_near(&eng, LD_HINT_DEVICE_BUF_GET_CONTENTS,
+                                             flush_addr, 0x400u, 0x200u,
+                                             ld_pg_pat_devbuf_get, ld_pg_msk_devbuf_get, 8);
+    if (!ubo_addr || !getc_addr || !flush_addr) {
+        state = 2;
+        ld_blog("soft_glass_corner: resolve failed ubo=%p getc=%p flush=%p",
+                (void *)ubo_addr, (void *)getc_addr, (void *)flush_addr);
+        return;
+    }
+    g_fn_devbuf_get_contents = (uint8_t *(*)(void *))getc_addr;
+    g_fn_devbuf_flush = (void (*)(void *, const ld_opt_range_t *))flush_addr;
+    int r1 = 0, u1 = -1;
+    if (render_addr && !g_orig_glass_contents_render) {
+        void *rbak = NULL;
+        if (api->hook((void *)render_addr, (void *)repl_glass_contents_render, &rbak) == 0 && rbak) {
+            g_orig_glass_contents_render = (uint8_t (*)(void *, const void *, const void *, void *))rbak;
+        } else {
+            r1 = -1;
+        }
+    }
+    if (!g_orig_bind_ubo) {
+        void *ubak = NULL;
+        if (api->hook((void *)ubo_addr, (void *)repl_bind_ubo, &ubak) == 0 && ubak) {
+            g_orig_bind_ubo = (uint8_t (*)(void *, void *))ubak;
+            u1 = 0;
+        }
+    } else {
+        u1 = 0;
+    }
+    if (u1 == 0) {
+        __atomic_store_n(&g_soft_glass_corner_active, 1, __ATOMIC_RELEASE);
+        state = 1;
+        ld_blog("soft_glass_corner: installed ubo=%p render=%d", (void *)ubo_addr, r1);
+    } else {
+        state = 2;
+        ld_blog("soft_glass_corner: hook failed ubo=%d render=%d", u1, r1);
     }
 }
 

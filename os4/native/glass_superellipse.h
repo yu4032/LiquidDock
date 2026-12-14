@@ -91,9 +91,11 @@ static ld_gse_dhm_fn g_ld_gse_orig_dhm;
 static ld_gse_compute_fn g_ld_gse_compute;
 static int g_ld_gse_logonly;
 static volatile unsigned g_ld_gse_calls;
+static volatile int g_ld_gse_se_enabled;
 static volatile float g_ld_gse_large_folder_corner;
 static volatile float g_ld_gse_large_folder_2x1_corner;
 static volatile float g_ld_gse_widget_corner;
+static volatile float g_ld_gse_small_folder_corner;
 
 enum ld_glass_kind {
     LD_GLASS_KIND_NONE = 0,
@@ -426,6 +428,9 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
                     target_r = lf_c;
                 } else if (glass_kind == LD_GLASS_KIND_WIDGET) {
                     target_r = wg_c;
+                } else if (glass_kind == LD_GLASS_KIND_SMALL_ICON) {
+                    float sf_c = g_ld_gse_small_folder_corner;
+                    if (sf_c > 0.0f && fabsf(w - h) < 4.0f) target_r = sf_c;
                 }
                 if (target_r > 0.0f) {
                     float r_ov = fminf(target_r, min_dim * 0.5f);
@@ -435,7 +440,8 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
                     memcpy(rec + LD_GSE_OFF_QUAD, quad, sizeof quad);
                     radius_overridden = 1;
                 }
-                if (glass_kind != LD_GLASS_KIND_CIRCULAR && glass_kind != LD_GLASS_KIND_WIDGET &&
+                if (g_ld_gse_se_enabled &&
+                    glass_kind != LD_GLASS_KIND_CIRCULAR && glass_kind != LD_GLASS_KIND_WIDGET &&
                     (dock || max_dim >= 115.0f) &&
                     (!(n_old > 2.0f) || radius_overridden)) {
                     __attribute__((aligned(16))) uint8_t params[LD_GSE_PARAMS_SIZE];
@@ -481,14 +487,18 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
 
 static void ld_glass_superellipse_install(const struct native_api *api, int enabled,
                                           float large_folder_corner, float large_folder_2x1_corner,
-                                          float widget_corner)
+                                          float widget_corner, float small_folder_corner)
 {
+    g_ld_gse_se_enabled = enabled ? 1 : 0;
     g_ld_gse_large_folder_corner = large_folder_corner;
     g_ld_gse_large_folder_2x1_corner = large_folder_2x1_corner;
     g_ld_gse_widget_corner = widget_corner;
+    g_ld_gse_small_folder_corner = small_folder_corner;
+    int need_hook = enabled || large_folder_corner > 0.0f || large_folder_2x1_corner > 0.0f ||
+                    widget_corner > 0.0f || small_folder_corner > 0.0f;
     static int state;
     if (state || !api || !api->hook) return;
-    if (!enabled && access(LD_GSE_MARKER, F_OK) != 0) { state = 2; return; }
+    if (!need_hook && access(LD_GSE_MARKER, F_OK) != 0) { state = 2; return; }
     g_ld_gse_logonly = access(LD_GSE_LOGONLY_MARKER, F_OK) == 0;
 
     struct ld_hyper_engine_info eng;

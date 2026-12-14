@@ -504,10 +504,14 @@ data class Os4MainScreenOptions(
                         }
                     }
                 }
+                val softPrismalKeys = setOf(
+                    "prismal_continuous_corners",
+                    "prismal_widget_corner",
+                    "prismal_small_folder_corner",
+                )
                 val prismalOverrides = when {
                     glassEnabled -> collectPrismalMap(null)
-                    softGlassEnabled && boolean(ConfigSchema.Glass.CONTINUOUS_CORNERS) ->
-                        mapOf("prismal_continuous_corners" to 1.0)
+                    softGlassEnabled -> collectPrismalMap(null).filterKeys { it in softPrismalKeys }
                     else -> emptyMap()
                 }
                 val prismalScopeOverrides = if (glassEnabled) {
@@ -627,10 +631,10 @@ data class Os4MainScreenOptions(
                             widgetForceDarkMode = boolean(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE),
                             useDragMaterial = boolean(ConfigSchema.Glass.USE_DRAG_MATERIAL),
                             glassLargeFolder = glassLargeFolder,
-                            glassLargeFolderCorner = if (glassEnabled && glassLargeFolder) {
+                            glassLargeFolderCorner = if (anyGlass && glassLargeFolder) {
                                 dp(ConfigSchema.Glass.LARGE_FOLDER_CORNER_RADIUS)
                             } else 0.0,
-                            glassLargeFolder2x1Corner = if (glassEnabled && glassLargeFolder) {
+                            glassLargeFolder2x1Corner = if (anyGlass && glassLargeFolder) {
                                 dp(ConfigSchema.Glass.LARGE_FOLDER_2X1_CORNER_RADIUS)
                             } else 0.0,
                             glassLargeFolder2x1BgOffsetX = if (glassEnabled) {
