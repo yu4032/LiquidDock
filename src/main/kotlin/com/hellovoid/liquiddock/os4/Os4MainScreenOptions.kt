@@ -504,7 +504,12 @@ data class Os4MainScreenOptions(
                         }
                     }
                 }
-                val prismalOverrides = if (glassEnabled) collectPrismalMap(null) else emptyMap()
+                val prismalOverrides = when {
+                    glassEnabled -> collectPrismalMap(null)
+                    softGlassEnabled && boolean(ConfigSchema.Glass.CONTINUOUS_CORNERS) ->
+                        mapOf("prismal_continuous_corners" to 1.0)
+                    else -> emptyMap()
+                }
                 val prismalScopeOverrides = if (glassEnabled) {
                     listOf(
                         com.hellovoid.liquiddock.ScopedGlassOptics.DOCK,

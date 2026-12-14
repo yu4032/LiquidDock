@@ -106,6 +106,9 @@ object Os4NativeConfPublisher {
                         append(k).append('=').append(if (v >= 0.5) 1 else 0).append('\n')
                     }
                 }
+            } else if (options.softGlassEnabled &&
+                (options.prismalOverrides["prismal_continuous_corners"] ?: 0.0) >= 0.5) {
+                append("prismal_continuous_corners=1\n")
             }
             if (options.glassEnabled && options.prismalScopeOverrides.isNotEmpty()) {
                 for ((scope, scopeMap) in options.prismalScopeOverrides) {

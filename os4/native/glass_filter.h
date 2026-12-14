@@ -123,7 +123,7 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
             scope = top;
         }
     }
-    if(!g_hook_pin_ok || !g_home_options.glass_enabled || !g_native_glass_engine_ready) return;
+    if(!g_hook_pin_ok || !(g_home_options.glass_enabled || g_home_options.soft_glass_enabled) || !g_native_glass_engine_ready) return;
     const struct ld_native_glass_options *opts = &g_home_options.native_glass;
     int strict=g_home_options.hook_safety_enabled;
     uintptr_t holder=0,filter=0,vt=0;
@@ -174,6 +174,9 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
             }
         }
         result=opts->mask?ld_native_glass_apply(filter,opts,ld_read_heap,ld_native_glass_write):0;
+        if(scope>LD_GLASS_SCOPE_GLOBAL && scope<LD_GLASS_SCOPE_COUNT && g_home_options.scoped_glass[scope].mask) {
+            result+=ld_native_glass_apply(filter,&g_home_options.scoped_glass[scope],ld_read_heap,ld_native_glass_write);
+        }
     }
     if(prismal_active) {
         float blur_px=ld_prismal_current_blur_px();

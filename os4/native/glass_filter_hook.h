@@ -107,7 +107,7 @@ static void ld_glass_apply_obj(void *obj, int from_unwrap)
  * filter; apply the customization right before it so icon/folder blur follows it. */
 static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3, void *a4, void *a5, int w6, float s0)
 {
-    if (filter && ((g_home_options.soft_glass_enabled && g_home_options.native_glass.mask) ||
+    if (filter && (g_home_options.soft_glass_enabled ||
                    __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) {
         ld_glass_apply_obj(filter, 0);
         static unsigned calls;
@@ -132,7 +132,7 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
 static void *ld_unwrap_glass_hook(void *filter, int depth)
 {
     void *res = g_orig_unwrap_glass(filter, depth);
-    if (res && ((g_home_options.glass_enabled && g_home_options.native_glass.mask) ||
+    if (res && (g_home_options.soft_glass_enabled ||
                 __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) {
         ld_glass_apply_obj(res, 1);
         static unsigned calls;
@@ -147,7 +147,8 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
     static bool unwrap_installed;
     static bool acq_installed;
     if ((unwrap_installed && acq_installed) || !api || !api->hook ||
-        (!g_home_options.glass_enabled && !__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) return;
+        (!g_home_options.glass_enabled && !g_home_options.soft_glass_enabled &&
+         !__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) return;
     ld_lib_info lib = {0};
     if (!ld_resolve_so("libhyper_os_flutter.so", &lib) || !lib.elf_base) return;
     g_glass_eng_base = lib.elf_base;

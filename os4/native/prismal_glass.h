@@ -27,6 +27,7 @@
 #include "hyper_engine_resolver.h"
 #include "native_api.h"
 #include "prismal_os4_spv.h"
+#include "soft_glass_se_spv.h"
 
 #define LD_PRISMAL_MARKER \
     "/data/user_de/0/com.miui.home/files/liquiddock-prismal-glass"
@@ -109,6 +110,7 @@ static const uint32_t ld_pg_pat_set_scissor[8] = {
 };
 
 static volatile int g_prismal_glass_active __attribute__((used));
+static volatile int g_soft_glass_se_active __attribute__((used));
 static volatile int g_prismal_no_downsample __attribute__((used));
 static volatile int g_prismal_motion_downsample __attribute__((used)) = 1;
 static volatile int g_prismal_icon_downsample __attribute__((used)) = 1;
@@ -1588,7 +1590,13 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
                     (int)(nlen < 64 ? nlen : 64), fname ? fname : "(null)");
         }
         if (frag_fn) {
-            if (fname && nlen >= 12 && strncmp(fname, "mi_glass_v13", 12) == 0) {
+            int prismal_on = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
+            int soft_se_on = !prismal_on && __atomic_load_n(&g_soft_glass_se_active, __ATOMIC_ACQUIRE);
+            int is_glass_v13 = (fname && nlen >= 12 && strncmp(fname, "mi_glass_v13", 12) == 0);
+            int is_legacy = (fname && nlen >= 18 && memcmp(fname + 12, "_f16_legacy", 11) == 0);
+            if (is_glass_v13 && (prismal_on || (soft_se_on && !is_legacy))) {
+                const uint32_t *spv_code = prismal_on ? g_prismal_os4_spv : k_soft_glass_se_spv;
+                size_t spv_bytes = prismal_on ? sizeof g_prismal_os4_spv : sizeof k_soft_glass_se_spv;
                 uint64_t vk_dev = 0;
                 memcpy(&vk_dev, (const void *)(frag_fn + 0x30u), sizeof vk_dev);
                 if (vk_dev) {
@@ -1603,13 +1611,14 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
                             ci.sType = 16u;
                             ci.pNext = NULL;
                             ci.flags = 0u;
-                            ci.codeSize = sizeof g_prismal_os4_spv;
-                            ci.pCode = g_prismal_os4_spv;
+                            ci.codeSize = spv_bytes;
+                            ci.pCode = spv_code;
                             uint64_t mod = 0;
                             int32_t vrc = create_sm(vk_dev, &ci, NULL, &mod);
-                            ld_blog("prismal: vkCreateShaderModule dev=%llx rc=%d mod=%llx (%zu bytes)",
+                            ld_blog("%s: vkCreateShaderModule dev=%llx rc=%d mod=%llx (%zu bytes)",
+                                    prismal_on ? "prismal" : "soft_glass_se",
                                     (unsigned long long)vk_dev, (int)vrc, (unsigned long long)mod,
-                                    sizeof g_prismal_os4_spv);
+                                    spv_bytes);
                             if (vrc == 0 && mod) {
                                 g_prismal_vk_module = mod;
                                 g_prismal_vk_device = vk_dev;
@@ -1622,20 +1631,22 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
                         memcpy(&saved_mod, (const void *)(frag_fn + 0x48u), sizeof saved_mod);
                         memcpy((void *)(frag_fn + 0x48u), &g_prismal_vk_module, sizeof g_prismal_vk_module);
                         swapped = 1;
-                        /* Disable hardware depth/stencil clip test on mi_glass_v13 (Impeller uses
-                         * depth-buffer clipping for ClipRRect/ClipRSuperellipse) so expanded
-                         * exterior cast shadow & outer rim stroke render unclipped outside the
-                         * container; prismal_os4.frag computes the exact analytical superellipse SDF. */
-                        saved_depth = *(const uint8_t *)(d + 0x74u);
-                        saved_front_stencil = *(const uint8_t *)(d + 0x84u);
-                        saved_back_stencil = *(const uint8_t *)(d + 0x94u);
-                        if (saved_depth || saved_front_stencil || saved_back_stencil) {
-                            *(uint8_t *)(d + 0x74u) = 0;
-                            *(uint8_t *)(d + 0x84u) = 0;
-                            *(uint8_t *)(d + 0x94u) = 0;
-                            clip_test_cleared = 1;
-                            ld_blog("prismal: cleared depth/stencil clip on mi_glass_v13 (depth=%u front=%u back=%u)",
-                                    (unsigned)saved_depth, (unsigned)saved_front_stencil, (unsigned)saved_back_stencil);
+                        if (prismal_on) {
+                            /* Disable hardware depth/stencil clip test on mi_glass_v13 (Impeller uses
+                             * depth-buffer clipping for ClipRRect/ClipRSuperellipse) so expanded
+                             * exterior cast shadow & outer rim stroke render unclipped outside the
+                             * container; prismal_os4.frag computes the exact analytical superellipse SDF. */
+                            saved_depth = *(const uint8_t *)(d + 0x74u);
+                            saved_front_stencil = *(const uint8_t *)(d + 0x84u);
+                            saved_back_stencil = *(const uint8_t *)(d + 0x94u);
+                            if (saved_depth || saved_front_stencil || saved_back_stencil) {
+                                *(uint8_t *)(d + 0x74u) = 0;
+                                *(uint8_t *)(d + 0x84u) = 0;
+                                *(uint8_t *)(d + 0x94u) = 0;
+                                clip_test_cleared = 1;
+                                ld_blog("prismal: cleared depth/stencil clip on mi_glass_v13 (depth=%u front=%u back=%u)",
+                                        (unsigned)saved_depth, (unsigned)saved_front_stencil, (unsigned)saved_back_stencil);
+                            }
                         }
                     }
                 }
@@ -1653,6 +1664,33 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
         memcpy((void *)(frag_fn + 0x48u), &saved_mod, sizeof saved_mod);
     }
     return ret;
+}
+
+static void ld_soft_glass_se_install(const struct native_api *api, int enabled)
+{
+    static int state;
+    if (state || !enabled || !api || !api->hook) return;
+    if (__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)) { state = 2; return; }
+    struct ld_hyper_engine_info eng;
+    if (!ld_hyper_engine_locate(&eng)) return;
+    uintptr_t pipe_addr = ld_he_resolve_unique(&eng, LD_HINT_PIPELINE_VK_CREATE,
+                                               ld_pg_pat_pipeline_vk_create, NULL, 8);
+    if (!pipe_addr) {
+        state = 2;
+        ld_blog("soft_glass_se: PipelineVK::Create not found");
+        return;
+    }
+    void *bak = NULL;
+    if (api->hook((void *)pipe_addr, (void *)repl_pipeline_vk_create, &bak) == 0 && bak) {
+        g_orig_pipeline_vk_create = (void *(*)(void *, const void *, const void *, const void *, int64_t, const void *))bak;
+        __atomic_store_n(&g_soft_glass_se_active, 1, __ATOMIC_RELEASE);
+        state = 1;
+        ld_blog("soft_glass_se: installed PipelineVK::Create=%p (off=0x%lx)",
+                (void *)pipe_addr, (unsigned long)(pipe_addr - eng.elf_base));
+    } else {
+        state = 2;
+        ld_blog("soft_glass_se: hook failed");
+    }
 }
 
 static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_enabled,

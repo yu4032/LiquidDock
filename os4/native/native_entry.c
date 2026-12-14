@@ -407,6 +407,9 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     int se_on = any_glass && g_home_options.prismal.continuous_corners;
     ld_prismal_glass_install_ex(api, g_home_options.glass_enabled,
                                 &g_home_options.prismal);
+    ld_soft_glass_se_install(api, !g_home_options.glass_enabled &&
+                                  g_home_options.soft_glass_enabled &&
+                                  g_home_options.prismal.continuous_corners);
     ld_prismal_publish_scoped_opts(&g_home_options.prismal, g_home_options.prismal_scopes);
     ld_prismal_set_large_folder_bg_offsets(
         g_home_options.large_folder_2x1_bg_offset_x, g_home_options.large_folder_2x1_bg_offset_y,
@@ -922,6 +925,9 @@ static void on_library_loaded(const char *name, void *handle)
             int se_on = (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) && g_home_options.prismal.continuous_corners;
             ld_prismal_glass_install_ex(g_api, g_home_options.glass_enabled,
                                         &g_home_options.prismal);
+            ld_soft_glass_se_install(g_api, !g_home_options.glass_enabled &&
+                                            g_home_options.soft_glass_enabled &&
+                                            g_home_options.prismal.continuous_corners);
             ld_superellipse_blur_install(se_on);
             ld_glass_superellipse_install(g_api, se_on,
                                           (float)g_home_options.large_folder_corner,
@@ -1031,6 +1037,9 @@ on_library_loaded_t native_init(struct native_api *api)
     pthread_mutex_lock(&g_install_lock);
     ld_prismal_glass_install_ex(g_api, g_home_options.glass_enabled,
                                 &g_home_options.prismal);
+    ld_soft_glass_se_install(g_api, !g_home_options.glass_enabled &&
+                                    g_home_options.soft_glass_enabled &&
+                                    g_home_options.prismal.continuous_corners);
     pthread_mutex_unlock(&g_install_lock);
     install_grid_hook(g_api);
     return on_library_loaded;
