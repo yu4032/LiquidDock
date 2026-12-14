@@ -410,10 +410,6 @@ public final class ConfigSchema {
                 "liquid_widget_4x2_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> WIDGET_4X2_BG_OFFSET_Y = dp(
                 "liquid_widget_4x2_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
-        public static final ConfigKey<Integer> WIDGET_2X4_BG_OFFSET_X = dp(
-                "liquid_widget_2x4_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
-        public static final ConfigKey<Integer> WIDGET_2X4_BG_OFFSET_Y = dp(
-                "liquid_widget_2x4_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> WIDGET_4X4_BG_OFFSET_X = dp(
                 "liquid_widget_4x4_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> WIDGET_4X4_BG_OFFSET_Y = dp(
@@ -1058,7 +1054,6 @@ public final class ConfigSchema {
                 Glass.WIDGET_SIZE_OFFSET,
                 Glass.WIDGET_2X2_BG_OFFSET_X, Glass.WIDGET_2X2_BG_OFFSET_Y,
                 Glass.WIDGET_4X2_BG_OFFSET_X, Glass.WIDGET_4X2_BG_OFFSET_Y,
-                Glass.WIDGET_2X4_BG_OFFSET_X, Glass.WIDGET_2X4_BG_OFFSET_Y,
                 Glass.WIDGET_4X4_BG_OFFSET_X, Glass.WIDGET_4X4_BG_OFFSET_Y,
                 Glass.WIDGET_CORNER_RADIUS,
                 Glass.SMALL_FOLDER_GLASS, Glass.SMALL_FOLDER_SIZE_OFFSET,

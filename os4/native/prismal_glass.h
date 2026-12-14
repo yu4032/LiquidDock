@@ -201,8 +201,6 @@ static volatile float g_prismal_wg_bg_off_2x2_x;
 static volatile float g_prismal_wg_bg_off_2x2_y;
 static volatile float g_prismal_wg_bg_off_4x2_x;
 static volatile float g_prismal_wg_bg_off_4x2_y;
-static volatile float g_prismal_wg_bg_off_2x4_x;
-static volatile float g_prismal_wg_bg_off_2x4_y;
 static volatile float g_prismal_wg_bg_off_4x4_x;
 static volatile float g_prismal_wg_bg_off_4x4_y;
 
@@ -223,15 +221,12 @@ static inline void ld_prismal_set_large_folder_bg_offsets(double o2x1_x, double 
 
 static inline void ld_prismal_set_widget_bg_offsets(double o2x2_x, double o2x2_y,
                                                     double o4x2_x, double o4x2_y,
-                                                    double o2x4_x, double o2x4_y,
                                                     double o4x4_x, double o4x4_y)
 {
     g_prismal_wg_bg_off_2x2_x = isfinite(o2x2_x) ? (float)o2x2_x : 0.0f;
     g_prismal_wg_bg_off_2x2_y = isfinite(o2x2_y) ? (float)o2x2_y : 0.0f;
     g_prismal_wg_bg_off_4x2_x = isfinite(o4x2_x) ? (float)o4x2_x : 0.0f;
     g_prismal_wg_bg_off_4x2_y = isfinite(o4x2_y) ? (float)o4x2_y : 0.0f;
-    g_prismal_wg_bg_off_2x4_x = isfinite(o2x4_x) ? (float)o2x4_x : 0.0f;
-    g_prismal_wg_bg_off_2x4_y = isfinite(o2x4_y) ? (float)o2x4_y : 0.0f;
     g_prismal_wg_bg_off_4x4_x = isfinite(o4x4_x) ? (float)o4x4_x : 0.0f;
     g_prismal_wg_bg_off_4x4_y = isfinite(o4x4_y) ? (float)o4x4_y : 0.0f;
 }
@@ -782,7 +777,6 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
             ld_prismal_set_widget_bg_offsets(
                 conf.widget_2x2_bg_offset_x, conf.widget_2x2_bg_offset_y,
                 conf.widget_4x2_bg_offset_x, conf.widget_4x2_bg_offset_y,
-                conf.widget_2x4_bg_offset_x, conf.widget_2x4_bg_offset_y,
                 conf.widget_4x4_bg_offset_x, conf.widget_4x4_bg_offset_y);
 #ifdef LIQUIDDOCK_WIDGET_DARK_MODE_H
             ld_wdm_set_enabled(conf.widget_force_dark_mode);
@@ -1301,9 +1295,6 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
             } else if (wx == 4 && wy == 2) {
                 lf_bg_off_x_dp = g_prismal_wg_bg_off_4x2_x;
                 lf_bg_off_y_dp = g_prismal_wg_bg_off_4x2_y;
-            } else if (wx == 2 && wy == 4) {
-                lf_bg_off_x_dp = g_prismal_wg_bg_off_2x4_x;
-                lf_bg_off_y_dp = g_prismal_wg_bg_off_2x4_y;
             } else if (wx == 4 && wy == 4) {
                 lf_bg_off_x_dp = g_prismal_wg_bg_off_4x4_x;
                 lf_bg_off_y_dp = g_prismal_wg_bg_off_4x4_y;

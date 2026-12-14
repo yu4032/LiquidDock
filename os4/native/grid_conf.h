@@ -547,14 +547,6 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                         if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.widget_4x2_bg_offset_y)) {
                             bad = 1; break;
                         }
-                    } else if (strcmp(key, "widget_2x4_bg_offset_x") == 0) {
-                        if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.widget_2x4_bg_offset_x)) {
-                            bad = 1; break;
-                        }
-                    } else if (strcmp(key, "widget_2x4_bg_offset_y") == 0) {
-                        if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.widget_2x4_bg_offset_y)) {
-                            bad = 1; break;
-                        }
                     } else if (strcmp(key, "widget_4x4_bg_offset_x") == 0) {
                         if (!ld_grid_parse_bounded_decimal(val, -40, 40, &c.widget_4x4_bg_offset_x)) {
                             bad = 1; break;

@@ -216,7 +216,6 @@ struct ld_grid_conf {
     double large_folder_4x2_bg_offset_x, large_folder_4x2_bg_offset_y;
     double widget_2x2_bg_offset_x, widget_2x2_bg_offset_y;
     double widget_4x2_bg_offset_x, widget_4x2_bg_offset_y;
-    double widget_2x4_bg_offset_x, widget_2x4_bg_offset_y;
     double widget_4x4_bg_offset_x, widget_4x4_bg_offset_y;
     struct ld_native_glass_options native_glass;
     struct ld_native_glass_options scoped_glass[LD_GLASS_SCOPE_COUNT];

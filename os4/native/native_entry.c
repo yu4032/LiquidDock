@@ -416,7 +416,6 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_prismal_set_widget_bg_offsets(
         g_home_options.widget_2x2_bg_offset_x, g_home_options.widget_2x2_bg_offset_y,
         g_home_options.widget_4x2_bg_offset_x, g_home_options.widget_4x2_bg_offset_y,
-        g_home_options.widget_2x4_bg_offset_x, g_home_options.widget_2x4_bg_offset_y,
         g_home_options.widget_4x4_bg_offset_x, g_home_options.widget_4x4_bg_offset_y);
     ld_superellipse_blur_install(se_on);
     ld_glass_superellipse_install(api, se_on,

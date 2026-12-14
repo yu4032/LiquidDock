@@ -175,7 +175,6 @@ internal fun customGlassSearchRows(page: Page): List<CustomGlassSearchRow> {
             number(widgetSizeOffsetSpec),
             number(widget2x2BgOffsetXSpec), number(widget2x2BgOffsetYSpec),
             number(widget4x2BgOffsetXSpec), number(widget4x2BgOffsetYSpec),
-            number(widget2x4BgOffsetXSpec), number(widget2x4BgOffsetYSpec),
             number(widget4x4BgOffsetXSpec), number(widget4x4BgOffsetYSpec),
             number(widgetCornerRadiusSpec),
             CustomGlassSearchRow("widget_components", "小组件隐藏与组件管理", "按精确节点隐藏 MAML 与 RemoteViews 小组件内容"),
@@ -284,7 +283,6 @@ internal fun customDenseFocusIndex(page: Page, key: String): Int? {
             widgetSizeOffsetSpec.key,
             widget2x2BgOffsetXSpec.key, widget2x2BgOffsetYSpec.key,
             widget4x2BgOffsetXSpec.key, widget4x2BgOffsetYSpec.key,
-            widget2x4BgOffsetXSpec.key, widget2x4BgOffsetYSpec.key,
             widget4x4BgOffsetXSpec.key, widget4x4BgOffsetYSpec.key,
             widgetCornerRadiusSpec.key -> 5
             "widget_components" -> 8

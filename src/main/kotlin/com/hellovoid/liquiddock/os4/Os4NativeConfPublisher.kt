@@ -184,12 +184,6 @@ object Os4NativeConfPublisher {
                 if (options.glassWidget4x2BgOffsetY != 0.0) {
                     append("widget_4x2_bg_offset_y=").append(options.glassWidget4x2BgOffsetY).append('\n')
                 }
-                if (options.glassWidget2x4BgOffsetX != 0.0) {
-                    append("widget_2x4_bg_offset_x=").append(options.glassWidget2x4BgOffsetX).append('\n')
-                }
-                if (options.glassWidget2x4BgOffsetY != 0.0) {
-                    append("widget_2x4_bg_offset_y=").append(options.glassWidget2x4BgOffsetY).append('\n')
-                }
                 if (options.glassWidget4x4BgOffsetX != 0.0) {
                     append("widget_4x4_bg_offset_x=").append(options.glassWidget4x4BgOffsetX).append('\n')
                 }
