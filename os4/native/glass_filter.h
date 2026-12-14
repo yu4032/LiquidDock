@@ -10,9 +10,31 @@ static void *g_orig_glass_filter __attribute__((used));
 static int g_native_glass_engine_ready;
 static __thread int g_ld_active_glass_scope;
 
+#define LD_GLASS_SCOPE_STACK_MAX 16u
+static __thread int g_ld_scope_stack[LD_GLASS_SCOPE_STACK_MAX];
+static __thread uint32_t g_ld_scope_depth;
+
+static inline void ld_glass_scope_push(int scope) {
+    if (g_ld_scope_depth < LD_GLASS_SCOPE_STACK_MAX) {
+        g_ld_scope_stack[g_ld_scope_depth] = scope;
+    }
+    g_ld_scope_depth++;
+}
+
+static inline void ld_glass_scope_pop(void) {
+    if (g_ld_scope_depth > 0u) g_ld_scope_depth--;
+}
+
+static inline int ld_glass_scope_top(void) {
+    if (g_ld_scope_depth == 0u) return LD_GLASS_SCOPE_GLOBAL;
+    uint32_t idx = g_ld_scope_depth - 1u;
+    if (idx >= LD_GLASS_SCOPE_STACK_MAX) idx = LD_GLASS_SCOPE_STACK_MAX - 1u;
+    return g_ld_scope_stack[idx];
+}
+
 /* Lock-free ring table propagating authoritative Dart-side glass scope from the
  * UI thread (ld_observe_native_glass) to the Flutter Raster thread (glass_filter_hook.h). */
-#define LD_GLASS_FILTER_SCOPE_SLOTS 64u
+#define LD_GLASS_FILTER_SCOPE_SLOTS 256u
 static uint64_t g_ld_filter_scope_ptr[LD_GLASS_FILTER_SCOPE_SLOTS];
 static uint32_t g_ld_filter_scope_val[LD_GLASS_FILTER_SCOPE_SLOTS];
 static uint32_t g_ld_filter_scope_next;
@@ -95,6 +117,12 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
 {
     int scope = g_ld_active_glass_scope;
     g_ld_active_glass_scope = LD_GLASS_SCOPE_GLOBAL;
+    if (scope == LD_GLASS_SCOPE_GLOBAL) {
+        int top = ld_glass_scope_top();
+        if (top >= LD_GLASS_SCOPE_DOCK && top < LD_GLASS_SCOPE_COUNT) {
+            scope = top;
+        }
+    }
     if(!g_hook_pin_ok || !g_home_options.glass_enabled || !g_native_glass_engine_ready) return;
     const struct ld_native_glass_options *opts = &g_home_options.native_glass;
     int strict=g_home_options.hook_safety_enabled;

@@ -83,12 +83,65 @@ __attribute__((used)) static void ld_fsp_pre_stack_paint(struct ld_ws_ctx *c)
     uint32_t dart_true = (uint32_t)((uintptr_t)c->x[22] + 0x20u);
     if (ld_dart_is_ro_addr(self + g_fsp_stack_clip_off)) return;
 
+    double off_x = 0.0, off_y = 0.0;
+    if (f->span_x == 2 && f->span_y == 1) {
+        off_x = g_home_options.large_folder_2x1_bg_offset_x;
+        off_y = g_home_options.large_folder_2x1_bg_offset_y;
+    } else if (f->span_x == 1 && f->span_y == 2) {
+        off_x = g_home_options.large_folder_1x2_bg_offset_x;
+        off_y = g_home_options.large_folder_1x2_bg_offset_y;
+    } else if (f->span_x == 2 && f->span_y == 2) {
+        off_x = g_home_options.large_folder_2x2_bg_offset_x;
+        off_y = g_home_options.large_folder_2x2_bg_offset_y;
+    } else if (f->span_x == 4 && f->span_y == 2) {
+        off_x = g_home_options.large_folder_4x2_bg_offset_x;
+        off_y = g_home_options.large_folder_4x2_bg_offset_y;
+    }
+    if (!isfinite(off_x)) off_x = 0.0;
+    if (!isfinite(off_y)) off_y = 0.0;
+    if (off_x != 0.0) {
+        double min_hx = w * 0.5 - 12.0;
+        if (min_hx < 0.0) min_hx = 0.0;
+        if (off_x < -min_hx) off_x = -min_hx;
+        if (off_x > 40.0) off_x = 40.0;
+    }
+    if (off_y != 0.0) {
+        double min_hy = h * 0.5 - 12.0;
+        if (min_hy < 0.0) min_hy = 0.0;
+        if (off_y < -min_hy) off_y = -min_hy;
+        if (off_y > 40.0) off_y = 40.0;
+    }
+
     struct ld_fsp_clip_save *sv = &g_fsp_clip_saves[g_fsp_clip_depth++];
     sv->stack_obj = self;
     sv->orig_clip = cur_clip;
     sv->orig_ovf = orig_ovf;
+    sv->off_x = off_x;
+    sv->off_y = off_y;
     *(uint32_t *)(self + g_fsp_stack_clip_off) = use_clip;
     *(uint32_t *)(self + g_fsp_stack_ovf_off) = dart_true;
+}
+
+/* Mid-function observer inside RenderStack.paint right after `Offset.zero & size`:
+ * expand/shrink the newly allocated clip Rect symmetrically by (off_x, off_y) so
+ * swiping icons clip cleanly at the offset glass background boundary. */
+__attribute__((used)) static void ld_fsp_on_clip_rect(struct ld_dart_context *c)
+{
+    if (!c || g_fsp_clip_depth <= 0) return;
+    struct ld_fsp_clip_save *sv = &g_fsp_clip_saves[g_fsp_clip_depth - 1];
+    if (sv->off_x == 0.0 && sv->off_y == 0.0) return;
+    uintptr_t rect = (uintptr_t)c->x[0];
+    if (!(rect & 1u) || rect == (uintptr_t)c->x[22]) return;
+    double ltrb[4] = {0, 0, 0, 0};
+    if (!ld_read_heap(rect + 7u, ltrb, sizeof ltrb)) return;
+    if (!isfinite(ltrb[0]) || !isfinite(ltrb[1]) || !isfinite(ltrb[2]) || !isfinite(ltrb[3])) return;
+    ltrb[0] -= sv->off_x;
+    ltrb[1] -= sv->off_y;
+    ltrb[2] += sv->off_x;
+    ltrb[3] += sv->off_y;
+    if (!ld_dart_is_ro_addr(rect + 7u)) {
+        memcpy((void *)(rect + 7u), ltrb, sizeof ltrb);
+    }
 }
 
 __attribute__((used)) static void ld_fsp_post_stack_paint(struct ld_ws_ctx *c)

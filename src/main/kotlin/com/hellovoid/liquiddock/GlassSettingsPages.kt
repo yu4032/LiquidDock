@@ -493,11 +493,29 @@ internal fun GlassWidgetsPage(
                 }
             }
         }
-        item(key = "widget-geometry-heading") { SmallTitle(if (os4Launcher) "圆角" else "尺寸与圆角") }
+        item(key = "widget-geometry-heading") { SmallTitle("尺寸偏移与圆角") }
         item(key = "widget-geometry") {
             SettingsCard {
                 if (!os4Launcher) {
                     IntSetting(prefs, widgetSizeOffsetSpec, masterEnabled && liquidEnabled && widgetGlass)
+                    ModernListDivider()
+                } else {
+                    val wgBgEnabled = masterEnabled && useLiquidGlass && widgetGlass
+                    IntSetting(prefs, widget2x2BgOffsetXSpec, wgBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, widget2x2BgOffsetYSpec, wgBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, widget4x2BgOffsetXSpec, wgBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, widget4x2BgOffsetYSpec, wgBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, widget2x4BgOffsetXSpec, wgBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, widget2x4BgOffsetYSpec, wgBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, widget4x4BgOffsetXSpec, wgBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, widget4x4BgOffsetYSpec, wgBgEnabled)
                     ModernListDivider()
                 }
                 IntSetting(prefs, widgetCornerRadiusSpec, masterEnabled && liquidEnabled && widgetGlass)
@@ -558,10 +576,12 @@ internal val folderGlassFocusCell: Map<String, String> = mapOf(
     largeFolderSizeOffsetSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
     largeFolder2x1BgOffsetXSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
     largeFolder2x1BgOffsetYSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
-    largeFolder2x2BgOffsetSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder2x2BgOffsetXSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder2x2BgOffsetYSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
     largeFolder1x2BgOffsetXSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
     largeFolder1x2BgOffsetYSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
-    largeFolder4x2BgOffsetSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder4x2BgOffsetXSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
+    largeFolder4x2BgOffsetYSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
     largeFolderCornerRadiusSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
     largeFolder2x1CornerRadiusSpec.key to FolderGlassCell.LARGE_GEOMETRY.id,
 )
@@ -668,9 +688,13 @@ internal fun GlassFoldersPage(
                     ModernListDivider()
                     IntSetting(prefs, largeFolder1x2BgOffsetYSpec, lfBgEnabled)
                     ModernListDivider()
-                    IntSetting(prefs, largeFolder2x2BgOffsetSpec, lfBgEnabled)
+                    IntSetting(prefs, largeFolder2x2BgOffsetXSpec, lfBgEnabled)
                     ModernListDivider()
-                    IntSetting(prefs, largeFolder4x2BgOffsetSpec, lfBgEnabled)
+                    IntSetting(prefs, largeFolder2x2BgOffsetYSpec, lfBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, largeFolder4x2BgOffsetXSpec, lfBgEnabled)
+                    ModernListDivider()
+                    IntSetting(prefs, largeFolder4x2BgOffsetYSpec, lfBgEnabled)
                     ModernListDivider()
                 }
                 IntSetting(prefs, largeFolder2x1CornerRadiusSpec, masterEnabled && liquidEnabled && (os4Launcher || largeFolderGlass))

@@ -596,7 +596,7 @@ __attribute__((used)) static void ld_fls_post_cal_item_size(struct ld_ws_ctx *c)
 
     double span_x_f = (2.0 * ph + fw) / cw;
     int span_x = (int)llround(span_x_f);
-    if (span_x < 1 || span_x > 6 || fabs(span_x_f - (double)span_x) > 0.05) return;
+    if (span_x < 1 || span_x > 6 || fabs(span_x_f - (double)span_x) > 0.18) return;
 
     double span_y_f = (2.0 * pv + fh) / ch;
     int span_y = (int)ceil(span_y_f - 0.02);
@@ -676,16 +676,6 @@ __attribute__((used)) static void ld_fls_post_put_if_absent(struct ld_ws_ctx *c)
     uint32_t hdr = 0;
     if (!ld_read_heap(strat - 1u, &hdr, sizeof hdr)) return;
     uint32_t cid = (hdr >> 12) & 0xfffffu;
-    struct ld_fls_cid_entry *e = ld_fls_find_cid(cid);
-    if (!e) return;
-    if (e->span_x == 1 && e->span_y == 1) {
-        uint32_t hot_w = 0;
-        if (ld_read_heap(strat + g_ld_off.fls_in_hotseat, &hot_w, sizeof hot_w) &&
-            hot_w == (uint32_t)(null_obj + 0x20u)) {
-            return;
-        }
-    }
-
     double fw = 0.0, fh = 0.0, cur_pv = 0.0, cur_ph = 0.0;
     if (!ld_read_heap(strat + g_fls_fw_off, &fw, sizeof fw) ||
         !ld_read_heap(strat + g_fls_fh_off, &fh, sizeof fh) ||
@@ -693,6 +683,34 @@ __attribute__((used)) static void ld_fls_post_put_if_absent(struct ld_ws_ctx *c)
         !ld_read_heap(strat + g_fls_ph_off, &cur_ph, sizeof cur_ph))
         return;
     if (!isfinite(fw) || !isfinite(fh) || fw < 10.0 || fh < 10.0) return;
+
+    struct ld_fls_cid_entry *e = ld_fls_find_cid(cid);
+    if (!e) {
+        /* calItemSize may have run on cold boot before g_hm_active_cw was populated;
+         * derive (span_x, span_y, title_h) directly from the live strategy here. */
+        double sx_f = (2.0 * cur_ph + fw) / cw;
+        int sx = (int)llround(sx_f);
+        double sy_f = (2.0 * cur_pv + fh) / ch;
+        int sy = (int)ceil(sy_f - 0.02);
+        double th = ch * (double)sy - fh - 2.0 * cur_pv;
+        if (sx >= 1 && sx <= 6 && fabs(sx_f - (double)sx) <= 0.18 &&
+            sy >= 1 && sy <= 6 && isfinite(th) && th >= -1.0 && th <= ch * 0.85) {
+            ld_fls_record_cid(cid, sx, sy, th);
+            e = ld_fls_find_cid(cid);
+        }
+        if (!e) return;
+    }
+    if (e->span_x == 1 && e->span_y == 1) {
+        uint32_t hot_w = 0;
+        if (ld_read_heap(strat + g_ld_off.fls_in_hotseat, &hot_w, sizeof hot_w) &&
+            hot_w == (uint32_t)(null_obj + 0x20u)) {
+            return;
+        }
+    }
+    if (e->span_x > 1 || e->span_y > 1) {
+        ld_gse_record_large_folder_dim(e->span_x, e->span_y, 0, (float)fw);
+        ld_gse_record_large_folder_dim(e->span_x, e->span_y, 1, (float)fh);
+    }
 
     double new_ph = (cw * (double)e->span_x - fw) * 0.5;
     double new_pv = (ch * (double)e->span_y - fh - e->title_h) * 0.5;
@@ -743,8 +761,180 @@ __attribute__((used)) static void ld_fls_pre_cal_item_size(struct ld_ws_ctx *c)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fls_cal_item_size, ld_fls_pre_cal_item_size, ld_fls_post_cal_item_size, g_orig_fls_cal_item_size)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_fls_put_if_absent, ld_fls_post_put_if_absent, g_orig_fls_put_if_absent)
 
+static void *g_orig_corner_start_from_body __attribute__((used));
+static void *g_orig_corner_top_local __attribute__((used));
+static unsigned g_cd_span_off;
+static unsigned g_cd_phase_off;
+static unsigned g_cd_phase_idle_pp_off;
+static __thread double g_tls_cd_off_x;
+static __thread double g_tls_cd_off_y;
+
+static int ld_cd_is_state_dragging(struct ld_ws_ctx *c)
+{
+    if (!c || !g_cd_phase_off || !g_cd_phase_idle_pp_off || c->x[27] < 0x100000u) return 0;
+    uintptr_t self = (uintptr_t)c->x[1];
+    if (!(self & 1u) || self == (uintptr_t)c->x[22]) return 0;
+    uint32_t phase = ld_heap_u32(self, g_cd_phase_off);
+    uint64_t idle = 0;
+    if (!ld_read_heap((uintptr_t)c->x[27] + g_cd_phase_idle_pp_off, &idle, sizeof idle)) return 0;
+    return phase != 0u && phase != (uint32_t)idle;
+}
+
+static double ld_cd_lookup_offset(struct ld_ws_ctx *c, int vertical)
+{
+    if (!c || !g_cd_span_off) return 0.0;
+    uintptr_t self = (uintptr_t)c->x[1];
+    if (!(self & 1u) || self == (uintptr_t)c->x[22]) return 0.0;
+    uint32_t span_w = ld_heap_u32(self, g_cd_span_off);
+    if (!(span_w & 1u) || span_w < 0x100000u) return 0.0;
+    uintptr_t span = (uintptr_t)span_w + (uintptr_t)(c->x[28] << 32);
+    if (span == (uintptr_t)c->x[22]) return 0.0;
+    int64_t sx = 0, sy = 0;
+    if (!ld_read_heap(span + 7u, &sx, sizeof sx) ||
+        !ld_read_heap(span + 0xfu, &sy, sizeof sy)) {
+        return 0.0;
+    }
+    double off = 0.0;
+    if (sx == 2 && sy == 1) {
+        off = vertical ? g_home_options.large_folder_2x1_bg_offset_y
+                       : g_home_options.large_folder_2x1_bg_offset_x;
+    } else if (sx == 1 && sy == 2) {
+        off = vertical ? g_home_options.large_folder_1x2_bg_offset_y
+                       : g_home_options.large_folder_1x2_bg_offset_x;
+    } else if (sx == 2 && sy == 2) {
+        off = vertical ? g_home_options.large_folder_2x2_bg_offset_y
+                       : g_home_options.large_folder_2x2_bg_offset_x;
+    } else if (sx == 4 && sy == 2) {
+        off = vertical ? g_home_options.large_folder_4x2_bg_offset_y
+                       : g_home_options.large_folder_4x2_bg_offset_x;
+    }
+    return isfinite(off) ? off : 0.0;
+}
+
+__attribute__((used)) static void ld_cd_pre_start(struct ld_ws_ctx *c)
+{
+    double ox = ld_cd_lookup_offset(c, 0);
+    g_tls_cd_off_x = ox;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+    if (ld_cd_is_state_dragging(c)) {
+        g_ld_cd_active_off_x = (float)ox;
+        __atomic_store_n(&g_ld_cd_active_until_ms, ld_gse_mono_ms() + 150u, __ATOMIC_RELEASE);
+    }
+#endif
+}
+
+__attribute__((used)) static void ld_cd_post_start(struct ld_ws_ctx *c)
+{
+    double off = g_tls_cd_off_x;
+    g_tls_cd_off_x = 0.0;
+    if (!c || off == 0.0) return;
+    double v = 0.0;
+    memcpy(&v, &c->ret_d0, sizeof v);
+    if (isfinite(v)) {
+        v += off;
+        memcpy(&c->ret_d0, &v, sizeof v);
+    }
+}
+
+__attribute__((used)) static void ld_cd_pre_top(struct ld_ws_ctx *c)
+{
+    double oy = ld_cd_lookup_offset(c, 1);
+    g_tls_cd_off_y = oy;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+    if (ld_cd_is_state_dragging(c)) {
+        g_ld_cd_active_off_y = (float)oy;
+        __atomic_store_n(&g_ld_cd_active_until_ms, ld_gse_mono_ms() + 150u, __ATOMIC_RELEASE);
+    }
+#endif
+}
+
+__attribute__((used)) static void ld_cd_post_top(struct ld_ws_ctx *c)
+{
+    double off = g_tls_cd_off_y;
+    g_tls_cd_off_y = 0.0;
+    if (!c || off == 0.0) return;
+    double v = 0.0;
+    memcpy(&v, &c->ret_d0, sizeof v);
+    if (isfinite(v)) {
+        v += off;
+        memcpy(&c->ret_d0, &v, sizeof v);
+    }
+}
+
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_corner_start_from_body, ld_cd_pre_start, ld_cd_post_start, g_orig_corner_start_from_body)
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_corner_top_local, ld_cd_pre_top, ld_cd_post_top, g_orig_corner_top_local)
+
+static void ld_cd_decode_top_fields(uintptr_t fn, size_t sz,
+                                    unsigned *out_span_off,
+                                    unsigned *out_phase_off,
+                                    unsigned *out_idle_pp_off)
+{
+    if (!fn || sz < 0x30u || !executable_range(fn, 0x30u)) return;
+    const uint32_t *w = (const uint32_t *)fn;
+    size_t n = sz / 4u;
+    if (n > 40u) n = 40u;
+    unsigned span_off = 0, phase_off = 0, idle_pp = 0;
+    for (size_t i = 0; i + 2u < n; i++) {
+        /* ldur w0, [x1, #imm9] -> 0xb8400020 (this._span) */
+        if (!span_off && (w[i] & 0xffe00fffu) == 0xb8400020u) {
+            unsigned imm9 = (w[i] >> 12) & 0x1ffu;
+            if (imm9 >= 0x0fu && imm9 < 0x80u) span_off = imm9;
+        }
+        /* ldur w2, [x0, #imm9] -> 0xb8400002 (this._phase), followed by PP load */
+        if (span_off && !phase_off && (w[i] & 0xffe00fffu) == 0xb8400002u) {
+            unsigned imm9 = (w[i] >> 12) & 0x1ffu;
+            if (imm9 >= 0x20u && imm9 < 0x100u) phase_off = imm9;
+        } else if (phase_off && !idle_pp &&
+                   (w[i] & 0xffc003ffu) == 0x91400370u && /* add x16, x27, #hi, lsl #12 */
+                   (w[i + 1u] & 0xffc003ffu) == 0xf9400210u) { /* ldr x16, [x16, #lo*8] */
+            unsigned hi = ((w[i] >> 10) & 0xfffu) << 12;
+            unsigned lo = ((w[i + 1u] >> 10) & 0xfffu) * 8u;
+            idle_pp = hi + lo;
+        }
+    }
+    *out_span_off = span_off;
+    *out_phase_off = phase_off;
+    *out_idle_pp_off = idle_pp;
+}
+
+static void ld_folder_corner_handle_install(const struct native_api *api, const ld_lib_info *lib)
+{
+    if (g_orig_corner_start_from_body || !api || !api->hook || !lib) return;
+    if (!g_home_options.folder_size_targets_present ||
+        !g_home_options.folder_size_vaddr[3] || !g_home_options.folder_size_vaddr[4]) return;
+    uintptr_t fn_start = 0, fn_top = 0;
+    if (!ld_vaddr_to_runtime(lib, g_home_options.folder_size_vaddr[3], &fn_start) ||
+        !ld_vaddr_to_runtime(lib, g_home_options.folder_size_vaddr[4], &fn_top) ||
+        !executable_range(fn_start, 0x30u) || !executable_range(fn_top, 0x30u)) {
+        return;
+    }
+    unsigned span_off = 0, phase_off = 0, idle_pp = 0;
+    ld_cd_decode_top_fields(fn_top, g_home_options.folder_size_size[4],
+                            &span_off, &phase_off, &idle_pp);
+    if (!span_off) return;
+    g_cd_span_off = span_off;
+    g_cd_phase_off = phase_off;
+    g_cd_phase_idle_pp_off = idle_pp;
+    int ok = 0;
+    if (ld_hook_site_safe(fn_start, "corner_start_from_body") &&
+        api->hook((void *)fn_start, (void *)repl_corner_start_from_body, &g_orig_corner_start_from_body) == 0 &&
+        g_orig_corner_start_from_body) {
+        ld_pin_code_pages_soft(fn_start, 16u);
+        ok++;
+    }
+    if (ld_hook_site_safe(fn_top, "corner_top_local") &&
+        api->hook((void *)fn_top, (void *)repl_corner_top_local, &g_orig_corner_top_local) == 0 &&
+        g_orig_corner_top_local) {
+        ld_pin_code_pages_soft(fn_top, 16u);
+        ok++;
+    }
+    ld_blog("big folder corner handle offset sync installed=%d/2 span=%#x phase=%#x idle_pp=%#x",
+            ok, span_off, phase_off, idle_pp);
+}
+
 static void ld_folder_layout_sync_install(const struct native_api *api, ld_lib_info *lib)
 {
+    ld_folder_corner_handle_install(api, lib);
     static int installed;
     if (installed || !api || !api->hook || !lib) return;
     installed = 1;

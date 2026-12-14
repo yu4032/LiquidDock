@@ -154,8 +154,11 @@ object Os4NativeConfPublisher {
                 if (options.glassLargeFolder2x1BgOffsetY != 0.0) {
                     append("large_folder_2x1_bg_offset_y=").append(options.glassLargeFolder2x1BgOffsetY).append('\n')
                 }
-                if (options.glassLargeFolder2x2BgOffset != 0.0) {
-                    append("large_folder_2x2_bg_offset=").append(options.glassLargeFolder2x2BgOffset).append('\n')
+                if (options.glassLargeFolder2x2BgOffsetX != 0.0) {
+                    append("large_folder_2x2_bg_offset_x=").append(options.glassLargeFolder2x2BgOffsetX).append('\n')
+                }
+                if (options.glassLargeFolder2x2BgOffsetY != 0.0) {
+                    append("large_folder_2x2_bg_offset_y=").append(options.glassLargeFolder2x2BgOffsetY).append('\n')
                 }
                 if (options.glassLargeFolder1x2BgOffsetX != 0.0) {
                     append("large_folder_1x2_bg_offset_x=").append(options.glassLargeFolder1x2BgOffsetX).append('\n')
@@ -163,8 +166,35 @@ object Os4NativeConfPublisher {
                 if (options.glassLargeFolder1x2BgOffsetY != 0.0) {
                     append("large_folder_1x2_bg_offset_y=").append(options.glassLargeFolder1x2BgOffsetY).append('\n')
                 }
-                if (options.glassLargeFolder4x2BgOffset != 0.0) {
-                    append("large_folder_4x2_bg_offset=").append(options.glassLargeFolder4x2BgOffset).append('\n')
+                if (options.glassLargeFolder4x2BgOffsetX != 0.0) {
+                    append("large_folder_4x2_bg_offset_x=").append(options.glassLargeFolder4x2BgOffsetX).append('\n')
+                }
+                if (options.glassLargeFolder4x2BgOffsetY != 0.0) {
+                    append("large_folder_4x2_bg_offset_y=").append(options.glassLargeFolder4x2BgOffsetY).append('\n')
+                }
+                if (options.glassWidget2x2BgOffsetX != 0.0) {
+                    append("widget_2x2_bg_offset_x=").append(options.glassWidget2x2BgOffsetX).append('\n')
+                }
+                if (options.glassWidget2x2BgOffsetY != 0.0) {
+                    append("widget_2x2_bg_offset_y=").append(options.glassWidget2x2BgOffsetY).append('\n')
+                }
+                if (options.glassWidget4x2BgOffsetX != 0.0) {
+                    append("widget_4x2_bg_offset_x=").append(options.glassWidget4x2BgOffsetX).append('\n')
+                }
+                if (options.glassWidget4x2BgOffsetY != 0.0) {
+                    append("widget_4x2_bg_offset_y=").append(options.glassWidget4x2BgOffsetY).append('\n')
+                }
+                if (options.glassWidget2x4BgOffsetX != 0.0) {
+                    append("widget_2x4_bg_offset_x=").append(options.glassWidget2x4BgOffsetX).append('\n')
+                }
+                if (options.glassWidget2x4BgOffsetY != 0.0) {
+                    append("widget_2x4_bg_offset_y=").append(options.glassWidget2x4BgOffsetY).append('\n')
+                }
+                if (options.glassWidget4x4BgOffsetX != 0.0) {
+                    append("widget_4x4_bg_offset_x=").append(options.glassWidget4x4BgOffsetX).append('\n')
+                }
+                if (options.glassWidget4x4BgOffsetY != 0.0) {
+                    append("widget_4x4_bg_offset_y=").append(options.glassWidget4x4BgOffsetY).append('\n')
                 }
                 append("large_folder_native_outline=")
                     .append(if (options.glassLargeFolderNativeOutline) 1 else 0).append('\n')

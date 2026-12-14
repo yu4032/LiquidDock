@@ -211,9 +211,13 @@ struct ld_grid_conf {
     int large_folder_glass, large_folder_native_outline;
     double glass_icon_size, glass_icon_corner, large_folder_corner, large_folder_2x1_corner;
     double large_folder_2x1_bg_offset_x, large_folder_2x1_bg_offset_y;
-    double large_folder_2x2_bg_offset;
+    double large_folder_2x2_bg_offset_x, large_folder_2x2_bg_offset_y;
     double large_folder_1x2_bg_offset_x, large_folder_1x2_bg_offset_y;
-    double large_folder_4x2_bg_offset;
+    double large_folder_4x2_bg_offset_x, large_folder_4x2_bg_offset_y;
+    double widget_2x2_bg_offset_x, widget_2x2_bg_offset_y;
+    double widget_4x2_bg_offset_x, widget_4x2_bg_offset_y;
+    double widget_2x4_bg_offset_x, widget_2x4_bg_offset_y;
+    double widget_4x4_bg_offset_x, widget_4x4_bg_offset_y;
     struct ld_native_glass_options native_glass;
     struct ld_native_glass_options scoped_glass[LD_GLASS_SCOPE_COUNT];
     int glass_targets_present;

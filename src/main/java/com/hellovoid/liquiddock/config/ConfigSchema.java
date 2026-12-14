@@ -402,6 +402,22 @@ public final class ConfigSchema {
                 "liquid_icon_corner_radius", 0, 0, 0, 0, 128, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> WIDGET_SIZE_OFFSET = dp(
                 "liquid_widget_size_offset", 0, 0, 0, -40, 40, ConfigKey.ExportMode.ALWAYS);
+        public static final ConfigKey<Integer> WIDGET_2X2_BG_OFFSET_X = dp(
+                "liquid_widget_2x2_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> WIDGET_2X2_BG_OFFSET_Y = dp(
+                "liquid_widget_2x2_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> WIDGET_4X2_BG_OFFSET_X = dp(
+                "liquid_widget_4x2_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> WIDGET_4X2_BG_OFFSET_Y = dp(
+                "liquid_widget_4x2_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> WIDGET_2X4_BG_OFFSET_X = dp(
+                "liquid_widget_2x4_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> WIDGET_2X4_BG_OFFSET_Y = dp(
+                "liquid_widget_2x4_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> WIDGET_4X4_BG_OFFSET_X = dp(
+                "liquid_widget_4x4_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> WIDGET_4X4_BG_OFFSET_Y = dp(
+                "liquid_widget_4x4_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> WIDGET_CORNER_RADIUS = dp(
                 "liquid_widget_corner_radius", 0, 0, 0, 0, 128, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> SMALL_FOLDER_GLASS = bool(
@@ -454,14 +470,18 @@ public final class ConfigSchema {
                 "liquid_large_folder_2x1_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> LARGE_FOLDER_2X1_BG_OFFSET_Y = dp(
                 "liquid_large_folder_2x1_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
-        public static final ConfigKey<Integer> LARGE_FOLDER_2X2_BG_OFFSET = dp(
-                "liquid_large_folder_2x2_bg_offset", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> LARGE_FOLDER_2X2_BG_OFFSET_X = dp(
+                "liquid_large_folder_2x2_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> LARGE_FOLDER_2X2_BG_OFFSET_Y = dp(
+                "liquid_large_folder_2x2_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> LARGE_FOLDER_1X2_BG_OFFSET_X = dp(
                 "liquid_large_folder_1x2_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> LARGE_FOLDER_1X2_BG_OFFSET_Y = dp(
                 "liquid_large_folder_1x2_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
-        public static final ConfigKey<Integer> LARGE_FOLDER_4X2_BG_OFFSET = dp(
-                "liquid_large_folder_4x2_bg_offset", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> LARGE_FOLDER_4X2_BG_OFFSET_X = dp(
+                "liquid_large_folder_4x2_bg_offset_x", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> LARGE_FOLDER_4X2_BG_OFFSET_Y = dp(
+                "liquid_large_folder_4x2_bg_offset_y", 0, 0, 0, -40, 40, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> LARGE_FOLDER_CORNER_RADIUS = dp(
                 "liquid_large_folder_corner_radius", 0, 0, 0, 0, 128, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> LARGE_FOLDER_2X1_CORNER_RADIUS = dp(
@@ -1035,7 +1055,12 @@ public final class ConfigSchema {
                 Glass.OS4_ICON_RETURN_FADE, Glass.OS4_ICON_GLASS_FIXED_WALLPAPER,
                 Glass.FUNCTIONAL_DOCK_ICON_GLASS, Glass.RECENTS_CAPSULE_GLASS,
                 Glass.ICON_SIZE_OFFSET, Glass.ICON_CORNER_RADIUS,
-                Glass.WIDGET_SIZE_OFFSET, Glass.WIDGET_CORNER_RADIUS,
+                Glass.WIDGET_SIZE_OFFSET,
+                Glass.WIDGET_2X2_BG_OFFSET_X, Glass.WIDGET_2X2_BG_OFFSET_Y,
+                Glass.WIDGET_4X2_BG_OFFSET_X, Glass.WIDGET_4X2_BG_OFFSET_Y,
+                Glass.WIDGET_2X4_BG_OFFSET_X, Glass.WIDGET_2X4_BG_OFFSET_Y,
+                Glass.WIDGET_4X4_BG_OFFSET_X, Glass.WIDGET_4X4_BG_OFFSET_Y,
+                Glass.WIDGET_CORNER_RADIUS,
                 Glass.SMALL_FOLDER_GLASS, Glass.SMALL_FOLDER_SIZE_OFFSET,
                 Glass.SMALL_FOLDER_CORNER_RADIUS, Glass.LARGE_FOLDER_GLASS,
                 Glass.LARGE_FOLDER_NATIVE_OUTLINE,
@@ -1047,9 +1072,10 @@ public final class ConfigSchema {
                 Glass.OPEN_FOLDER_BASE_COLOR_BLUE, Glass.OPEN_FOLDER_BASE_COLOR_ALPHA,
                 Glass.LARGE_FOLDER_SIZE_OFFSET,
                 Glass.LARGE_FOLDER_2X1_BG_OFFSET_X, Glass.LARGE_FOLDER_2X1_BG_OFFSET_Y,
-                Glass.LARGE_FOLDER_2X2_BG_OFFSET,
+                Glass.LARGE_FOLDER_2X2_BG_OFFSET_X, Glass.LARGE_FOLDER_2X2_BG_OFFSET_Y,
                 Glass.LARGE_FOLDER_1X2_BG_OFFSET_X, Glass.LARGE_FOLDER_1X2_BG_OFFSET_Y,
-                Glass.LARGE_FOLDER_4X2_BG_OFFSET, Glass.LARGE_FOLDER_CORNER_RADIUS,
+                Glass.LARGE_FOLDER_4X2_BG_OFFSET_X, Glass.LARGE_FOLDER_4X2_BG_OFFSET_Y,
+                Glass.LARGE_FOLDER_CORNER_RADIUS,
                 Glass.LARGE_FOLDER_2X1_CORNER_RADIUS,
                 Glass.BLUR_MODE,
                 Glass.BLUR, Glass.CHROMATIC,

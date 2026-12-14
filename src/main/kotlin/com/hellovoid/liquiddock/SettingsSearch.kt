@@ -59,8 +59,9 @@ internal data class CustomGlassSearchRow(val key: String, val title: String, val
 internal val expandedFolderSearchSpecs: List<IntSpec> = listOf(
     smallFolderSizeOffsetSpec, smallFolderCornerRadiusSpec,
     largeFolderSizeOffsetSpec, largeFolder2x1BgOffsetXSpec, largeFolder2x1BgOffsetYSpec,
-    largeFolder2x2BgOffsetSpec, largeFolder1x2BgOffsetXSpec, largeFolder1x2BgOffsetYSpec,
-    largeFolder4x2BgOffsetSpec,
+    largeFolder2x2BgOffsetXSpec, largeFolder2x2BgOffsetYSpec,
+    largeFolder1x2BgOffsetXSpec, largeFolder1x2BgOffsetYSpec,
+    largeFolder4x2BgOffsetXSpec, largeFolder4x2BgOffsetYSpec,
     largeFolder2x1CornerRadiusSpec, largeFolderCornerRadiusSpec,
 )
 
@@ -171,7 +172,12 @@ internal fun customGlassSearchRows(page: Page): List<CustomGlassSearchRow> {
             toggle(ConfigSchema.Glass.WIDGET_GLASS, "小部件玻璃"),
             toggle(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE, "小组件强制深色模式"),
             toggle(ConfigSchema.Glass.WIDGET_DARK_CONTENT, "小组件深色内容适配"),
-            number(widgetSizeOffsetSpec), number(widgetCornerRadiusSpec),
+            number(widgetSizeOffsetSpec),
+            number(widget2x2BgOffsetXSpec), number(widget2x2BgOffsetYSpec),
+            number(widget4x2BgOffsetXSpec), number(widget4x2BgOffsetYSpec),
+            number(widget2x4BgOffsetXSpec), number(widget2x4BgOffsetYSpec),
+            number(widget4x4BgOffsetXSpec), number(widget4x4BgOffsetYSpec),
+            number(widgetCornerRadiusSpec),
             CustomGlassSearchRow("widget_components", "小组件隐藏与组件管理", "按精确节点隐藏 MAML 与 RemoteViews 小组件内容"),
         )
         Page.WidgetComponents -> listOf(
@@ -275,7 +281,12 @@ internal fun customDenseFocusIndex(page: Page, key: String): Int? {
             ConfigSchema.Glass.WIDGET_GLASS.name(),
             ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE.name() -> 2
             ConfigSchema.Glass.WIDGET_DARK_CONTENT.name() -> 3
-            widgetSizeOffsetSpec.key, widgetCornerRadiusSpec.key -> 5
+            widgetSizeOffsetSpec.key,
+            widget2x2BgOffsetXSpec.key, widget2x2BgOffsetYSpec.key,
+            widget4x2BgOffsetXSpec.key, widget4x2BgOffsetYSpec.key,
+            widget2x4BgOffsetXSpec.key, widget2x4BgOffsetYSpec.key,
+            widget4x4BgOffsetXSpec.key, widget4x4BgOffsetYSpec.key,
+            widgetCornerRadiusSpec.key -> 5
             "widget_components" -> 8
             else -> -1
         }

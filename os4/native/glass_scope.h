@@ -19,9 +19,6 @@ static uintptr_t g_scope_sysa_start, g_scope_sysa_end;
 static uintptr_t g_scope_sysb_start, g_scope_sysb_end;
 static uintptr_t g_scope_build_folder_glass;
 
-#define LD_GLASS_SCOPE_STACK_MAX 16u
-static __thread int g_ld_scope_stack[LD_GLASS_SCOPE_STACK_MAX];
-static __thread uint32_t g_ld_scope_depth;
 static __thread int g_ld_pending_glass_scope;
 
 static void *g_orig_glass_v7_entry __attribute__((used));
@@ -33,24 +30,6 @@ static void *g_orig_hyper_glass_build __attribute__((used));
 
 static inline void ld_glass_scope_set_pending(int scope) {
     g_ld_pending_glass_scope = scope;
-}
-
-static inline void ld_glass_scope_push(int scope) {
-    if (g_ld_scope_depth < LD_GLASS_SCOPE_STACK_MAX) {
-        g_ld_scope_stack[g_ld_scope_depth] = scope;
-    }
-    g_ld_scope_depth++;
-}
-
-static inline void ld_glass_scope_pop(void) {
-    if (g_ld_scope_depth > 0u) g_ld_scope_depth--;
-}
-
-static inline int ld_glass_scope_top(void) {
-    if (g_ld_scope_depth == 0u) return LD_GLASS_SCOPE_GLOBAL;
-    uint32_t idx = g_ld_scope_depth - 1u;
-    if (idx >= LD_GLASS_SCOPE_STACK_MAX) idx = LD_GLASS_SCOPE_STACK_MAX - 1u;
-    return g_ld_scope_stack[idx];
 }
 
 static int g_glass_scope_installed;

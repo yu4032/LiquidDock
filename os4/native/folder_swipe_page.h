@@ -119,6 +119,7 @@ static void *g_orig_fsp_anim_normal __attribute__((used));
 static void *g_orig_fsp_anim_reset __attribute__((used));
 static void *g_orig_fsp_anim_target_x __attribute__((used));
 static void *g_orig_fsp_stack_paint __attribute__((used));
+static void *g_orig_fsp_clip_rect __attribute__((used));
 static volatile uint64_t g_fsp_clip_until_ms __attribute__((used));
 static volatile int64_t g_fsp_clip_folder_id __attribute__((used));
 static unsigned g_fsp_stack_clip_off __attribute__((used));
@@ -839,11 +840,12 @@ __attribute__((used)) static void ld_fsp_on_pointer_event(struct ld_dart_context
             g_fsp_gest.state = LD_FSP_GEST_REJECTED;
             return;
         }
-        /* Safety backstop only when EditModeGetxController offsets were unavailable. */
-        if (!g_fsp_edit_editing_off && !g_fsp_edit_quick_off && !g_fsp_edit_menu_off) {
+        /* Reject long-press holds (>= 260ms before crossing horizontal swipe slop)
+         * so LongPressDraggable can lift and horizontally move the folder smoothly. */
+        {
             int64_t now_ns = ld_fsp_mono_ns();
             if (g_fsp_gest.down_ns > 0 && now_ns > g_fsp_gest.down_ns &&
-                (now_ns - g_fsp_gest.down_ns) >= 500000000LL) {
+                (now_ns - g_fsp_gest.down_ns) >= 260000000LL) {
                 g_fsp_gest.state = LD_FSP_GEST_REJECTED;
                 return;
             }
@@ -931,6 +933,7 @@ LD_DART_OBSERVER(repl_fsp_inline_idx, ld_fsp_pre_inline_idx, g_orig_fsp_inline_i
 LD_DART_OBSERVER(repl_fsp_inline_idx2, ld_fsp_pre_inline_idx, g_orig_fsp_inline_idx2)
 LD_DART_OBSERVER(repl_fsp_anim_target_x, ld_fsp_pre_anim_target_x, g_orig_fsp_anim_target_x)
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fsp_stack_paint, ld_fsp_pre_stack_paint, ld_fsp_post_stack_paint, g_orig_fsp_stack_paint)
+LD_DART_OBSERVER(repl_fsp_clip_rect, ld_fsp_on_clip_rect, g_orig_fsp_clip_rect)
 LD_DART_ROUTED_OBSERVER(repl_fsp_anim_alpha_join, ld_fsp_on_anim_alpha_join)
 LD_DART_ROUTED_OBSERVER(repl_fsp_has_empty_slot, ld_fsp_on_has_empty_slot)
 LD_DART_ROUTED_OBSERVER(repl_fsp_value_to, ld_fsp_on_value_to)
@@ -1089,15 +1092,22 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
         ld_pin_code_pages_soft(fn_has_empty, 16u);
         ok++;
     }
+    uintptr_t clip_rect_site = ld_fsp_find_clip_rect_site(fns[19], g_home_options.folder_swipe_page_size[19]);
+    if (clip_rect_site &&
+        api->hook((void *)clip_rect_site, (void *)repl_fsp_clip_rect, &g_orig_fsp_clip_rect) == 0 &&
+        g_orig_fsp_clip_rect) {
+        ld_pin_code_pages_soft(clip_rect_site, 16u);
+        ok++;
+    }
     g_fsp_installed = 1;
     g_fsp_hooks_count = ok;
-    ld_blog("folder_swipe_page: installed %d/18 hooks (model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x ws=%#x/%#x rx=%#x/%#x singl=%#x/%#x edit=%#x/%#x/%#x clip=%#x/%#x/%#x/%#x anim=%p/%p->%p empty=%p)",
+    ld_blog("folder_swipe_page: installed %d/19 hooks (model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x ws=%#x/%#x rx=%#x/%#x singl=%#x/%#x edit=%#x/%#x/%#x clip=%#x/%#x/%#x/%#x crect=%p anim=%p/%p->%p empty=%p)",
             ok, model_off, strat_off, predict_off, pos_off, ptr_off,
             g_fsp_ws_list_off, g_fsp_ws_idx_off, g_fsp_rx_list_val_off, g_fsp_rx_int_val_off,
             g_fsp_singl_ft_off, g_fsp_dep_off,
             g_fsp_edit_editing_off, g_fsp_edit_quick_off, g_fsp_edit_menu_off,
             g_fsp_stack_clip_off, g_fsp_stack_ovf_off, g_fsp_box_size_off, g_fsp_clip_none_pp_off,
-            (void *)anim_tx_site, (void *)anim_a_join, (void *)anim_a_alloc, (void *)fn_has_empty);
+            (void *)clip_rect_site, (void *)anim_tx_site, (void *)anim_a_join, (void *)anim_a_alloc, (void *)fn_has_empty);
 }
 
 #endif /* LD_FOLDER_SWIPE_PAGE_H */

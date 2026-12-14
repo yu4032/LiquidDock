@@ -39,6 +39,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "bootlog.h"
 #include "hyper_engine_resolver.h"
@@ -118,6 +119,22 @@ struct ld_gse_lf_dim {
 static struct ld_gse_lf_dim g_ld_gse_lf_dims[LD_GSE_LF_DIM_SLOTS];
 static volatile int g_ld_gse_lf_dim_count;
 static __thread int g_ld_gse_tls_kind_known;
+static volatile uint64_t g_ld_cd_active_until_ms;
+static volatile float g_ld_cd_active_off_x;
+static volatile float g_ld_cd_active_off_y;
+
+static inline uint64_t ld_gse_mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
+static inline int ld_cd_is_dragging_now(void)
+{
+    uint64_t until = __atomic_load_n(&g_ld_cd_active_until_ms, __ATOMIC_ACQUIRE);
+    return until != 0u && ld_gse_mono_ms() <= until;
+}
 
 static inline void ld_gse_record_large_folder_dim(int span_x, int span_y, int vertical, float extent)
 {
@@ -144,6 +161,7 @@ static inline void ld_gse_record_large_folder_dim(int span_x, int span_y, int ve
 }
 
 static inline int ld_gse_match_large_folder_span_ex(float w, float h, int n,
+                                                    int allow_scale,
                                                     int *out_sx, int *out_sy,
                                                     float *out_scale)
 {
@@ -161,8 +179,9 @@ static inline int ld_gse_match_large_folder_span_ex(float w, float h, int n,
             return 1;
         }
     }
-    /* Pass 2: uniform-scale match for drag lift (~1.05-1.15x) or edit mode (~0.80-0.95x).
-     * Pick the closest scale factor to 1.0 whose aspect ratio matches within 4%. */
+    if (!allow_scale) return 0;
+    /* Pass 2: uniform-scale match for drag lift (~1.05-1.10x) or edit mode (~0.80-0.95x).
+     * Upper bound 1.13x stays strictly below 4x4 widgets (e.g. 215dp vs 183dp = 1.174x). */
     int best = -1;
     float best_dist = 1e9f;
     float best_k = 1.0f;
@@ -172,7 +191,7 @@ static inline int ld_gse_match_large_folder_span_ex(float w, float h, int n,
         if (!(fw > 10.0f && fh > 10.0f)) continue;
         float kx = w / fw;
         float ky = h / fh;
-        if (kx >= 0.70f && kx <= 1.35f && fabsf(kx - ky) < 0.04f) {
+        if (kx >= 0.75f && kx <= 1.13f && fabsf(kx - ky) < 0.03f) {
             float k = 0.5f * (kx + ky);
             float dist = fabsf(k - 1.0f);
             if (dist < best_dist) {
@@ -193,7 +212,12 @@ static inline int ld_gse_match_large_folder_span_ex(float w, float h, int n,
 
 static inline int ld_gse_matches_recorded_large_folder_n(float w, float h, int n)
 {
-    return ld_gse_match_large_folder_span_ex(w, h, n, NULL, NULL, NULL);
+    return ld_gse_match_large_folder_span_ex(w, h, n, 1, NULL, NULL, NULL);
+}
+
+static inline int ld_gse_matches_recorded_large_folder_exact_n(float w, float h, int n)
+{
+    return ld_gse_match_large_folder_span_ex(w, h, n, 0, NULL, NULL, NULL);
 }
 
 static inline int ld_gse_matches_recorded_large_folder(float w, float h)
@@ -206,7 +230,7 @@ static inline int ld_gse_match_large_folder_span(float w, float h, int *out_sx, 
                                                  float *out_scale)
 {
     return ld_gse_match_large_folder_span_ex(
-        w, h, __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE),
+        w, h, __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE), 1,
         out_sx, out_sy, out_scale);
 }
 
@@ -230,18 +254,29 @@ static inline enum ld_glass_kind ld_gse_classify_rect(float w, float h, float rx
     float aspect = max_dim / fmaxf(min_dim, 1.0f);
     if (aspect > 4.0f) return LD_GLASS_KIND_NONE;
     int lf_n = __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE);
-    int matches_lf = ld_gse_matches_recorded_large_folder_n(w, h, lf_n);
+    int matches_lf_exact = ld_gse_matches_recorded_large_folder_exact_n(w, h, lf_n);
+    int matches_lf = matches_lf_exact || ld_gse_matches_recorded_large_folder_n(w, h, lf_n);
     if (min_dim >= 68.0f && aspect <= 3.2f &&
-        (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f && !matches_lf))) {
+        (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f && !matches_lf_exact))) {
         return LD_GLASS_KIND_WIDGET;
     }
     if (max_dim >= 120.0f && rx > 15.2f) {
         if (min_dim < 120.0f) {
             /* Only classify elongated rx>15.2 rects as 2x1/1x2 large folders when they
-             * match a recorded large-folder dimension from folder_size.h; custom-rounded
-             * widget cards (e.g. 临近日程 pills) keep their native corner radius like
-             * circular widgets and stay in the widget glass scope. */
-            return matches_lf ? LD_GLASS_KIND_LARGE_FOLDER_2X1 : LD_GLASS_KIND_CIRCULAR;
+             * match a recorded large-folder dimension from folder_size.h (or during an
+             * active corner-drag resize); custom-rounded widget cards stay in WIDGET. */
+            if (matches_lf) return LD_GLASS_KIND_LARGE_FOLDER_2X1;
+            if (ld_cd_is_dragging_now() && !(wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f)) {
+                return LD_GLASS_KIND_LARGE_FOLDER_2X1;
+            }
+            return LD_GLASS_KIND_CIRCULAR;
+        }
+        /* When large-folder dimensions are known, non-matching square/large cards (e.g.
+         * 4x4 Calendar/Weather widgets at ~215dp vs 2x2 folder at ~183dp) belong to WIDGET,
+         * except while actively corner-dragging a large folder through intermediate sizes. */
+        if (lf_n > 0 && !matches_lf &&
+            !(ld_cd_is_dragging_now() && !(wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f))) {
+            return LD_GLASS_KIND_WIDGET;
         }
         return LD_GLASS_KIND_LARGE_FOLDER;
     }

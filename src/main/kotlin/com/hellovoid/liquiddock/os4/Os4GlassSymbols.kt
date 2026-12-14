@@ -132,6 +132,10 @@ internal object Os4GlassSymbols {
         "GridController.getMiuiWidgetSizeSpec",
         "FolderIconWidget._buildTitle",
     )
+    private val folderCornerHandleSymbolNames = listOf(
+        "_CornerDraggableWrapperState._cornerStartFromBody",
+        "_CornerDraggableWrapperState._cornerTopLocal",
+    )
     private val folderTitleAnimSymbolNames = listOf(
         "FolderClingGetxController.open",
         "FolderClingGetxController.startAnim",
@@ -244,7 +248,7 @@ internal object Os4GlassSymbols {
         "ShortcutsAdapter.getItem" to 32L,
         "GestureBinding._handlePointerEventImmediately" to 256L,
         "GestureBinding.cancelPointer" to 64L,
-        "PointerEvent.position" to 8L,
+        "PointerEvent.position|PointerEvent.dyn:get:position" to 8L,
         "_TransformedPointerEvent.pointer" to 16L,
         "WorkspaceGetxController.getCurrentScreenId" to 64L,
         "LaptopWorkspaceGetxController.getCurrentScreenId" to 64L,
@@ -257,8 +261,8 @@ internal object Os4GlassSymbols {
         "Value.to" to 64L,
         "Value.set" to 32L,
         "RenderStack.paint" to 64L,
-        "EditModeGetxController.isInEditing" to 16L,
-        "EditModeGetxController.inQuickEditing" to 16L,
+        "EditModeGetxController.isInEditing|EditModeGetxController.isInNormalEditing" to 16L,
+        "EditModeGetxController.inQuickEditing|EditModeGetxController.inPinchingState" to 16L,
         "EditModeGetxController.inShortcutMenu" to 16L,
     )
     private val widgetDarkModeSymbolSpecs = listOf(
@@ -340,6 +344,7 @@ internal object Os4GlassSymbols {
         remoteViewsExtraSymbolNames.forEach(::registerSpec)
         folderGridSymbolNames.forEach(::registerSpec)
         folderSizeSymbolNames.forEach(::registerSpec)
+        folderCornerHandleSymbolNames.forEach(::registerSpec)
         folderTitleAnimSymbolNames.forEach(::registerSpec)
         glassScopeSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
         widgetGlassSymbolNames.forEach(::registerSpec)
@@ -491,7 +496,13 @@ internal object Os4GlassSymbols {
         val (layoutTargets, homeMarginTarget, rvTargets) = fromIndexedExtras(idx)
         val folderTarget = fromIndexedSingle(idx, FOLDER_CORNER_DRAG_TARGET)
         val folderPadTargets = fromIndexedPadBypass(idx)
-        val folderSizeTargets = fromIndexedSymbolList(idx, folderSizeSymbolNames)
+        val folderSizeTargets = run {
+            val base = fromIndexedSymbolList(idx, folderSizeSymbolNames)
+            if (base.isEmpty()) "" else {
+                val corner = fromIndexedSymbolList(idx, folderCornerHandleSymbolNames)
+                if (corner.isNotEmpty()) "$base,$corner" else base
+            }
+        }
         val folderTitleAnimTargets = fromIndexedSymbolList(idx, folderTitleAnimSymbolNames)
         val widgetResizeTargets = run {
             val base = fromIndexedSymbolList(idx, widgetResizeSymbolNames)
@@ -652,18 +663,18 @@ internal object Os4GlassSymbols {
             return null
         }
 
-        fun findSpec(spec: String, maxSize: Long = 65536L): Pair<Long, Long>? {
+        fun findSpec(spec: String, minSize: Long = 16L, maxSize: Long = 65536L): Pair<Long, Long>? {
             if ('|' !in spec && '*' !in spec) {
-                return findSingle(spec, maxSize = maxSize)
+                return findSingle(spec, minSize = minSize, maxSize = maxSize)
             }
             for (alt in spec.split('|')) {
                 if ('*' !in alt) {
-                    findSingle(alt, maxSize = maxSize)?.let { return it }
+                    findSingle(alt, minSize = minSize, maxSize = maxSize)?.let { return it }
                 } else {
                     val star = alt.indexOf('*')
                     val prefix = alt.substring(0, star)
                     val suffix = alt.substring(star + 1)
-                    findFirstPrefixSuffix(prefix, suffix, maxSize = maxSize)?.let { return it }
+                    findFirstPrefixSuffix(prefix, suffix, minSize = minSize, maxSize = maxSize)?.let { return it }
                 }
             }
             return null
@@ -749,7 +760,7 @@ internal object Os4GlassSymbols {
 
     private fun fromIndexedSymbolSpecs(idx: MiniElfIndex, specs: List<Pair<String, Long>>): String {
         val pairs = specs.mapNotNull { (name, minSize) ->
-            idx.findSingle(name, minSize = minSize, maxSize = 65536L)
+            idx.findSpec(name, minSize = minSize, maxSize = 65536L)
         }
         return if (pairs.size == specs.size && pairs.map { it.first }.distinct().size == specs.size) {
             pairs.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }

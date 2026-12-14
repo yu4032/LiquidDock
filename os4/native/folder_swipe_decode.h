@@ -467,7 +467,31 @@ struct ld_fsp_clip_save {
     uintptr_t stack_obj;
     uint32_t orig_clip;
     uint32_t orig_ovf;
+    double off_x;
+    double off_y;
 };
+
+/* Find the post-`Offset.&(Offset.zero, size)` Rect capture site inside RenderStack.paint:
+ *   mov x2, x0               (0xaa0003e2)
+ *   ldr x1, [x27, #imm]      ((w & 0xffc003ff) == 0xf9400361)
+ *   bl  Offset.&             ((w & 0xfc000000) == 0x94000000)
+ *   mov x3, x0               (0xaa0003e3)  <-- hook site (4 straight-line non-PC-rel insns) */
+static uintptr_t ld_fsp_find_clip_rect_site(uintptr_t fn, size_t sz)
+{
+    if (!fn || sz < 0x80u || !executable_range(fn, sz)) return 0;
+    const uint32_t *w = (const uint32_t *)fn;
+    size_t n = sz / 4u;
+    if (n > 80u) n = 80u;
+    for (size_t i = 0; i + 4u < n; i++) {
+        if (w[i] == 0xaa0003e2u &&
+            (w[i + 1u] & 0xffc003ffu) == 0xf9400361u &&
+            (w[i + 2u] & 0xfc000000u) == 0x94000000u &&
+            w[i + 3u] == 0xaa0003e3u) {
+            return fn + (i + 3u) * 4u;
+        }
+    }
+    return 0;
+}
 static __thread struct ld_fsp_clip_save g_fsp_clip_saves[4];
 static __thread int g_fsp_clip_depth;
 

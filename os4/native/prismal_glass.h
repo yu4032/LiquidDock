@@ -191,22 +191,49 @@ static __thread int g_tls_render_kind_known;
 static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns);
 static volatile float g_prismal_lf_bg_off_2x1_x;
 static volatile float g_prismal_lf_bg_off_2x1_y;
-static volatile float g_prismal_lf_bg_off_2x2;
+static volatile float g_prismal_lf_bg_off_2x2_x;
+static volatile float g_prismal_lf_bg_off_2x2_y;
 static volatile float g_prismal_lf_bg_off_1x2_x;
 static volatile float g_prismal_lf_bg_off_1x2_y;
-static volatile float g_prismal_lf_bg_off_4x2;
+static volatile float g_prismal_lf_bg_off_4x2_x;
+static volatile float g_prismal_lf_bg_off_4x2_y;
+static volatile float g_prismal_wg_bg_off_2x2_x;
+static volatile float g_prismal_wg_bg_off_2x2_y;
+static volatile float g_prismal_wg_bg_off_4x2_x;
+static volatile float g_prismal_wg_bg_off_4x2_y;
+static volatile float g_prismal_wg_bg_off_2x4_x;
+static volatile float g_prismal_wg_bg_off_2x4_y;
+static volatile float g_prismal_wg_bg_off_4x4_x;
+static volatile float g_prismal_wg_bg_off_4x4_y;
 
 static inline void ld_prismal_set_large_folder_bg_offsets(double o2x1_x, double o2x1_y,
-                                                          double o2x2,
+                                                          double o2x2_x, double o2x2_y,
                                                           double o1x2_x, double o1x2_y,
-                                                          double o4x2)
+                                                          double o4x2_x, double o4x2_y)
 {
     g_prismal_lf_bg_off_2x1_x = isfinite(o2x1_x) ? (float)o2x1_x : 0.0f;
     g_prismal_lf_bg_off_2x1_y = isfinite(o2x1_y) ? (float)o2x1_y : 0.0f;
-    g_prismal_lf_bg_off_2x2 = isfinite(o2x2) ? (float)o2x2 : 0.0f;
+    g_prismal_lf_bg_off_2x2_x = isfinite(o2x2_x) ? (float)o2x2_x : 0.0f;
+    g_prismal_lf_bg_off_2x2_y = isfinite(o2x2_y) ? (float)o2x2_y : 0.0f;
     g_prismal_lf_bg_off_1x2_x = isfinite(o1x2_x) ? (float)o1x2_x : 0.0f;
     g_prismal_lf_bg_off_1x2_y = isfinite(o1x2_y) ? (float)o1x2_y : 0.0f;
-    g_prismal_lf_bg_off_4x2 = isfinite(o4x2) ? (float)o4x2 : 0.0f;
+    g_prismal_lf_bg_off_4x2_x = isfinite(o4x2_x) ? (float)o4x2_x : 0.0f;
+    g_prismal_lf_bg_off_4x2_y = isfinite(o4x2_y) ? (float)o4x2_y : 0.0f;
+}
+
+static inline void ld_prismal_set_widget_bg_offsets(double o2x2_x, double o2x2_y,
+                                                    double o4x2_x, double o4x2_y,
+                                                    double o2x4_x, double o2x4_y,
+                                                    double o4x4_x, double o4x4_y)
+{
+    g_prismal_wg_bg_off_2x2_x = isfinite(o2x2_x) ? (float)o2x2_x : 0.0f;
+    g_prismal_wg_bg_off_2x2_y = isfinite(o2x2_y) ? (float)o2x2_y : 0.0f;
+    g_prismal_wg_bg_off_4x2_x = isfinite(o4x2_x) ? (float)o4x2_x : 0.0f;
+    g_prismal_wg_bg_off_4x2_y = isfinite(o4x2_y) ? (float)o4x2_y : 0.0f;
+    g_prismal_wg_bg_off_2x4_x = isfinite(o2x4_x) ? (float)o2x4_x : 0.0f;
+    g_prismal_wg_bg_off_2x4_y = isfinite(o2x4_y) ? (float)o2x4_y : 0.0f;
+    g_prismal_wg_bg_off_4x4_x = isfinite(o4x4_x) ? (float)o4x4_x : 0.0f;
+    g_prismal_wg_bg_off_4x4_y = isfinite(o4x4_y) ? (float)o4x4_y : 0.0f;
 }
 
 static void ld_prismal_maybe_reload_ns(int64_t now_ns);
@@ -739,11 +766,24 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
             g_ld_gse_large_folder_2x1_corner = (float)conf.large_folder_2x1_corner;
             g_ld_gse_widget_corner = (float)conf.prismal.widget_corner;
 #endif
+            g_home_options.large_folder_2x1_bg_offset_x = conf.large_folder_2x1_bg_offset_x;
+            g_home_options.large_folder_2x1_bg_offset_y = conf.large_folder_2x1_bg_offset_y;
+            g_home_options.large_folder_2x2_bg_offset_x = conf.large_folder_2x2_bg_offset_x;
+            g_home_options.large_folder_2x2_bg_offset_y = conf.large_folder_2x2_bg_offset_y;
+            g_home_options.large_folder_1x2_bg_offset_x = conf.large_folder_1x2_bg_offset_x;
+            g_home_options.large_folder_1x2_bg_offset_y = conf.large_folder_1x2_bg_offset_y;
+            g_home_options.large_folder_4x2_bg_offset_x = conf.large_folder_4x2_bg_offset_x;
+            g_home_options.large_folder_4x2_bg_offset_y = conf.large_folder_4x2_bg_offset_y;
             ld_prismal_set_large_folder_bg_offsets(
                 conf.large_folder_2x1_bg_offset_x, conf.large_folder_2x1_bg_offset_y,
-                conf.large_folder_2x2_bg_offset,
+                conf.large_folder_2x2_bg_offset_x, conf.large_folder_2x2_bg_offset_y,
                 conf.large_folder_1x2_bg_offset_x, conf.large_folder_1x2_bg_offset_y,
-                conf.large_folder_4x2_bg_offset);
+                conf.large_folder_4x2_bg_offset_x, conf.large_folder_4x2_bg_offset_y);
+            ld_prismal_set_widget_bg_offsets(
+                conf.widget_2x2_bg_offset_x, conf.widget_2x2_bg_offset_y,
+                conf.widget_4x2_bg_offset_x, conf.widget_4x2_bg_offset_y,
+                conf.widget_2x4_bg_offset_x, conf.widget_2x4_bg_offset_y,
+                conf.widget_4x4_bg_offset_x, conf.widget_4x4_bg_offset_y);
 #ifdef LIQUIDDOCK_WIDGET_DARK_MODE_H
             ld_wdm_set_enabled(conf.widget_force_dark_mode);
 #endif
@@ -1205,8 +1245,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
         float lf_bg_off_x_dp = 0.0f;
         float lf_bg_off_y_dp = 0.0f;
 #ifdef LD_GLASS_SUPERELLIPSE_H
-        if ((g_tls_render_kind == (int)LD_GLASS_KIND_LARGE_FOLDER ||
-             g_tls_render_kind == (int)LD_GLASS_KIND_LARGE_FOLDER_2X1) &&
+        if (g_tls_render_scope == LD_GLASS_SCOPE_LARGE_FOLDER &&
             isfinite(orig_geo[0]) && isfinite(orig_geo[1]) &&
             orig_geo[0] > 8.0f && orig_geo[1] > 8.0f) {
             int sx = 0, sy = 0;
@@ -1220,23 +1259,67 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                     lf_bg_off_x_dp = g_prismal_lf_bg_off_1x2_x * lf_scale;
                     lf_bg_off_y_dp = g_prismal_lf_bg_off_1x2_y * lf_scale;
                 } else if (sx == 2 && sy == 2) {
-                    lf_bg_off_x_dp = lf_bg_off_y_dp = g_prismal_lf_bg_off_2x2 * lf_scale;
+                    lf_bg_off_x_dp = g_prismal_lf_bg_off_2x2_x * lf_scale;
+                    lf_bg_off_y_dp = g_prismal_lf_bg_off_2x2_y * lf_scale;
                 } else if (sx == 4 && sy == 2) {
-                    lf_bg_off_x_dp = lf_bg_off_y_dp = g_prismal_lf_bg_off_4x2 * lf_scale;
+                    lf_bg_off_x_dp = g_prismal_lf_bg_off_4x2_x * lf_scale;
+                    lf_bg_off_y_dp = g_prismal_lf_bg_off_4x2_y * lf_scale;
                 }
+            } else if (ld_cd_is_dragging_now()) {
+                lf_bg_off_x_dp = g_ld_cd_active_off_x;
+                lf_bg_off_y_dp = g_ld_cd_active_off_y;
             }
-            if (lf_bg_off_x_dp != 0.0f) {
-                float min_half_x = orig_geo[0] / (2.0f * d) - 12.0f;
-                if (min_half_x < 0.0f) min_half_x = 0.0f;
-                if (lf_bg_off_x_dp < -min_half_x) lf_bg_off_x_dp = -min_half_x;
-                if (lf_bg_off_x_dp > 40.0f) lf_bg_off_x_dp = 40.0f;
+        } else if (g_tls_render_scope == LD_GLASS_SCOPE_WIDGET &&
+                   isfinite(orig_geo[0]) && isfinite(orig_geo[1]) &&
+                   orig_geo[0] > 8.0f && orig_geo[1] > 8.0f) {
+            float w_dp = orig_geo[0] / d;
+            float h_dp = orig_geo[1] / d;
+            int is_pad = 0;
+#ifdef LD_WORKSTATION_H
+            if (ld_ws_device_width() >= 600.0) is_pad = 1;
+#endif
+            float cw = is_pad ? 125.0f : 85.0f;
+            float ch = is_pad ? 125.0f : 85.0f;
+#ifdef LD_HOME_MARGINS_H
+            if (g_hm_active_cw > 20.0 && g_hm_active_cw < 400.0) cw = (float)g_hm_active_cw;
+            if (g_hm_active_ch > 20.0 && g_hm_active_ch < 400.0) ch = (float)g_hm_active_ch;
+#endif
+            if (cw >= 105.0f) is_pad = 1;
+            float cx = w_dp / cw;
+            float cy = h_dp / ch;
+            int wx = 0, wy = 0;
+            if (is_pad) {
+                wx = (cx >= 0.45f && cx < 1.18f) ? 2 : ((cx >= 1.18f && cx < 2.60f) ? 4 : 0);
+                wy = (cy >= 0.45f && cy < 1.18f) ? 2 : ((cy >= 1.18f && cy < 2.60f) ? 4 : 0);
+            } else {
+                wx = (cx >= 1.10f && cx < 2.60f) ? 2 : ((cx >= 2.60f && cx < 4.60f) ? 4 : 0);
+                wy = (cy >= 1.10f && cy < 2.60f) ? 2 : ((cy >= 2.60f && cy < 4.60f) ? 4 : 0);
             }
-            if (lf_bg_off_y_dp != 0.0f) {
-                float min_half_y = orig_geo[1] / (2.0f * d) - 12.0f;
-                if (min_half_y < 0.0f) min_half_y = 0.0f;
-                if (lf_bg_off_y_dp < -min_half_y) lf_bg_off_y_dp = -min_half_y;
-                if (lf_bg_off_y_dp > 40.0f) lf_bg_off_y_dp = 40.0f;
+            if (wx == 2 && wy == 2) {
+                lf_bg_off_x_dp = g_prismal_wg_bg_off_2x2_x;
+                lf_bg_off_y_dp = g_prismal_wg_bg_off_2x2_y;
+            } else if (wx == 4 && wy == 2) {
+                lf_bg_off_x_dp = g_prismal_wg_bg_off_4x2_x;
+                lf_bg_off_y_dp = g_prismal_wg_bg_off_4x2_y;
+            } else if (wx == 2 && wy == 4) {
+                lf_bg_off_x_dp = g_prismal_wg_bg_off_2x4_x;
+                lf_bg_off_y_dp = g_prismal_wg_bg_off_2x4_y;
+            } else if (wx == 4 && wy == 4) {
+                lf_bg_off_x_dp = g_prismal_wg_bg_off_4x4_x;
+                lf_bg_off_y_dp = g_prismal_wg_bg_off_4x4_y;
             }
+        }
+        if (lf_bg_off_x_dp != 0.0f) {
+            float min_half_x = orig_geo[0] / (2.0f * d) - 12.0f;
+            if (min_half_x < 0.0f) min_half_x = 0.0f;
+            if (lf_bg_off_x_dp < -min_half_x) lf_bg_off_x_dp = -min_half_x;
+            if (lf_bg_off_x_dp > 40.0f) lf_bg_off_x_dp = 40.0f;
+        }
+        if (lf_bg_off_y_dp != 0.0f) {
+            float min_half_y = orig_geo[1] / (2.0f * d) - 12.0f;
+            if (min_half_y < 0.0f) min_half_y = 0.0f;
+            if (lf_bg_off_y_dp < -min_half_y) lf_bg_off_y_dp = -min_half_y;
+            if (lf_bg_off_y_dp > 40.0f) lf_bg_off_y_dp = 40.0f;
         }
 #endif
 #ifdef LD_WORKSTATION_H

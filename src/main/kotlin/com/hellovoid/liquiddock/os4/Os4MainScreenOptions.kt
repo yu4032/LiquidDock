@@ -147,10 +147,20 @@ data class Os4MainScreenOptions(
     val glassLargeFolder2x1Corner: Double = 0.0,
     val glassLargeFolder2x1BgOffsetX: Double = 0.0,
     val glassLargeFolder2x1BgOffsetY: Double = 0.0,
-    val glassLargeFolder2x2BgOffset: Double = 0.0,
+    val glassLargeFolder2x2BgOffsetX: Double = 0.0,
+    val glassLargeFolder2x2BgOffsetY: Double = 0.0,
     val glassLargeFolder1x2BgOffsetX: Double = 0.0,
     val glassLargeFolder1x2BgOffsetY: Double = 0.0,
-    val glassLargeFolder4x2BgOffset: Double = 0.0,
+    val glassLargeFolder4x2BgOffsetX: Double = 0.0,
+    val glassLargeFolder4x2BgOffsetY: Double = 0.0,
+    val glassWidget2x2BgOffsetX: Double = 0.0,
+    val glassWidget2x2BgOffsetY: Double = 0.0,
+    val glassWidget4x2BgOffsetX: Double = 0.0,
+    val glassWidget4x2BgOffsetY: Double = 0.0,
+    val glassWidget2x4BgOffsetX: Double = 0.0,
+    val glassWidget2x4BgOffsetY: Double = 0.0,
+    val glassWidget4x4BgOffsetX: Double = 0.0,
+    val glassWidget4x4BgOffsetY: Double = 0.0,
     val glassLargeFolderNativeOutline: Boolean = true,
     val widgetOverrides: Boolean = false,
     val hideMirrorShortcut: Boolean = false,
@@ -338,10 +348,20 @@ data class Os4MainScreenOptions(
                 ConfigSchema.Glass.LARGE_FOLDER_2X1_CORNER_RADIUS,
                 ConfigSchema.Glass.LARGE_FOLDER_2X1_BG_OFFSET_X,
                 ConfigSchema.Glass.LARGE_FOLDER_2X1_BG_OFFSET_Y,
-                ConfigSchema.Glass.LARGE_FOLDER_2X2_BG_OFFSET,
+                ConfigSchema.Glass.LARGE_FOLDER_2X2_BG_OFFSET_X,
+                ConfigSchema.Glass.LARGE_FOLDER_2X2_BG_OFFSET_Y,
                 ConfigSchema.Glass.LARGE_FOLDER_1X2_BG_OFFSET_X,
                 ConfigSchema.Glass.LARGE_FOLDER_1X2_BG_OFFSET_Y,
-                ConfigSchema.Glass.LARGE_FOLDER_4X2_BG_OFFSET,
+                ConfigSchema.Glass.LARGE_FOLDER_4X2_BG_OFFSET_X,
+                ConfigSchema.Glass.LARGE_FOLDER_4X2_BG_OFFSET_Y,
+                ConfigSchema.Glass.WIDGET_2X2_BG_OFFSET_X,
+                ConfigSchema.Glass.WIDGET_2X2_BG_OFFSET_Y,
+                ConfigSchema.Glass.WIDGET_4X2_BG_OFFSET_X,
+                ConfigSchema.Glass.WIDGET_4X2_BG_OFFSET_Y,
+                ConfigSchema.Glass.WIDGET_2X4_BG_OFFSET_X,
+                ConfigSchema.Glass.WIDGET_2X4_BG_OFFSET_Y,
+                ConfigSchema.Glass.WIDGET_4X4_BG_OFFSET_X,
+                ConfigSchema.Glass.WIDGET_4X4_BG_OFFSET_Y,
             ).forEach { add(it.name()); add("${it.name()}_tenths") }
             add(WidgetComponentStore.SELECTION_KEY)
             add(WidgetComponentStore.WHITE_SELECTION_KEY)
@@ -618,8 +638,11 @@ data class Os4MainScreenOptions(
                             glassLargeFolder2x1BgOffsetY = if (glassEnabled) {
                                 dp(ConfigSchema.Glass.LARGE_FOLDER_2X1_BG_OFFSET_Y)
                             } else 0.0,
-                            glassLargeFolder2x2BgOffset = if (glassEnabled) {
-                                dp(ConfigSchema.Glass.LARGE_FOLDER_2X2_BG_OFFSET)
+                            glassLargeFolder2x2BgOffsetX = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_2X2_BG_OFFSET_X)
+                            } else 0.0,
+                            glassLargeFolder2x2BgOffsetY = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_2X2_BG_OFFSET_Y)
                             } else 0.0,
                             glassLargeFolder1x2BgOffsetX = if (glassEnabled) {
                                 dp(ConfigSchema.Glass.LARGE_FOLDER_1X2_BG_OFFSET_X)
@@ -627,8 +650,35 @@ data class Os4MainScreenOptions(
                             glassLargeFolder1x2BgOffsetY = if (glassEnabled) {
                                 dp(ConfigSchema.Glass.LARGE_FOLDER_1X2_BG_OFFSET_Y)
                             } else 0.0,
-                            glassLargeFolder4x2BgOffset = if (glassEnabled) {
-                                dp(ConfigSchema.Glass.LARGE_FOLDER_4X2_BG_OFFSET)
+                            glassLargeFolder4x2BgOffsetX = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_4X2_BG_OFFSET_X)
+                            } else 0.0,
+                            glassLargeFolder4x2BgOffsetY = if (glassEnabled) {
+                                dp(ConfigSchema.Glass.LARGE_FOLDER_4X2_BG_OFFSET_Y)
+                            } else 0.0,
+                            glassWidget2x2BgOffsetX = if (glassEnabled && glassWidgets) {
+                                dp(ConfigSchema.Glass.WIDGET_2X2_BG_OFFSET_X)
+                            } else 0.0,
+                            glassWidget2x2BgOffsetY = if (glassEnabled && glassWidgets) {
+                                dp(ConfigSchema.Glass.WIDGET_2X2_BG_OFFSET_Y)
+                            } else 0.0,
+                            glassWidget4x2BgOffsetX = if (glassEnabled && glassWidgets) {
+                                dp(ConfigSchema.Glass.WIDGET_4X2_BG_OFFSET_X)
+                            } else 0.0,
+                            glassWidget4x2BgOffsetY = if (glassEnabled && glassWidgets) {
+                                dp(ConfigSchema.Glass.WIDGET_4X2_BG_OFFSET_Y)
+                            } else 0.0,
+                            glassWidget2x4BgOffsetX = if (glassEnabled && glassWidgets) {
+                                dp(ConfigSchema.Glass.WIDGET_2X4_BG_OFFSET_X)
+                            } else 0.0,
+                            glassWidget2x4BgOffsetY = if (glassEnabled && glassWidgets) {
+                                dp(ConfigSchema.Glass.WIDGET_2X4_BG_OFFSET_Y)
+                            } else 0.0,
+                            glassWidget4x4BgOffsetX = if (glassEnabled && glassWidgets) {
+                                dp(ConfigSchema.Glass.WIDGET_4X4_BG_OFFSET_X)
+                            } else 0.0,
+                            glassWidget4x4BgOffsetY = if (glassEnabled && glassWidgets) {
+                                dp(ConfigSchema.Glass.WIDGET_4X4_BG_OFFSET_Y)
                             } else 0.0,
                             glassLargeFolderNativeOutline = glassLargeFolderNativeOutline,
                             widgetOverrides = widgetOverrides,
