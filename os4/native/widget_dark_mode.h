@@ -39,7 +39,6 @@ static volatile uintptr_t g_wdm_maml_start;
 static volatile uintptr_t g_wdm_maml_end;
 static volatile uintptr_t g_wdm_res_start;
 static volatile uintptr_t g_wdm_res_end;
-static int g_wdm_installed;
 static int g_wdm_hooks_count;
 static unsigned g_wdm_component_mask;
 
@@ -437,44 +436,53 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
 {
     if (!api || !api->hook || !opt) return;
     ld_wdm_set_enabled(opt->widget_force_dark_mode);
-    if (g_wdm_installed || !opt->widget_force_dark_mode) return;
-    static int g_wdm_attempted;
-    if (g_wdm_attempted && (!lib || !lib->elf_base)) return;
-    if (lib && lib->elf_base) g_wdm_attempted = 1;
+    if (!opt->widget_force_dark_mode) return;
 
-    /* 1. MAML SDK + AppWidget Resources Configuration_get/set_ui_mode hooks */
+    /* 1. MAML SDK + AppWidget Resources Configuration_get/set_ui_mode hooks (idempotent via g_orig_wdm_*). */
     ld_wdm_refresh_maml_range();
-    int maml_ok = 0, res_gen_ok = 0, res_cfg_ok = 0;
-    void *cfg_fn = ld_wdm_find_dynsym("libhyper_os_app_public.so", "Configuration_get_ui_mode");
-    void *set_fn = ld_wdm_find_dynsym("libhyper_os_app_public.so", "Configuration_set_ui_mode");
-    if (!cfg_fn) cfg_fn = dlsym(RTLD_DEFAULT, "Configuration_get_ui_mode");
-    if (!set_fn) set_fn = dlsym(RTLD_DEFAULT, "Configuration_set_ui_mode");
-    if (set_fn) {
-        g_wdm_cfg_set_ui_mode = (void (*)(void *, int))set_fn;
+    int maml_ok = (g_orig_wdm_cfg_get_ui_mode != NULL) ? 1 : 0;
+    int res_gen_ok = (g_orig_wdm_res_gen_pkg != NULL) ? 1 : 0;
+    int res_cfg_ok = (g_orig_wdm_res_with_cfg != NULL) ? 1 : 0;
+    if (!g_wdm_cfg_set_ui_mode) {
+        void *set_fn = ld_wdm_find_dynsym("libhyper_os_app_public.so", "Configuration_set_ui_mode");
+        if (!set_fn) set_fn = dlsym(RTLD_DEFAULT, "Configuration_set_ui_mode");
+        if (set_fn) g_wdm_cfg_set_ui_mode = (void (*)(void *, int))set_fn;
     }
-    if (cfg_fn) {
-        if (api->hook(cfg_fn, (void *)repl_wdm_configuration_get_ui_mode,
+    if (!maml_ok) {
+        void *cfg_fn = ld_wdm_find_dynsym("libhyper_os_app_public.so", "Configuration_get_ui_mode");
+        if (!cfg_fn) cfg_fn = dlsym(RTLD_DEFAULT, "Configuration_get_ui_mode");
+        if (cfg_fn &&
+            api->hook(cfg_fn, (void *)repl_wdm_configuration_get_ui_mode,
                       (void **)&g_orig_wdm_cfg_get_ui_mode) == 0 &&
             g_orig_wdm_cfg_get_ui_mode) {
             maml_ok = 1;
         }
     }
     if (maml_ok && g_wdm_cfg_set_ui_mode) {
-        void *gen_fn = ld_wdm_find_dynsym("libhyper_os_resources_public.so", "Resources_generate_from_pkg_name");
-        void *wcfg_fn = ld_wdm_find_dynsym("libhyper_os_resources_public.so", "Resources_with_configuration");
-        if (gen_fn && api->hook(gen_fn, (void *)repl_wdm_res_gen_pkg,
-                                &g_orig_wdm_res_gen_pkg) == 0 && g_orig_wdm_res_gen_pkg) {
-            res_gen_ok = 1;
+        if (!res_gen_ok) {
+            void *gen_fn = ld_wdm_find_dynsym("libhyper_os_resources_public.so", "Resources_generate_from_pkg_name");
+            if (gen_fn && api->hook(gen_fn, (void *)repl_wdm_res_gen_pkg,
+                                    &g_orig_wdm_res_gen_pkg) == 0 && g_orig_wdm_res_gen_pkg) {
+                res_gen_ok = 1;
+            }
         }
-        if (wcfg_fn && api->hook(wcfg_fn, (void *)repl_wdm_res_with_cfg,
-                                 &g_orig_wdm_res_with_cfg) == 0 && g_orig_wdm_res_with_cfg) {
-            res_cfg_ok = 1;
+        if (!res_cfg_ok) {
+            void *wcfg_fn = ld_wdm_find_dynsym("libhyper_os_resources_public.so", "Resources_with_configuration");
+            if (wcfg_fn && api->hook(wcfg_fn, (void *)repl_wdm_res_with_cfg,
+                                     &g_orig_wdm_res_with_cfg) == 0 && g_orig_wdm_res_with_cfg) {
+                res_cfg_ok = 1;
+            }
         }
     }
 
-    /* 2, 3, 4. Dart AppWidget, RemoteCompose, and Widget Glass Material hooks */
-    int rv_ok = 0, rc_ok = 0, mat_ok = 0;
-    size_t pp_off = 0;
+    /* 2, 3, 4. Dart AppWidget, RemoteCompose, and Widget Glass Material hooks (idempotent). */
+    int rv_ok = (g_orig_wdm_resolve_brightness != NULL) ? 1 : 0;
+    int rc_ok = (g_orig_wdm_rc_theme != NULL) ? 1 : 0;
+    int mat_ok = (g_orig_wdm_mat_pad != NULL ? 1 : 0) +
+                 (g_orig_wdm_mat_phone != NULL ? 1 : 0) +
+                 (g_orig_wdm_mat_carousel != NULL ? 1 : 0);
+    int mat_expected = 0;
+    size_t pp_off = __atomic_load_n(&g_wdm_brightness_dark_pp_off, __ATOMIC_ACQUIRE);
     uintptr_t rc_hook = 0;
     uintptr_t lib_base = lib ? lib->elf_base : 0;
     if (lib_base && opt->widget_dark_mode_present) {
@@ -484,13 +492,13 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
             ? (lib_base + (uintptr_t)opt->widget_dark_mode_vaddr[1]) : 0;
         uintptr_t car_fn = opt->widget_dark_mode_vaddr[2]
             ? (lib_base + (uintptr_t)opt->widget_dark_mode_vaddr[2]) : 0;
-        if (rc_fn && executable_range(rc_fn, opt->widget_dark_mode_size[1])) {
+        if ((!pp_off || !rc_ok) && rc_fn && executable_range(rc_fn, opt->widget_dark_mode_size[1])) {
             ld_wdm_decode_rc_theme(rc_fn, opt->widget_dark_mode_size[1], &pp_off, &rc_hook);
         }
         if (pp_off) {
             __atomic_store_n(&g_wdm_brightness_dark_pp_off, pp_off, __ATOMIC_RELEASE);
         }
-        if (resolve_fn && pp_off && executable_range(resolve_fn, 16u)) {
+        if (!rv_ok && resolve_fn && pp_off && executable_range(resolve_fn, 16u)) {
             if (api->hook((void *)resolve_fn, (void *)repl_wdm_resolve_brightness,
                           &g_orig_wdm_resolve_brightness) == 0 &&
                 g_orig_wdm_resolve_brightness) {
@@ -498,7 +506,7 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
                 rv_ok = 1;
             }
         }
-        if (rc_hook && executable_range(rc_hook, 16u)) {
+        if (!rc_ok && rc_hook && executable_range(rc_hook, 16u)) {
             if (api->hook((void *)rc_hook, (void *)repl_wdm_rc_theme,
                           &g_orig_wdm_rc_theme) == 0 &&
                 g_orig_wdm_rc_theme) {
@@ -508,42 +516,51 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
         }
         if (pp_off) {
             if (opt->widget_glass_targets_present && opt->widget_glass_vaddr[1]) {
-                uint8_t rn = 0;
-                uintptr_t pad_site = ld_wdm_find_dark_cmp_site(
-                    lib_base + (uintptr_t)opt->widget_glass_vaddr[1], 0x2000u, pp_off, &rn);
-                if (pad_site) {
-                    g_wdm_mat_pad_rn = rn;
-                    if (api->hook((void *)pad_site, (void *)repl_wdm_mat_pad,
-                                  &g_orig_wdm_mat_pad) == 0 && g_orig_wdm_mat_pad) {
-                        ld_pin_code_pages_soft(pad_site, 16u);
-                        mat_ok++;
+                mat_expected++;
+                if (!g_orig_wdm_mat_pad) {
+                    uint8_t rn = 0;
+                    uintptr_t pad_site = ld_wdm_find_dark_cmp_site(
+                        lib_base + (uintptr_t)opt->widget_glass_vaddr[1], 0x2000u, pp_off, &rn);
+                    if (pad_site) {
+                        g_wdm_mat_pad_rn = rn;
+                        if (api->hook((void *)pad_site, (void *)repl_wdm_mat_pad,
+                                      &g_orig_wdm_mat_pad) == 0 && g_orig_wdm_mat_pad) {
+                            ld_pin_code_pages_soft(pad_site, 16u);
+                            mat_ok++;
+                        }
                     }
                 }
             }
             if (opt->widget_glass_targets_present && opt->widget_glass_vaddr[2]) {
-                uint8_t rn = 0;
-                uintptr_t phone_site = ld_wdm_find_dark_cmp_site(
-                    lib_base + (uintptr_t)opt->widget_glass_vaddr[2], 0x2800u, pp_off, &rn);
-                if (phone_site) {
-                    g_wdm_mat_phone_rn = rn;
-                    if (api->hook((void *)phone_site, (void *)repl_wdm_mat_phone,
-                                  &g_orig_wdm_mat_phone) == 0 && g_orig_wdm_mat_phone) {
-                        ld_pin_code_pages_soft(phone_site, 16u);
-                        mat_ok++;
+                mat_expected++;
+                if (!g_orig_wdm_mat_phone) {
+                    uint8_t rn = 0;
+                    uintptr_t phone_site = ld_wdm_find_dark_cmp_site(
+                        lib_base + (uintptr_t)opt->widget_glass_vaddr[2], 0x2800u, pp_off, &rn);
+                    if (phone_site) {
+                        g_wdm_mat_phone_rn = rn;
+                        if (api->hook((void *)phone_site, (void *)repl_wdm_mat_phone,
+                                      &g_orig_wdm_mat_phone) == 0 && g_orig_wdm_mat_phone) {
+                            ld_pin_code_pages_soft(phone_site, 16u);
+                            mat_ok++;
+                        }
                     }
                 }
             }
             if (car_fn) {
-                uint8_t rn = 0;
-                size_t car_sz = opt->widget_dark_mode_size[2] > 0x400u
-                    ? opt->widget_dark_mode_size[2] : 0x400u;
-                uintptr_t car_site = ld_wdm_find_dark_cmp_site(car_fn, car_sz, pp_off, &rn);
-                if (car_site) {
-                    g_wdm_mat_carousel_rn = rn;
-                    if (api->hook((void *)car_site, (void *)repl_wdm_mat_carousel,
-                                  &g_orig_wdm_mat_carousel) == 0 && g_orig_wdm_mat_carousel) {
-                        ld_pin_code_pages_soft(car_site, 16u);
-                        mat_ok++;
+                mat_expected++;
+                if (!g_orig_wdm_mat_carousel) {
+                    uint8_t rn = 0;
+                    size_t car_sz = opt->widget_dark_mode_size[2] > 0x400u
+                        ? opt->widget_dark_mode_size[2] : 0x400u;
+                    uintptr_t car_site = ld_wdm_find_dark_cmp_site(car_fn, car_sz, pp_off, &rn);
+                    if (car_site) {
+                        g_wdm_mat_carousel_rn = rn;
+                        if (api->hook((void *)car_site, (void *)repl_wdm_mat_carousel,
+                                      &g_orig_wdm_mat_carousel) == 0 && g_orig_wdm_mat_carousel) {
+                            ld_pin_code_pages_soft(car_site, 16u);
+                            mat_ok++;
+                        }
                     }
                 }
             }
@@ -555,18 +572,19 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
     if (res_gen_ok && res_cfg_ok) mask |= 0x02u;
     if (rv_ok) mask |= 0x04u;
     if (rc_ok) mask |= 0x08u;
-    if (mat_ok > 0) mask |= 0x10u;
+    if (mat_expected > 0 && mat_ok == mat_expected) mask |= 0x10u;
+    unsigned prev_mask = g_wdm_component_mask;
+    int prev_count = g_wdm_hooks_count;
     g_wdm_component_mask = mask;
     g_wdm_hooks_count = maml_ok + res_gen_ok + res_cfg_ok + rv_ok + rc_ok + mat_ok;
-    if (mask != 0) {
-        g_wdm_installed = 1;
+    if (mask != prev_mask || g_wdm_hooks_count != prev_count) {
+        ld_blog("widget_dark_mode installed: mask=0x%x maml=%d res=%d/%d rv=%d rc=%d mat=%d/%d pp_off=0x%zx maml=[0x%lx,0x%lx) res=[0x%lx,0x%lx)",
+                mask, maml_ok, res_gen_ok, res_cfg_ok, rv_ok, rc_ok, mat_ok, mat_expected, pp_off,
+                (unsigned long)__atomic_load_n(&g_wdm_maml_start, __ATOMIC_RELAXED),
+                (unsigned long)__atomic_load_n(&g_wdm_maml_end, __ATOMIC_RELAXED),
+                (unsigned long)__atomic_load_n(&g_wdm_res_start, __ATOMIC_RELAXED),
+                (unsigned long)__atomic_load_n(&g_wdm_res_end, __ATOMIC_RELAXED));
     }
-    ld_blog("widget_dark_mode installed: mask=0x%x maml=%d res=%d/%d rv=%d rc=%d mat=%d pp_off=0x%zx maml=[0x%lx,0x%lx) res=[0x%lx,0x%lx)",
-            mask, maml_ok, res_gen_ok, res_cfg_ok, rv_ok, rc_ok, mat_ok, pp_off,
-            (unsigned long)__atomic_load_n(&g_wdm_maml_start, __ATOMIC_RELAXED),
-            (unsigned long)__atomic_load_n(&g_wdm_maml_end, __ATOMIC_RELAXED),
-            (unsigned long)__atomic_load_n(&g_wdm_res_start, __ATOMIC_RELAXED),
-            (unsigned long)__atomic_load_n(&g_wdm_res_end, __ATOMIC_RELAXED));
 }
 
 #endif /* LIQUIDDOCK_WIDGET_DARK_MODE_H */

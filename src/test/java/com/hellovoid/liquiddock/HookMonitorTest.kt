@@ -174,9 +174,29 @@ class HookMonitorTest {
             """.trimIndent(),
         )
         val snapshotDegraded = evaluateHookMonitor(allEnabledConfig(), statusDegraded, "100.000 native_init enter pid=25282")
+        assertTrue(snapshotDegraded.patchDegraded)
         val glassDegraded = snapshotDegraded.items.first { it.id == "glass" }
-        assertEquals(HookProbeState.DEGRADED, glassDegraded.state)
-        assertEquals("代码页校验异常 (9/10)", glassDegraded.detail)
+        assertEquals(HookProbeState.ACTIVE, glassDegraded.state)
+
+        val statusPartialWdm = parseStatusKeyValues(
+            """
+            pid=25282
+            widget_dark_mode=1
+            widget_dark_mode_hooks=1
+            widget_dark_mode_mask=1
+            patch_total=10
+            patch_intact=10
+            """.trimIndent(),
+        )
+        val snapshotPartial = evaluateHookMonitor(
+            allEnabledConfig().copy(widgetDarkModeEnabled = true),
+            statusPartialWdm,
+            "100.000 native_init enter pid=25282",
+        )
+        val wdmItem = snapshotPartial.items.first { it.id == "widget_dark_mode" }
+        assertEquals(HookProbeState.DEGRADED, wdmItem.state)
+        assertEquals(1, snapshotPartial.degradedCount)
+        assertEquals("部分生效 (MAML)", wdmItem.detail)
     }
 
     @Test

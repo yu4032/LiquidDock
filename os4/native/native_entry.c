@@ -895,6 +895,7 @@ static void install_grid_hook(const struct native_api *api) {
         ld_divider_paint_install(api, &divider_lib);
     if (((g_grid_cols > 0 && g_grid_rows > 0) || g_home_options.icon_size_enabled
             || g_home_options.big_folder_enabled || g_home_options.widget_1x1_to_2x2_enabled
+            || g_home_options.folder_swipe_page_enabled || g_home_options.widget_force_dark_mode
             || g_home_options.folder_grid_cols > 0 || g_home_options.folder_grid_rows > 0
             || g_home_options.dock.enabled || g_home_options.ws.dock_custom
             || g_home_options.dock_icon_size_percent != 100

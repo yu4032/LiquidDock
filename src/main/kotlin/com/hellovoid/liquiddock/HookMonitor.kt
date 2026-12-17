@@ -166,6 +166,7 @@ data class HookMonitorSnapshot(
 ) {
     val enabledCount: Int get() = items.count { it.state != HookProbeState.DISABLED }
     val activeCount: Int get() = items.count { it.state == HookProbeState.ACTIVE }
+    val degradedCount: Int get() = items.count { it.state == HookProbeState.DEGRADED }
     val pendingRestartCount: Int get() = items.count { it.state == HookProbeState.PENDING_RESTART }
     val missingCount: Int get() = items.count { it.state == HookProbeState.MISSING }
     val disabledCount: Int get() = items.count { it.state == HookProbeState.DISABLED }
@@ -175,7 +176,7 @@ data class HookMonitorSnapshot(
 private val PAD_BYPASS_REGEX = Regex("""OS4 big folder Pad bypass installed: patched=(\d+)""")
 private val WIDGET_1X1_MENU_REGEX = Regex("""OS4 widget 1x1<->2x2 menu installed=(\d+)/(\d+)""")
 private val FOLDER_SWIPE_REGEX = Regex("""folder_swipe_page: installed (\d+)/(\d+) hooks""")
-private val WIDGET_DARK_REGEX = Regex("""widget_dark_mode installed: maml=(\d) res=(\d)/(\d) rv=(\d) rc=(\d) mat=(\d)""")
+private val WIDGET_DARK_REGEX = Regex("""widget_dark_mode installed: (?:mask=0x[0-9a-fA-F]+ )?maml=(\d) res=(\d)/(\d) rv=(\d) rc=(\d) mat=(\d)(?:/\d)?""")
 private val BOOT_PID_REGEX = Regex("""native_init enter pid=(\d+)""")
 
 internal fun parseStatusKeyValues(text: String): Map<String, String> {
@@ -236,7 +237,7 @@ internal fun evaluateHookMonitor(
         !config.masterEnabled -> HookProbeState.PAUSED
         !enabled -> HookProbeState.DISABLED
         stale -> HookProbeState.MISSING
-        hooked && (patchDegraded || partial) -> HookProbeState.DEGRADED
+        hooked && partial -> HookProbeState.DEGRADED
         hooked -> HookProbeState.ACTIVE
         pendingRestart -> HookProbeState.PENDING_RESTART
         else -> HookProbeState.MISSING
@@ -258,7 +259,7 @@ internal fun evaluateHookMonitor(
         val state = resolve(enabled, hooked, isStale, pendingRestart = bootDisabled, partial = partial)
         val detail = when (state) {
             HookProbeState.ACTIVE -> activeDetailOverride ?: "Hook 已生效"
-            HookProbeState.DEGRADED -> if (patchDegraded) activeDetail else (activeDetailOverride ?: "部分 Hook 未生效")
+            HookProbeState.DEGRADED -> activeDetailOverride ?: "部分 Hook 未生效"
             HookProbeState.PENDING_RESTART -> "新开启，重启桌面后生效"
             HookProbeState.DISABLED -> "开关未开启"
             HookProbeState.PAUSED -> "总开关已暂停"
@@ -557,7 +558,7 @@ fun HookMonitorCard(
     val snap = snapshot
     val scheme = MiuixTheme.colorScheme
     val needsRestart = snap != null && masterEnabled &&
-        (snap.pendingRestartCount > 0 || snap.missingCount > 0 || snap.safeModeActive)
+        (snap.pendingRestartCount > 0 || snap.missingCount > 0 || snap.degradedCount > 0 || snap.patchDegraded || snap.safeModeActive)
 
     ModernSurface(modifier = modifier) {
         Column(
@@ -598,21 +599,32 @@ fun HookMonitorCard(
                         snap.safeModeActive -> "安全模式已触发，本次启动已跳过全部 Native Hook"
                         !snap.hasStatusFile && snap.activeCount == 0 ->
                             "暂未读取到状态文件，请重启桌面后刷新"
-                        snap.missingCount == 0 && snap.pendingRestartCount == 0 ->
+                        snap.patchDegraded ->
+                            "代码页校验异常 (${snap.patchIntact}/${snap.patchTotal})，建议重启桌面"
+                        snap.missingCount == 0 && snap.pendingRestartCount == 0 && snap.degradedCount == 0 ->
                             "Hook 全部就绪 (${snap.activeCount}/${snap.enabledCount})"
+                        snap.missingCount == 0 && snap.pendingRestartCount == 0 ->
+                            "Hook 已生效 ${snap.activeCount}/${snap.enabledCount}，${snap.degradedCount} 项部分失效"
                         snap.missingCount == 0 ->
-                            "Hook 已就绪 (${snap.activeCount}/${snap.enabledCount})，${snap.pendingRestartCount} 项需重启桌面生效"
-                        snap.pendingRestartCount > 0 ->
-                            "Hook 已生效 ${snap.activeCount}/${snap.enabledCount}，${snap.pendingRestartCount} 项待重启，${snap.missingCount} 项异常"
+                            buildString {
+                                append("Hook 已生效 ${snap.activeCount}/${snap.enabledCount}")
+                                if (snap.degradedCount > 0) append("，${snap.degradedCount} 项部分失效")
+                                append("，${snap.pendingRestartCount} 项待重启")
+                            }
                         else ->
-                            "Hook 已生效 ${snap.activeCount}/${snap.enabledCount}，${snap.missingCount} 项异常"
+                            buildString {
+                                append("Hook 已生效 ${snap.activeCount}/${snap.enabledCount}")
+                                if (snap.degradedCount > 0) append("，${snap.degradedCount} 项部分失效")
+                                if (snap.pendingRestartCount > 0) append("，${snap.pendingRestartCount} 项待重启")
+                                append("，${snap.missingCount} 项异常")
+                            }
                     }
                     Text(
                         text = summaryText,
                         fontSize = 12.sp,
                         color = when {
                             snap?.safeModeActive == true -> Color(0xFFDC2626)
-                            snap != null && (snap.missingCount > 0 || snap.pendingRestartCount > 0) && masterEnabled ->
+                            snap != null && (snap.missingCount > 0 || snap.pendingRestartCount > 0 || snap.degradedCount > 0 || snap.patchDegraded) && masterEnabled ->
                                 Color(0xFFD97706)
                             else -> scheme.onSurfaceVariantSummary
                         },

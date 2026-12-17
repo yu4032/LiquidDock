@@ -822,6 +822,7 @@ __attribute__((used)) static void ld_fsp_on_pointer_event(struct ld_dart_context
                     int dir = (dx < 0.0) ? 1 : -1;
                     int next = f->current_page + dir;
                     if (next >= 0 && next < f->page_count) {
+                        int prev_page = f->current_page;
                         f->current_page = next;
                         g_fsp_anim_in_flip = 1;
                         g_fsp_anim_flip_dir = dir;
@@ -831,6 +832,7 @@ __attribute__((used)) static void ld_fsp_on_pointer_event(struct ld_dart_context
                             ld_blog("folder_swipe_page: folder=%lld flipped page -> %d/%d (dx=%.1f)",
                                     (long long)fid, next + 1, f->page_count, dx);
                         } else {
+                            f->current_page = prev_page;
                             g_fsp_anim_in_flip = 0;
                         }
                     }
@@ -966,9 +968,11 @@ LD_DART_ROUTED_OBSERVER(repl_fsp_handle_pointer, ld_fsp_on_pointer_event)
 
 static void ld_folder_swipe_page_install(const struct native_api *api, const ld_lib_info *lib)
 {
-    __atomic_store_n(&g_fsp_enabled, g_home_options.folder_swipe_page_enabled ? 1 : 0, __ATOMIC_RELEASE);
+    if (!g_home_options.folder_swipe_page_enabled) {
+        __atomic_store_n(&g_fsp_enabled, 0, __ATOMIC_RELEASE);
+        return;
+    }
     if (g_fsp_installed || !api || !api->hook || !lib) return;
-    if (!g_home_options.folder_swipe_page_enabled) return;
     if (!g_home_options.folder_swipe_page_present) {
         ld_blog("folder_swipe_page: skipped (targets not published)");
         return;
@@ -1054,58 +1058,81 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
     int req_total = 0, req_ok = 0;
     for (size_t i = 0; i < sizeof hooks / sizeof *hooks; i++) {
         if (hooks[i].required) req_total++;
-        if (api->hook((void *)hooks[i].fn, hooks[i].repl, hooks[i].orig) == 0 && *hooks[i].orig) {
+        if (*hooks[i].orig) {
+            ok++;
+            if (hooks[i].required) req_ok++;
+        } else if (api->hook((void *)hooks[i].fn, hooks[i].repl, hooks[i].orig) == 0 && *hooks[i].orig) {
             ld_pin_code_pages_soft(hooks[i].fn, 16u);
             ok++;
             if (hooks[i].required) req_ok++;
         }
     }
+    int idx_ok = 0;
     uintptr_t direct_idx_site = ld_fsp_find_direct_idx_site(fns[0], g_home_options.folder_swipe_page_size[0]);
-    if (direct_idx_site &&
-        api->hook((void *)direct_idx_site, (void *)repl_fsp_direct_idx, &g_orig_fsp_direct_idx) == 0 &&
-        g_orig_fsp_direct_idx) {
-        ld_pin_code_pages_soft(direct_idx_site, 16u);
-        ok++;
+    if (direct_idx_site) {
+        req_total++;
+        if (g_orig_fsp_direct_idx) {
+            ok++; req_ok++; idx_ok++;
+        } else if (api->hook((void *)direct_idx_site, (void *)repl_fsp_direct_idx, &g_orig_fsp_direct_idx) == 0 &&
+                   g_orig_fsp_direct_idx) {
+            ld_pin_code_pages_soft(direct_idx_site, 16u);
+            ok++; req_ok++; idx_ok++;
+        }
     }
     uintptr_t inline_idx_site = ld_fsp_find_inline_idx_site(fns[0], g_home_options.folder_swipe_page_size[0]);
-    if (inline_idx_site &&
-        api->hook((void *)inline_idx_site, (void *)repl_fsp_inline_idx, &g_orig_fsp_inline_idx) == 0 &&
-        g_orig_fsp_inline_idx) {
-        ld_pin_code_pages_soft(inline_idx_site, 16u);
-        ok++;
+    if (inline_idx_site) {
+        req_total++;
+        if (g_orig_fsp_inline_idx) {
+            ok++; req_ok++; idx_ok++;
+        } else if (api->hook((void *)inline_idx_site, (void *)repl_fsp_inline_idx, &g_orig_fsp_inline_idx) == 0 &&
+                   g_orig_fsp_inline_idx) {
+            ld_pin_code_pages_soft(inline_idx_site, 16u);
+            ok++; req_ok++; idx_ok++;
+        }
     }
     uintptr_t inline_idx2_site = ld_fsp_find_inline_idx2_site(fns[0], g_home_options.folder_swipe_page_size[0]);
-    if (inline_idx2_site &&
-        api->hook((void *)inline_idx2_site, (void *)repl_fsp_inline_idx2, &g_orig_fsp_inline_idx2) == 0 &&
-        g_orig_fsp_inline_idx2) {
-        ld_pin_code_pages_soft(inline_idx2_site, 16u);
-        ok++;
+    if (inline_idx2_site) {
+        req_total++;
+        if (g_orig_fsp_inline_idx2) {
+            ok++; req_ok++; idx_ok++;
+        } else if (api->hook((void *)inline_idx2_site, (void *)repl_fsp_inline_idx2, &g_orig_fsp_inline_idx2) == 0 &&
+                   g_orig_fsp_inline_idx2) {
+            ld_pin_code_pages_soft(inline_idx2_site, 16u);
+            ok++; req_ok++; idx_ok++;
+        }
     }
     uintptr_t anim_tx_site = ld_fsp_find_anim_target_x_site(fns[15], g_home_options.folder_swipe_page_size[15]);
-    if (anim_tx_site &&
-        api->hook((void *)anim_tx_site, (void *)repl_fsp_anim_target_x, &g_orig_fsp_anim_target_x) == 0 &&
-        g_orig_fsp_anim_target_x) {
-        ld_pin_code_pages_soft(anim_tx_site, 16u);
-        ok++;
+    if (anim_tx_site) {
+        if (g_orig_fsp_anim_target_x) {
+            ok++;
+        } else if (api->hook((void *)anim_tx_site, (void *)repl_fsp_anim_target_x, &g_orig_fsp_anim_target_x) == 0 &&
+                   g_orig_fsp_anim_target_x) {
+            ld_pin_code_pages_soft(anim_tx_site, 16u);
+            ok++;
+        }
     }
     uintptr_t anim_a_join = 0, anim_a_alloc = 0;
     int32_t anim_a_ctx_fp = 0;
     if (ld_fsp_find_anim_alpha_sites(fns[15], g_home_options.folder_swipe_page_size[15],
-                                     &anim_a_join, &anim_a_alloc, &anim_a_ctx_fp) &&
-        api->hook((void *)anim_a_join, (void *)repl_fsp_anim_alpha_join, &g_orig_fsp_anim_alpha_join) == 0 &&
-        g_orig_fsp_anim_alpha_join) {
+                                     &anim_a_join, &anim_a_alloc, &anim_a_ctx_fp)) {
         g_fn_fsp_alpha_alloc = anim_a_alloc;
         g_fsp_alpha_ctx_fp_off = anim_a_ctx_fp;
-        ld_pin_code_pages_soft(anim_a_join, 16u);
-        ok++;
+        if (g_orig_fsp_anim_alpha_join) {
+            ok++;
+        } else if (api->hook((void *)anim_a_join, (void *)repl_fsp_anim_alpha_join, &g_orig_fsp_anim_alpha_join) == 0 &&
+                   g_orig_fsp_anim_alpha_join) {
+            ld_pin_code_pages_soft(anim_a_join, 16u);
+            ok++;
+        }
     }
-    /* Decode _hasEmptySlotWithZeroAlpha: BL inside _animToNormalState targeting a
-     * libapp.so function whose boolean return value is immediately tested by a branch. */
+    /* Decode _hasEmptySlotWithZeroAlpha: require a unique BL inside _animToNormalState
+     * whose target is in libapp.so and whose boolean return is tested within 6 insns. */
     uintptr_t fn_has_empty = 0;
     {
         const uint32_t *wa = (const uint32_t *)fns[13];
         size_t total_na = g_home_options.folder_swipe_page_size[13] / 4u;
         size_t na = total_na > 20u ? 20u : total_na;
+        int cand_count = 0;
         for (size_t i = 0; i < na; i++) {
             uintptr_t tgt = ld_fsp_decode_bl(fns[13] + i * 4u, wa[i]);
             if (!tgt || tgt < lib->elf_base || !executable_range(tgt, 0x30u)) continue;
@@ -1121,27 +1148,35 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
             }
             if (has_bool_branch) {
                 fn_has_empty = tgt;
-                break;
+                cand_count++;
             }
         }
+        if (cand_count != 1) fn_has_empty = 0;
     }
-    if (fn_has_empty &&
-        api->hook((void *)fn_has_empty, (void *)repl_fsp_has_empty_slot, &g_orig_fsp_has_empty_slot) == 0 &&
-        g_orig_fsp_has_empty_slot) {
-        ld_pin_code_pages_soft(fn_has_empty, 16u);
-        ok++;
+    if (fn_has_empty) {
+        if (g_orig_fsp_has_empty_slot) {
+            ok++;
+        } else if (api->hook((void *)fn_has_empty, (void *)repl_fsp_has_empty_slot, &g_orig_fsp_has_empty_slot) == 0 &&
+                   g_orig_fsp_has_empty_slot) {
+            ld_pin_code_pages_soft(fn_has_empty, 16u);
+            ok++;
+        }
     }
     uintptr_t clip_rect_site = ld_fsp_find_clip_rect_site(fns[19], g_home_options.folder_swipe_page_size[19]);
-    if (clip_rect_site &&
-        api->hook((void *)clip_rect_site, (void *)repl_fsp_clip_rect, &g_orig_fsp_clip_rect) == 0 &&
-        g_orig_fsp_clip_rect) {
-        ld_pin_code_pages_soft(clip_rect_site, 16u);
-        ok++;
+    if (clip_rect_site) {
+        if (g_orig_fsp_clip_rect) {
+            ok++;
+        } else if (api->hook((void *)clip_rect_site, (void *)repl_fsp_clip_rect, &g_orig_fsp_clip_rect) == 0 &&
+                   g_orig_fsp_clip_rect) {
+            ld_pin_code_pages_soft(clip_rect_site, 16u);
+            ok++;
+        }
     }
     g_fsp_hooks_count = ok;
-    g_fsp_core_ok = (req_ok == req_total && req_total > 0) ? 1 : 0;
+    g_fsp_core_ok = (req_ok == req_total && req_total > 0 && idx_ok > 0) ? 1 : 0;
     if (g_fsp_core_ok) {
         g_fsp_installed = 1;
+        __atomic_store_n(&g_fsp_enabled, 1, __ATOMIC_RELEASE);
     } else {
         __atomic_store_n(&g_fsp_enabled, 0, __ATOMIC_RELEASE);
     }

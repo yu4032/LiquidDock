@@ -77,7 +77,7 @@ static void ld_write_hook_status(void) {
     int workstation_ok = ws_hooks > 0 ? 1 : 0;
     int folder_swipe_ok = (g_fsp_installed && g_fsp_core_ok) ? 1 : 0;
     unsigned widget_dark_mask = g_wdm_component_mask;
-    int widget_dark_ok = (g_wdm_installed && widget_dark_mask != 0) ? 1 : 0;
+    int widget_dark_ok = (widget_dark_mask != 0) ? 1 : 0;
 
     int boot_glass = (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) ? 1 : 0;
     int boot_glass_icons = (boot_glass && g_home_options.glass_icons) ? 1 : 0;
