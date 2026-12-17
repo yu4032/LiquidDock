@@ -22,8 +22,9 @@ struct ld_pin_patch_site {
 static unsigned g_pin_locked_count = 0;
 static unsigned g_pin_enomem_count = 0;
 static unsigned g_pin_failed_count = 0;
+static unsigned g_pin_heal_count = 0;
 static pthread_mutex_t g_pin_sites_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct ld_pin_patch_site g_pin_sites[256];
+static struct ld_pin_patch_site g_pin_sites[512];
 static unsigned g_pin_site_count = 0;
 
 /* Inline hooks modify MAP_PRIVATE file-backed executable pages. Discarding
@@ -134,5 +135,89 @@ static inline void ld_verify_hook_sites(unsigned *out_total, unsigned *out_intac
     pthread_mutex_unlock(&g_pin_sites_lock);
     if (out_total) *out_total = total;
     if (out_intact) *out_intact = intact;
+}
+
+/* Lock-free fast check: returns 1 if every recorded hook/patch site still matches
+ * its installed machine words, 0 if at least one site was reverted (e.g. by
+ * external process_madvise(MADV_DONTNEED) / mimd / /proc/pid/reclaim). */
+static inline int ld_all_hook_sites_intact_lockfree(void) {
+    unsigned cnt = __atomic_load_n(&g_pin_site_count, __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; i < cnt; ++i) {
+        uintptr_t site = g_pin_sites[i].site;
+        uint8_t n = g_pin_sites[i].n_words;
+        if (!site || n == 0 || n > 4u) continue;
+        const volatile uint32_t *words = (const volatile uint32_t *)site;
+        for (uint8_t k = 0; k < n; ++k) {
+            if (words[k] != g_pin_sites[i].words[k]) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* Re-apply any recorded hook/patch sites whose file-backed COW code page was
+ * discarded back to stock APK bytes. Trampolines live in anonymous RWX memory
+ * and remain intact, so restoring the 4..16-byte entry patch immediately
+ * re-attaches the hook. Writes words in reverse order (n-1 down to 0) so on
+ * AArch64 the 64-bit target literal is committed before the entry branch. */
+static inline unsigned ld_heal_hook_sites(unsigned *out_total, unsigned *out_failed) {
+    if (ld_all_hook_sites_intact_lockfree()) {
+        if (out_total) *out_total = __atomic_load_n(&g_pin_site_count, __ATOMIC_ACQUIRE);
+        if (out_failed) *out_failed = 0;
+        return 0;
+    }
+    long raw_page = sysconf(_SC_PAGESIZE);
+    uintptr_t page = (raw_page > 0 && (raw_page & (raw_page - 1)) == 0)
+                         ? (uintptr_t)raw_page : 4096u;
+    uintptr_t mask = ~(page - 1u);
+
+    unsigned healed = 0, failed = 0, total = 0;
+    pthread_mutex_lock(&g_pin_sites_lock);
+    total = g_pin_site_count;
+    for (unsigned i = 0; i < g_pin_site_count; ++i) {
+        uintptr_t site = g_pin_sites[i].site;
+        uint8_t n = g_pin_sites[i].n_words;
+        if (!site || n == 0 || n > 4u) continue;
+        volatile uint32_t *words = (volatile uint32_t *)site;
+        int mismatch = 0;
+        for (uint8_t k = 0; k < n; ++k) {
+            if (words[k] != g_pin_sites[i].words[k]) {
+                mismatch = 1;
+                break;
+            }
+        }
+        if (!mismatch) continue;
+
+        size_t byte_len = (size_t)n * 4u;
+        uintptr_t page_start = site & mask;
+        uintptr_t page_end = (site + byte_len + page - 1u) & mask;
+        size_t span = (size_t)(page_end - page_start);
+        if (msync((void *)page_start, span, MS_ASYNC) != 0 && errno == ENOMEM) {
+            ++failed;
+            continue;
+        }
+        if (mprotect((void *)page_start, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            ++failed;
+            continue;
+        }
+        for (int k = (int)n - 1; k >= 0; --k) {
+            if (k == 0 && n > 1u) {
+                __atomic_thread_fence(__ATOMIC_RELEASE);
+            }
+            __atomic_store_n((uint32_t *)(site + (uintptr_t)k * 4u),
+                             g_pin_sites[i].words[k], __ATOMIC_RELAXED);
+        }
+        __builtin___clear_cache((char *)site, (char *)(site + byte_len));
+        (void)mprotect((void *)page_start, span, PROT_READ | PROT_EXEC);
+        ++healed;
+    }
+    pthread_mutex_unlock(&g_pin_sites_lock);
+    if (healed > 0) {
+        __atomic_fetch_add(&g_pin_heal_count, healed, __ATOMIC_RELAXED);
+    }
+    if (out_total) *out_total = total;
+    if (out_failed) *out_failed = failed;
+    return healed;
 }
 #endif

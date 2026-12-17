@@ -1133,6 +1133,7 @@ static void repl_make_tinted_from_base(ld_sp_t *sret, void *ctx, const ld_sp_t *
 
 static uint8_t repl_glass_contents_render(void *self, const void *ctx, const void *entity, void *pass)
 {
+    ld_heal_hook_sites_throttled("render");
     uintptr_t prev = g_tls_glass_contents;
     int prev_sharp = g_tls_bound_sharp_tex;
     float prev_pad_px = g_tls_expand_pad_px;
@@ -1810,6 +1811,7 @@ static void ld_soft_glass_corner_install(const struct native_api *api, int enabl
         void *rbak = NULL;
         if (api->hook((void *)render_addr, (void *)repl_glass_contents_render, &rbak) == 0 && rbak) {
             g_orig_glass_contents_render = (uint8_t (*)(void *, const void *, const void *, void *))rbak;
+            ld_pin_code_pages_soft(render_addr, 16);
         } else {
             r1 = -1;
         }
@@ -1932,6 +1934,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
             r1 = g_orig_glass_contents_render ? 0
                 : api->hook((void *)render_addr, (void *)repl_glass_contents_render,
                             (void **)&g_orig_glass_contents_render);
+            if (r1 == 0) ld_pin_code_pages_soft(render_addr, 16);
         }
         if (mask_addr) {
             m1 = g_orig_bind_mask_tex ? 0

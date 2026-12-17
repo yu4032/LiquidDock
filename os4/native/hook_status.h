@@ -44,6 +44,7 @@ static void ld_write_hook_status(void) {
     unsigned pin_locked = __atomic_load_n(&g_pin_locked_count, __ATOMIC_RELAXED);
     unsigned pin_enomem = __atomic_load_n(&g_pin_enomem_count, __ATOMIC_RELAXED);
     unsigned pin_failed = __atomic_load_n(&g_pin_failed_count, __ATOMIC_RELAXED);
+    unsigned patch_healed = __atomic_load_n(&g_pin_heal_count, __ATOMIC_RELAXED);
     int glass_ok = g_os4_glass_installed ? 1 : 0;
     int icons_ok = g_icon_glass_installed ? 1 : 0;
     int radius_ok = (g_icon_glass_radius_installed && g_getstream_add_rt != 0) ? 1 : 0;
@@ -102,6 +103,7 @@ static void ld_write_hook_status(void) {
             "pin_failed=%u\n"
             "patch_total=%u\n"
             "patch_intact=%u\n"
+            "patch_healed=%u\n"
             "glass=%d\n"
             "glass_icons=%d\n"
             "glass_icon_radius=%d\n"
@@ -148,7 +150,7 @@ static void ld_write_hook_status(void) {
             "boot_widget_dark_mode=%d\n",
             (int)getpid(), starttime,
             pin_locked, pin_enomem, pin_failed,
-            patch_total, patch_intact,
+            patch_total, patch_intact, patch_healed,
             glass_ok, icons_ok, radius_ok, widgets_ok,
             grid_ok, dock_ok, divider_ok, recents_ok,
             home_icons_ok, home_margins_ok, home_margins_state,
