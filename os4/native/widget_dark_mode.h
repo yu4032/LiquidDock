@@ -41,6 +41,7 @@ static volatile uintptr_t g_wdm_res_start;
 static volatile uintptr_t g_wdm_res_end;
 static int g_wdm_hooks_count;
 static unsigned g_wdm_component_mask;
+static int g_wdm_mat_expected;
 
 struct ld_wdm_phdr_ctx {
     uintptr_t maml_start;
@@ -567,19 +568,20 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
         }
     }
 
+    if (mat_expected > 0) g_wdm_mat_expected = mat_expected;
     unsigned mask = 0;
     if (maml_ok) mask |= 0x01u;
     if (res_gen_ok && res_cfg_ok) mask |= 0x02u;
     if (rv_ok) mask |= 0x04u;
     if (rc_ok) mask |= 0x08u;
-    if (mat_expected > 0 && mat_ok == mat_expected) mask |= 0x10u;
+    if (g_wdm_mat_expected > 0 && mat_ok == g_wdm_mat_expected) mask |= 0x10u;
     unsigned prev_mask = g_wdm_component_mask;
     int prev_count = g_wdm_hooks_count;
     g_wdm_component_mask = mask;
     g_wdm_hooks_count = maml_ok + res_gen_ok + res_cfg_ok + rv_ok + rc_ok + mat_ok;
     if (mask != prev_mask || g_wdm_hooks_count != prev_count) {
         ld_blog("widget_dark_mode installed: mask=0x%x maml=%d res=%d/%d rv=%d rc=%d mat=%d/%d pp_off=0x%zx maml=[0x%lx,0x%lx) res=[0x%lx,0x%lx)",
-                mask, maml_ok, res_gen_ok, res_cfg_ok, rv_ok, rc_ok, mat_ok, mat_expected, pp_off,
+                mask, maml_ok, res_gen_ok, res_cfg_ok, rv_ok, rc_ok, mat_ok, g_wdm_mat_expected, pp_off,
                 (unsigned long)__atomic_load_n(&g_wdm_maml_start, __ATOMIC_RELAXED),
                 (unsigned long)__atomic_load_n(&g_wdm_maml_end, __ATOMIC_RELAXED),
                 (unsigned long)__atomic_load_n(&g_wdm_res_start, __ATOMIC_RELAXED),

@@ -961,10 +961,20 @@ LD_DART_OBSERVER(repl_fsp_anim_target_x, ld_fsp_pre_anim_target_x, g_orig_fsp_an
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fsp_stack_paint, ld_fsp_pre_stack_paint, ld_fsp_post_stack_paint, g_orig_fsp_stack_paint)
 LD_DART_OBSERVER(repl_fsp_clip_rect, ld_fsp_on_clip_rect, g_orig_fsp_clip_rect)
 LD_DART_ROUTED_OBSERVER(repl_fsp_anim_alpha_join, ld_fsp_on_anim_alpha_join)
-LD_DART_ROUTED_OBSERVER(repl_fsp_has_empty_slot, ld_fsp_on_has_empty_slot)
 LD_DART_ROUTED_OBSERVER(repl_fsp_value_to, ld_fsp_on_value_to)
 LD_DART_ROUTED_OBSERVER(repl_fsp_anim_reset, ld_fsp_on_anim_reset)
 LD_DART_ROUTED_OBSERVER(repl_fsp_handle_pointer, ld_fsp_on_pointer_event)
+
+static struct {
+    int resolved;
+    uintptr_t fns[23];
+    uintptr_t direct_idx_site;
+    uintptr_t inline_idx_site;
+    uintptr_t inline_idx2_site;
+    uintptr_t anim_tx_site;
+    uintptr_t anim_a_join;
+    uintptr_t clip_rect_site;
+} g_fsp_sites;
 
 static void ld_folder_swipe_page_install(const struct native_api *api, const ld_lib_info *lib)
 {
@@ -978,67 +988,88 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
         return;
     }
 
-    uintptr_t fns[23] = {0};
-    for (size_t i = 0; i < 20; i++) {
-        if (!ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.folder_swipe_page_vaddr[i], &fns[i]) ||
-            !executable_range(fns[i], g_home_options.folder_swipe_page_size[i])) {
-            ld_blog("folder_swipe_page: target[%zu] invalid", i);
-            return;
-        }
-    }
-    for (size_t i = 20; i < 23; i++) {
-        if (g_home_options.folder_swipe_page_vaddr[i]) {
-            uintptr_t rt = 0;
-            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.folder_swipe_page_vaddr[i], &rt) &&
-                executable_range(rt, g_home_options.folder_swipe_page_size[i])) {
-                fns[i] = rt;
+    /* Resolve and decode all target addresses and instruction sites ONCE before
+     * any api->hook() modifies machine code; re-entries reuse g_fsp_sites. */
+    if (!g_fsp_sites.resolved) {
+        uintptr_t fns[23] = {0};
+        for (size_t i = 0; i < 20; i++) {
+            if (!ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.folder_swipe_page_vaddr[i], &fns[i]) ||
+                !executable_range(fns[i], g_home_options.folder_swipe_page_size[i])) {
+                ld_blog("folder_swipe_page: target[%zu] invalid", i);
+                return;
             }
         }
+        for (size_t i = 20; i < 23; i++) {
+            if (g_home_options.folder_swipe_page_vaddr[i]) {
+                uintptr_t rt = 0;
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.folder_swipe_page_vaddr[i], &rt) &&
+                    executable_range(rt, g_home_options.folder_swipe_page_size[i])) {
+                    fns[i] = rt;
+                }
+            }
+        }
+        if (fns[20]) g_fsp_edit_editing_off = ld_fsp_decode_edit_rx_off(fns[20], g_home_options.folder_swipe_page_size[20]);
+        if (fns[21]) g_fsp_edit_quick_off = ld_fsp_decode_edit_rx_off(fns[21], g_home_options.folder_swipe_page_size[21]);
+        if (fns[22]) g_fsp_edit_menu_off = ld_fsp_decode_edit_rx_off(fns[22], g_home_options.folder_swipe_page_size[22]);
+
+        unsigned model_off = 0, strat_off = 0, predict_off = 0, pos_off = 0, ptr_off = 0;
+        uint32_t down_a = 0, down_b = 0, up_a = 0, up_b = 0, cancel_a = 0, cancel_b = 0;
+        if (!ld_fsp_decode_run_load(fns[0], g_home_options.folder_swipe_page_size[0],
+                                    fns[3], fns[11], &model_off, &strat_off) ||
+            !ld_fsp_decode_load_item_icons(fns[2], g_home_options.folder_swipe_page_size[2],
+                                           fns[0], &predict_off) ||
+            !ld_fsp_decode_pos_off(fns[7], g_home_options.folder_swipe_page_size[7], &pos_off) ||
+            !ld_fsp_decode_ptr_off(fns[8], g_home_options.folder_swipe_page_size[8], &ptr_off) ||
+            !ld_fsp_decode_pointer_cids(fns[5], g_home_options.folder_swipe_page_size[5],
+                                        &down_a, &down_b, &up_a, &up_b, &cancel_a, &cancel_b)) {
+            ld_blog("folder_swipe_page: decode failed (model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x)",
+                    model_off, strat_off, predict_off, pos_off, ptr_off);
+            return;
+        }
+
+        g_fsp_model_off = model_off;
+        g_fsp_strat_off = strat_off;
+        g_fsp_predict_off = predict_off;
+        g_fsp_pos_off = pos_off;
+        g_fsp_ptr_off = ptr_off;
+        g_fsp_cid_down_a = down_a;
+        g_fsp_cid_down_b = down_b;
+        g_fsp_cid_up_a = up_a;
+        g_fsp_cid_up_b = up_b;
+        g_fsp_cid_cancel_a = cancel_a;
+        g_fsp_cid_cancel_b = cancel_b;
+        g_fn_fsp_run_load = fns[0];
+        g_fn_fsp_cancel_pointer = fns[6];
+        g_fn_fsp_anim_normal = fns[13];
+        g_fn_fsp_value_set = fns[18];
+        ld_fsp_decode_screen_id_offsets(fns[9], g_home_options.folder_swipe_page_size[9],
+                                        &g_fsp_ws_list_off, &g_fsp_ws_idx_off,
+                                        &g_fsp_rx_list_val_off, &g_fsp_rx_int_val_off);
+        ld_fsp_decode_screen_id_offsets(fns[10], g_home_options.folder_swipe_page_size[10],
+                                        &g_fsp_lws_list_off, &g_fsp_lws_idx_off,
+                                        &g_fsp_rx_list_val_off, &g_fsp_rx_int_val_off);
+        ld_fsp_decode_getx_singl(fns[12], g_home_options.folder_swipe_page_size[12],
+                                 &g_fsp_singl_ft_off, &g_fsp_dep_off);
+        ld_fsp_decode_stack_paint(fns[19], g_home_options.folder_swipe_page_size[19]);
+
+        memcpy(g_fsp_sites.fns, fns, sizeof fns);
+        g_fsp_sites.direct_idx_site = ld_fsp_find_direct_idx_site(fns[0], g_home_options.folder_swipe_page_size[0]);
+        g_fsp_sites.inline_idx_site = ld_fsp_find_inline_idx_site(fns[0], g_home_options.folder_swipe_page_size[0]);
+        g_fsp_sites.inline_idx2_site = ld_fsp_find_inline_idx2_site(fns[0], g_home_options.folder_swipe_page_size[0]);
+        g_fsp_sites.anim_tx_site = ld_fsp_find_anim_target_x_site(fns[15], g_home_options.folder_swipe_page_size[15]);
+        uintptr_t anim_a_join = 0, anim_a_alloc = 0;
+        int32_t anim_a_ctx_fp = 0;
+        if (ld_fsp_find_anim_alpha_sites(fns[15], g_home_options.folder_swipe_page_size[15],
+                                         &anim_a_join, &anim_a_alloc, &anim_a_ctx_fp)) {
+            g_fsp_sites.anim_a_join = anim_a_join;
+            g_fn_fsp_alpha_alloc = anim_a_alloc;
+            g_fsp_alpha_ctx_fp_off = anim_a_ctx_fp;
+        }
+        g_fsp_sites.clip_rect_site = ld_fsp_find_clip_rect_site(fns[19], g_home_options.folder_swipe_page_size[19]);
+        g_fsp_sites.resolved = 1;
     }
-    if (fns[20]) g_fsp_edit_editing_off = ld_fsp_decode_edit_rx_off(fns[20], g_home_options.folder_swipe_page_size[20]);
-    if (fns[21]) g_fsp_edit_quick_off = ld_fsp_decode_edit_rx_off(fns[21], g_home_options.folder_swipe_page_size[21]);
-    if (fns[22]) g_fsp_edit_menu_off = ld_fsp_decode_edit_rx_off(fns[22], g_home_options.folder_swipe_page_size[22]);
 
-    unsigned model_off = 0, strat_off = 0, predict_off = 0, pos_off = 0, ptr_off = 0;
-    uint32_t down_a = 0, down_b = 0, up_a = 0, up_b = 0, cancel_a = 0, cancel_b = 0;
-    if (!ld_fsp_decode_run_load(fns[0], g_home_options.folder_swipe_page_size[0],
-                                fns[3], fns[11], &model_off, &strat_off) ||
-        !ld_fsp_decode_load_item_icons(fns[2], g_home_options.folder_swipe_page_size[2],
-                                       fns[0], &predict_off) ||
-        !ld_fsp_decode_pos_off(fns[7], g_home_options.folder_swipe_page_size[7], &pos_off) ||
-        !ld_fsp_decode_ptr_off(fns[8], g_home_options.folder_swipe_page_size[8], &ptr_off) ||
-        !ld_fsp_decode_pointer_cids(fns[5], g_home_options.folder_swipe_page_size[5],
-                                    &down_a, &down_b, &up_a, &up_b, &cancel_a, &cancel_b)) {
-        ld_blog("folder_swipe_page: decode failed (model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x)",
-                model_off, strat_off, predict_off, pos_off, ptr_off);
-        return;
-    }
-
-    g_fsp_model_off = model_off;
-    g_fsp_strat_off = strat_off;
-    g_fsp_predict_off = predict_off;
-    g_fsp_pos_off = pos_off;
-    g_fsp_ptr_off = ptr_off;
-    g_fsp_cid_down_a = down_a;
-    g_fsp_cid_down_b = down_b;
-    g_fsp_cid_up_a = up_a;
-    g_fsp_cid_up_b = up_b;
-    g_fsp_cid_cancel_a = cancel_a;
-    g_fsp_cid_cancel_b = cancel_b;
-    g_fn_fsp_run_load = fns[0];
-    g_fn_fsp_cancel_pointer = fns[6];
-    g_fn_fsp_anim_normal = fns[13];
-    g_fn_fsp_value_set = fns[18];
-    ld_fsp_decode_screen_id_offsets(fns[9], g_home_options.folder_swipe_page_size[9],
-                                    &g_fsp_ws_list_off, &g_fsp_ws_idx_off,
-                                    &g_fsp_rx_list_val_off, &g_fsp_rx_int_val_off);
-    ld_fsp_decode_screen_id_offsets(fns[10], g_home_options.folder_swipe_page_size[10],
-                                    &g_fsp_lws_list_off, &g_fsp_lws_idx_off,
-                                    &g_fsp_rx_list_val_off, &g_fsp_rx_int_val_off);
-    ld_fsp_decode_getx_singl(fns[12], g_home_options.folder_swipe_page_size[12],
-                             &g_fsp_singl_ft_off, &g_fsp_dep_off);
-    ld_fsp_decode_stack_paint(fns[19], g_home_options.folder_swipe_page_size[19]);
-
+    const uintptr_t *fns = g_fsp_sites.fns;
     struct { uintptr_t fn; void *repl; void **orig; int required; } hooks[] = {
         { fns[0],  (void *)repl_fsp_run_load,           &g_orig_fsp_run_load,           1 },
         { fns[1],  (void *)repl_fsp_create_view,        &g_orig_fsp_create_view,        1 },
@@ -1068,107 +1099,60 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
         }
     }
     int idx_ok = 0;
-    uintptr_t direct_idx_site = ld_fsp_find_direct_idx_site(fns[0], g_home_options.folder_swipe_page_size[0]);
-    if (direct_idx_site) {
+    if (g_fsp_sites.direct_idx_site) {
         req_total++;
         if (g_orig_fsp_direct_idx) {
             ok++; req_ok++; idx_ok++;
-        } else if (api->hook((void *)direct_idx_site, (void *)repl_fsp_direct_idx, &g_orig_fsp_direct_idx) == 0 &&
+        } else if (api->hook((void *)g_fsp_sites.direct_idx_site, (void *)repl_fsp_direct_idx, &g_orig_fsp_direct_idx) == 0 &&
                    g_orig_fsp_direct_idx) {
-            ld_pin_code_pages_soft(direct_idx_site, 16u);
+            ld_pin_code_pages_soft(g_fsp_sites.direct_idx_site, 16u);
             ok++; req_ok++; idx_ok++;
         }
     }
-    uintptr_t inline_idx_site = ld_fsp_find_inline_idx_site(fns[0], g_home_options.folder_swipe_page_size[0]);
-    if (inline_idx_site) {
+    if (g_fsp_sites.inline_idx_site) {
         req_total++;
         if (g_orig_fsp_inline_idx) {
             ok++; req_ok++; idx_ok++;
-        } else if (api->hook((void *)inline_idx_site, (void *)repl_fsp_inline_idx, &g_orig_fsp_inline_idx) == 0 &&
+        } else if (api->hook((void *)g_fsp_sites.inline_idx_site, (void *)repl_fsp_inline_idx, &g_orig_fsp_inline_idx) == 0 &&
                    g_orig_fsp_inline_idx) {
-            ld_pin_code_pages_soft(inline_idx_site, 16u);
+            ld_pin_code_pages_soft(g_fsp_sites.inline_idx_site, 16u);
             ok++; req_ok++; idx_ok++;
         }
     }
-    uintptr_t inline_idx2_site = ld_fsp_find_inline_idx2_site(fns[0], g_home_options.folder_swipe_page_size[0]);
-    if (inline_idx2_site) {
+    if (g_fsp_sites.inline_idx2_site) {
         req_total++;
         if (g_orig_fsp_inline_idx2) {
             ok++; req_ok++; idx_ok++;
-        } else if (api->hook((void *)inline_idx2_site, (void *)repl_fsp_inline_idx2, &g_orig_fsp_inline_idx2) == 0 &&
+        } else if (api->hook((void *)g_fsp_sites.inline_idx2_site, (void *)repl_fsp_inline_idx2, &g_orig_fsp_inline_idx2) == 0 &&
                    g_orig_fsp_inline_idx2) {
-            ld_pin_code_pages_soft(inline_idx2_site, 16u);
+            ld_pin_code_pages_soft(g_fsp_sites.inline_idx2_site, 16u);
             ok++; req_ok++; idx_ok++;
         }
     }
-    uintptr_t anim_tx_site = ld_fsp_find_anim_target_x_site(fns[15], g_home_options.folder_swipe_page_size[15]);
-    if (anim_tx_site) {
+    if (g_fsp_sites.anim_tx_site) {
         if (g_orig_fsp_anim_target_x) {
             ok++;
-        } else if (api->hook((void *)anim_tx_site, (void *)repl_fsp_anim_target_x, &g_orig_fsp_anim_target_x) == 0 &&
+        } else if (api->hook((void *)g_fsp_sites.anim_tx_site, (void *)repl_fsp_anim_target_x, &g_orig_fsp_anim_target_x) == 0 &&
                    g_orig_fsp_anim_target_x) {
-            ld_pin_code_pages_soft(anim_tx_site, 16u);
+            ld_pin_code_pages_soft(g_fsp_sites.anim_tx_site, 16u);
             ok++;
         }
     }
-    uintptr_t anim_a_join = 0, anim_a_alloc = 0;
-    int32_t anim_a_ctx_fp = 0;
-    if (ld_fsp_find_anim_alpha_sites(fns[15], g_home_options.folder_swipe_page_size[15],
-                                     &anim_a_join, &anim_a_alloc, &anim_a_ctx_fp)) {
-        g_fn_fsp_alpha_alloc = anim_a_alloc;
-        g_fsp_alpha_ctx_fp_off = anim_a_ctx_fp;
+    if (g_fsp_sites.anim_a_join) {
         if (g_orig_fsp_anim_alpha_join) {
             ok++;
-        } else if (api->hook((void *)anim_a_join, (void *)repl_fsp_anim_alpha_join, &g_orig_fsp_anim_alpha_join) == 0 &&
+        } else if (api->hook((void *)g_fsp_sites.anim_a_join, (void *)repl_fsp_anim_alpha_join, &g_orig_fsp_anim_alpha_join) == 0 &&
                    g_orig_fsp_anim_alpha_join) {
-            ld_pin_code_pages_soft(anim_a_join, 16u);
+            ld_pin_code_pages_soft(g_fsp_sites.anim_a_join, 16u);
             ok++;
         }
     }
-    /* Decode _hasEmptySlotWithZeroAlpha: require a unique BL inside _animToNormalState
-     * whose target is in libapp.so and whose boolean return is tested within 6 insns. */
-    uintptr_t fn_has_empty = 0;
-    {
-        const uint32_t *wa = (const uint32_t *)fns[13];
-        size_t total_na = g_home_options.folder_swipe_page_size[13] / 4u;
-        size_t na = total_na > 20u ? 20u : total_na;
-        int cand_count = 0;
-        for (size_t i = 0; i < na; i++) {
-            uintptr_t tgt = ld_fsp_decode_bl(fns[13] + i * 4u, wa[i]);
-            if (!tgt || tgt < lib->elf_base || !executable_range(tgt, 0x30u)) continue;
-            int has_bool_branch = 0;
-            for (size_t j = i + 1u; j < total_na && j <= i + 6u; j++) {
-                uint32_t ins = wa[j];
-                if ((ins & 0xff000010u) == 0x54000000u || /* B.cond */
-                    (ins & 0x7e000000u) == 0x34000000u || /* CBZ / CBNZ */
-                    (ins & 0x7e000000u) == 0x36000000u) { /* TBZ / TBNZ */
-                    has_bool_branch = 1;
-                    break;
-                }
-            }
-            if (has_bool_branch) {
-                fn_has_empty = tgt;
-                cand_count++;
-            }
-        }
-        if (cand_count != 1) fn_has_empty = 0;
-    }
-    if (fn_has_empty) {
-        if (g_orig_fsp_has_empty_slot) {
-            ok++;
-        } else if (api->hook((void *)fn_has_empty, (void *)repl_fsp_has_empty_slot, &g_orig_fsp_has_empty_slot) == 0 &&
-                   g_orig_fsp_has_empty_slot) {
-            ld_pin_code_pages_soft(fn_has_empty, 16u);
-            ok++;
-        }
-    }
-    uintptr_t clip_rect_site = ld_fsp_find_clip_rect_site(fns[19], g_home_options.folder_swipe_page_size[19]);
-    if (clip_rect_site) {
+    if (g_fsp_sites.clip_rect_site) {
         if (g_orig_fsp_clip_rect) {
             ok++;
-        } else if (api->hook((void *)clip_rect_site, (void *)repl_fsp_clip_rect, &g_orig_fsp_clip_rect) == 0 &&
+        } else if (api->hook((void *)g_fsp_sites.clip_rect_site, (void *)repl_fsp_clip_rect, &g_orig_fsp_clip_rect) == 0 &&
                    g_orig_fsp_clip_rect) {
-            ld_pin_code_pages_soft(clip_rect_site, 16u);
+            ld_pin_code_pages_soft(g_fsp_sites.clip_rect_site, 16u);
             ok++;
         }
     }
@@ -1180,13 +1164,14 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
     } else {
         __atomic_store_n(&g_fsp_enabled, 0, __ATOMIC_RELEASE);
     }
-    ld_blog("folder_swipe_page: installed %d/19 hooks (core=%d/%d model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x ws=%#x/%#x rx=%#x/%#x singl=%#x/%#x edit=%#x/%#x/%#x clip=%#x/%#x/%#x/%#x crect=%p anim=%p/%p->%p empty=%p)",
-            ok, req_ok, req_total, model_off, strat_off, predict_off, pos_off, ptr_off,
+    ld_blog("folder_swipe_page: installed %d/18 hooks (core=%d/%d model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x ws=%#x/%#x rx=%#x/%#x singl=%#x/%#x edit=%#x/%#x/%#x clip=%#x/%#x/%#x/%#x crect=%p anim=%p/%p->%p)",
+            ok, req_ok, req_total, g_fsp_model_off, g_fsp_strat_off, g_fsp_predict_off, g_fsp_pos_off, g_fsp_ptr_off,
             g_fsp_ws_list_off, g_fsp_ws_idx_off, g_fsp_rx_list_val_off, g_fsp_rx_int_val_off,
             g_fsp_singl_ft_off, g_fsp_dep_off,
             g_fsp_edit_editing_off, g_fsp_edit_quick_off, g_fsp_edit_menu_off,
             g_fsp_stack_clip_off, g_fsp_stack_ovf_off, g_fsp_box_size_off, g_fsp_clip_none_pp_off,
-            (void *)clip_rect_site, (void *)anim_tx_site, (void *)anim_a_join, (void *)anim_a_alloc, (void *)fn_has_empty);
+            (void *)g_fsp_sites.clip_rect_site, (void *)g_fsp_sites.anim_tx_site,
+            (void *)g_fsp_sites.anim_a_join, (void *)g_fn_fsp_alpha_alloc);
 }
 
 #endif /* LD_FOLDER_SWIPE_PAGE_H */

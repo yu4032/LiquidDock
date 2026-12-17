@@ -197,6 +197,15 @@ class HookMonitorTest {
         assertEquals(HookProbeState.DEGRADED, wdmItem.state)
         assertEquals(1, snapshotPartial.degradedCount)
         assertEquals("部分生效 (MAML)", wdmItem.detail)
+
+        val snapshotLogPartial = evaluateHookMonitor(
+            allEnabledConfig().copy(widgetDarkModeEnabled = true),
+            emptyMap(),
+            "100.000 native_init enter pid=25282\n100.100 widget_dark_mode installed: mask=0x1 maml=1 res=0/0 rv=0 rc=0 mat=0/3 pp_off=0x0",
+        )
+        val wdmLogItem = snapshotLogPartial.items.first { it.id == "widget_dark_mode" }
+        assertEquals(HookProbeState.DEGRADED, wdmLogItem.state)
+        assertEquals("部分生效 (MAML)", wdmLogItem.detail)
     }
 
     @Test

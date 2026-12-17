@@ -176,7 +176,7 @@ data class HookMonitorSnapshot(
 private val PAD_BYPASS_REGEX = Regex("""OS4 big folder Pad bypass installed: patched=(\d+)""")
 private val WIDGET_1X1_MENU_REGEX = Regex("""OS4 widget 1x1<->2x2 menu installed=(\d+)/(\d+)""")
 private val FOLDER_SWIPE_REGEX = Regex("""folder_swipe_page: installed (\d+)/(\d+) hooks""")
-private val WIDGET_DARK_REGEX = Regex("""widget_dark_mode installed: (?:mask=0x[0-9a-fA-F]+ )?maml=(\d) res=(\d)/(\d) rv=(\d) rc=(\d) mat=(\d)(?:/\d)?""")
+private val WIDGET_DARK_REGEX = Regex("""widget_dark_mode installed: (?:mask=0x([0-9a-fA-F]+) )?maml=(\d) res=(\d)/(\d) rv=(\d) rc=(\d) mat=(\d)(?:/\d)?""")
 private val BOOT_PID_REGEX = Regex("""native_init enter pid=(\d+)""")
 
 internal fun parseStatusKeyValues(text: String): Map<String, String> {
@@ -417,24 +417,29 @@ internal fun evaluateHookMonitor(
     val folderSwipeCount = folderSwipeHooksFromStatus
         ?: (folderSwipeMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0)
     val folderSwipeHooked = resolveHooked("folder_swipe_page") { false }
-    val folderSwipeDetail = if (folderSwipeHooked && folderSwipeCount > 0) "已生效 ($folderSwipeCount/19 个 Hook)" else null
+    val folderSwipeDetail = if (folderSwipeHooked && folderSwipeCount > 0) "已生效 ($folderSwipeCount/18 个 Hook)" else null
 
     val widgetDarkHooksFromStatus = if (!statusStale) statusMap["widget_dark_mode_hooks"]?.toIntOrNull() else null
     val widgetDarkMaskFromStatus = if (!statusStale) statusMap["widget_dark_mode_mask"]?.toIntOrNull() else null
     val widgetDarkMatch = WIDGET_DARK_REGEX.findAll(currentBootSection).lastOrNull()
+    val widgetDarkMaskFromLog = widgetDarkMatch?.groupValues?.getOrNull(1)
+        ?.takeIf { it.isNotEmpty() }?.toIntOrNull(16)
+    val widgetDarkMask = widgetDarkMaskFromStatus ?: widgetDarkMaskFromLog
     val widgetDarkCount = widgetDarkHooksFromStatus ?: widgetDarkMatch?.let { m ->
-        (1..6).sumOf { idx -> m.groupValues.getOrNull(idx)?.toIntOrNull() ?: 0 }
+        (2..7).sumOf { idx -> m.groupValues.getOrNull(idx)?.toIntOrNull() ?: 0 }
     } ?: 0
-    val widgetDarkHooked = resolveHooked("widget_dark_mode") { widgetDarkCount > 0 }
-    val widgetDarkPartial = widgetDarkHooked && widgetDarkMaskFromStatus != null &&
-        widgetDarkMaskFromStatus != 0 && (widgetDarkMaskFromStatus and 0x1F) != 0x1F
-    val widgetDarkDetail = if (widgetDarkMaskFromStatus != null && widgetDarkMaskFromStatus != 0) {
+    val widgetDarkHooked = resolveHooked("widget_dark_mode") {
+        (widgetDarkMask != null && widgetDarkMask != 0) || widgetDarkCount > 0
+    }
+    val widgetDarkPartial = widgetDarkHooked && widgetDarkMask != null &&
+        widgetDarkMask != 0 && (widgetDarkMask and 0x1F) != 0x1F
+    val widgetDarkDetail = if (widgetDarkMask != null && widgetDarkMask != 0) {
         val parts = buildList {
-            if ((widgetDarkMaskFromStatus and 0x01) != 0) add("MAML")
-            if ((widgetDarkMaskFromStatus and 0x02) != 0) add("Res")
-            if ((widgetDarkMaskFromStatus and 0x04) != 0) add("RV")
-            if ((widgetDarkMaskFromStatus and 0x08) != 0) add("RC")
-            if ((widgetDarkMaskFromStatus and 0x10) != 0) add("材质")
+            if ((widgetDarkMask and 0x01) != 0) add("MAML")
+            if ((widgetDarkMask and 0x02) != 0) add("Res")
+            if ((widgetDarkMask and 0x04) != 0) add("RV")
+            if ((widgetDarkMask and 0x08) != 0) add("RC")
+            if ((widgetDarkMask and 0x10) != 0) add("材质")
         }.joinToString("/")
         if (widgetDarkPartial) "部分生效 ($parts)" else "已生效 ($parts)"
     } else if (widgetDarkCount > 0) {

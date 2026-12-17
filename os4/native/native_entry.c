@@ -956,6 +956,17 @@ static void on_library_loaded(const char *name, void *handle)
             ld_widget_inventory_reset_once();
             ld_wdm_refresh_maml_range();
             (void)ld_maml_install(g_api);
+            ld_wdm_install(g_api, NULL, &g_home_options);
+            ld_write_hook_status();
+            pthread_mutex_unlock(&g_install_lock);
+        }
+        else if(!strcmp(base,"libhyper_os_app_public.so")
+                || !strcmp(base,"libhyper_os_resources_public.so")
+                || !strcmp(base,"libresources_frb.so")) {
+            pthread_mutex_lock(&g_install_lock);
+            ld_wdm_refresh_maml_range();
+            ld_wdm_install(g_api, NULL, &g_home_options);
+            ld_write_hook_status();
             pthread_mutex_unlock(&g_install_lock);
         }
     }
