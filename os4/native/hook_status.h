@@ -31,12 +31,18 @@ static void ld_read_proc_starttime(char *out, size_t cap) {
     }
 }
 
+static pthread_mutex_t g_hook_status_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static void ld_write_hook_status(void) {
+    pthread_mutex_lock(&g_hook_status_lock);
     mkdir(LD_SM_EXT_DIR, 0770);
     const char *tmp = LD_SM_EXT_DIR "/hook_status.conf.tmp";
     const char *dst = LD_SM_EXT_DIR "/hook_status.conf";
     FILE *fp = fopen(tmp, "w");
-    if (!fp) return;
+    if (!fp) {
+        pthread_mutex_unlock(&g_hook_status_lock);
+        return;
+    }
     char starttime[32];
     ld_read_proc_starttime(starttime, sizeof(starttime));
     unsigned patch_total = 0, patch_intact = 0;
@@ -44,7 +50,6 @@ static void ld_write_hook_status(void) {
     unsigned pin_locked = __atomic_load_n(&g_pin_locked_count, __ATOMIC_RELAXED);
     unsigned pin_enomem = __atomic_load_n(&g_pin_enomem_count, __ATOMIC_RELAXED);
     unsigned pin_failed = __atomic_load_n(&g_pin_failed_count, __ATOMIC_RELAXED);
-    unsigned patch_healed = __atomic_load_n(&g_pin_heal_count, __ATOMIC_RELAXED);
     int glass_ok = g_os4_glass_installed ? 1 : 0;
     int icons_ok = g_icon_glass_installed ? 1 : 0;
     int radius_ok = (g_icon_glass_radius_installed && g_getstream_add_rt != 0) ? 1 : 0;
@@ -70,8 +75,9 @@ static void ld_write_hook_status(void) {
             && (folder_cols_ready || folder_rows_ready)) ? 1 : 0;
     int ws_hooks = __atomic_load_n(&g_ws_hooks_installed_count, __ATOMIC_ACQUIRE);
     int workstation_ok = ws_hooks > 0 ? 1 : 0;
-    int folder_swipe_ok = (g_fsp_installed && g_fsp_hooks_count > 0) ? 1 : 0;
-    int widget_dark_ok = g_wdm_hooks_count > 0 ? 1 : 0;
+    int folder_swipe_ok = (g_fsp_installed && g_fsp_core_ok) ? 1 : 0;
+    unsigned widget_dark_mask = g_wdm_component_mask;
+    int widget_dark_ok = (g_wdm_installed && widget_dark_mask != 0) ? 1 : 0;
 
     int boot_glass = (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) ? 1 : 0;
     int boot_glass_icons = (boot_glass && g_home_options.glass_icons) ? 1 : 0;
@@ -103,7 +109,6 @@ static void ld_write_hook_status(void) {
             "pin_failed=%u\n"
             "patch_total=%u\n"
             "patch_intact=%u\n"
-            "patch_healed=%u\n"
             "glass=%d\n"
             "glass_icons=%d\n"
             "glass_icon_radius=%d\n"
@@ -132,6 +137,7 @@ static void ld_write_hook_status(void) {
             "folder_swipe_hooks=%d\n"
             "widget_dark_mode=%d\n"
             "widget_dark_mode_hooks=%d\n"
+            "widget_dark_mode_mask=%u\n"
             "boot_glass=%d\n"
             "boot_glass_icons=%d\n"
             "boot_glass_icon_radius=%d\n"
@@ -150,7 +156,7 @@ static void ld_write_hook_status(void) {
             "boot_widget_dark_mode=%d\n",
             (int)getpid(), starttime,
             pin_locked, pin_enomem, pin_failed,
-            patch_total, patch_intact, patch_healed,
+            patch_total, patch_intact,
             glass_ok, icons_ok, radius_ok, widgets_ok,
             grid_ok, dock_ok, divider_ok, recents_ok,
             home_icons_ok, home_margins_ok, home_margins_state,
@@ -161,7 +167,7 @@ static void ld_write_hook_status(void) {
             g_fof.installed_count,
             workstation_ok, ws_hooks,
             folder_swipe_ok, g_fsp_hooks_count,
-            widget_dark_ok, g_wdm_hooks_count,
+            widget_dark_ok, g_wdm_hooks_count, widget_dark_mask,
             boot_glass, boot_glass_icons, boot_glass_icon_radius, boot_glass_widgets,
             boot_grid, boot_dock, boot_divider, boot_recents,
             boot_home_icons, boot_home_margins, boot_big_folder, boot_widget_1x1,
@@ -169,4 +175,5 @@ static void ld_write_hook_status(void) {
             boot_folder_swipe, boot_widget_dark);
     fclose(fp);
     rename(tmp, dst);
+    pthread_mutex_unlock(&g_hook_status_lock);
 }

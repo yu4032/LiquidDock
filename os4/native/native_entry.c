@@ -72,7 +72,6 @@ static void (*g_orig_rust_orientation)(void *);
 #include "workstation.h"
 /* The rotation provider is included before the helper implementation below. */
 static void pin_installed_hook(uintptr_t site);
-static void ld_heal_hook_sites_throttled(const char *reason);
 #include "rotation_provider.h"
 #include "widget_1x1_menu.h"
 
@@ -1047,7 +1046,6 @@ on_library_loaded_t native_init(struct native_api *api)
     g_guarded_api.hook = ld_guarded_hook;
     g_api = &g_guarded_api;
     ld_madvise_guard_install(g_api);
-    ld_hook_watchdog_start();
     load_grid_config();
     ld_prepare_native_glass();
     pthread_mutex_lock(&g_install_lock);

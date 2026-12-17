@@ -33,6 +33,10 @@ final class Miuix307PassBlurBridge {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     // Only the module's actual detach may send a null producer for a claimed root.
     private static final ThreadLocal<SurfaceControl> MODULE_DETACH_ROOT = new ThreadLocal<>();
+    static final PassBlurContinuousAuthority GBOARD_AUTHORITY =
+            new PassBlurContinuousAuthority("[DC][GboardFloatingGlass]", null, false);
+    static final PassBlurContinuousAuthority SEARCHBOX_AUTHORITY =
+            new PassBlurContinuousAuthority("[DC][MiuiSearchboxGlass]", null, false);
 
     static boolean isModuleDetach(SurfaceControl root) {
         return root != null && MODULE_DETACH_ROOT.get() == root;
@@ -155,11 +159,11 @@ final class Miuix307PassBlurBridge {
                 securityCenterClaimed = true;
             }
             if (domain == PassBlurDomain.GBOARD_FLOATING) {
-                GboardPassBlurContinuousAuthority.claim(rootSurface, producerSurface, scale);
+                GBOARD_AUTHORITY.claim(rootSurface, producerSurface, scale);
                 gboardClaimed = true;
             }
             if (domain == PassBlurDomain.MIUI_SEARCHBOX) {
-                MiuiSearchboxPassBlurContinuousAuthority.claim(rootSurface, producerSurface, scale);
+                SEARCHBOX_AUTHORITY.claim(rootSurface, producerSurface, scale);
                 searchboxClaimed = true;
             }
 
@@ -211,10 +215,10 @@ final class Miuix307PassBlurBridge {
                 SecurityCenterPassBlurContinuousAuthority.release(rootSurface, producerSurface);
             }
             if (gboardClaimed && rootSurface != null) {
-                GboardPassBlurContinuousAuthority.release(rootSurface, producerSurface);
+                GBOARD_AUTHORITY.release(rootSurface, producerSurface);
             }
             if (searchboxClaimed && rootSurface != null) {
-                MiuiSearchboxPassBlurContinuousAuthority.release(rootSurface, producerSurface);
+                SEARCHBOX_AUTHORITY.release(rootSurface, producerSurface);
             }
             MainHook.log(TAG + " PassBlur bind unavailable: " + error);
             return null;
@@ -242,12 +246,10 @@ final class Miuix307PassBlurBridge {
             if (!binding.bound || !binding.rootSurface.isValid()) return;
             if (!force && binding.updatesEnabled == enabled) return;
             if (binding.domain == PassBlurDomain.GBOARD_FLOATING) {
-                GboardPassBlurContinuousAuthority.setUpdatesEnabled(
-                        binding.rootSurface, enabled);
+                GBOARD_AUTHORITY.setUpdatesEnabled(binding.rootSurface, enabled);
             }
             if (binding.domain == PassBlurDomain.MIUI_SEARCHBOX) {
-                MiuiSearchboxPassBlurContinuousAuthority.setUpdatesEnabled(
-                        binding.rootSurface, enabled);
+                SEARCHBOX_AUTHORITY.setUpdatesEnabled(binding.rootSurface, enabled);
             }
             try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
                 binding.setUpdateTextureFlag.invoke(
@@ -426,11 +428,9 @@ final class Miuix307PassBlurBridge {
             SecurityCenterPassBlurContinuousAuthority.release(
                     binding.rootSurface, binding.producerSurface);
         } else if (binding.domain == PassBlurDomain.GBOARD_FLOATING) {
-            GboardPassBlurContinuousAuthority.release(
-                    binding.rootSurface, binding.producerSurface);
+            GBOARD_AUTHORITY.release(binding.rootSurface, binding.producerSurface);
         } else if (binding.domain == PassBlurDomain.MIUI_SEARCHBOX) {
-            MiuiSearchboxPassBlurContinuousAuthority.release(
-                    binding.rootSurface, binding.producerSurface);
+            SEARCHBOX_AUTHORITY.release(binding.rootSurface, binding.producerSurface);
         }
         binding.vendorClaimReleased = true;
     }

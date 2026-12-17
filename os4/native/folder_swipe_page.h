@@ -55,6 +55,7 @@ struct ld_fsp_folder {
     int page_count;
     int current_page;
     uintptr_t ctrl_hint; /* Verified via ctrl_cid + model_cid + model.id == folder_id before use. */
+    uint64_t last_used_seq;
 };
 
 struct ld_fsp_strat_cap {
@@ -65,9 +66,11 @@ struct ld_fsp_strat_cap {
 
 static struct ld_fsp_folder g_fsp_folders[LD_FSP_MAX_FOLDERS] __attribute__((used));
 static struct ld_fsp_strat_cap g_fsp_strats[LD_FSP_MAX_STRATS] __attribute__((used));
+static uint64_t g_fsp_lru_seq __attribute__((used));
 
 static volatile int g_fsp_enabled __attribute__((used));
 static int g_fsp_installed __attribute__((used));
+static int g_fsp_core_ok __attribute__((used));
 static int g_fsp_hooks_count __attribute__((used));
 static volatile int64_t g_fsp_cur_screen_id __attribute__((used)) = -1;
 
@@ -247,15 +250,28 @@ static int ld_fsp_find_or_alloc_folder(int64_t folder_id)
 {
     if (folder_id <= 0) return -1;
     int free_idx = -1;
+    int lru_idx = -1;
+    uint64_t lru_seq = UINT64_MAX;
+    int64_t active_folder_id = (g_fsp_gest.state != LD_FSP_GEST_IDLE) ? g_fsp_gest.folder_id : -1;
     for (int i = 0; i < LD_FSP_MAX_FOLDERS; i++) {
-        if (g_fsp_folders[i].valid && g_fsp_folders[i].folder_id == folder_id) return i;
-        if (!g_fsp_folders[i].valid && free_idx < 0) free_idx = i;
+        if (g_fsp_folders[i].valid && g_fsp_folders[i].folder_id == folder_id) {
+            g_fsp_folders[i].last_used_seq = ++g_fsp_lru_seq;
+            return i;
+        }
+        if (!g_fsp_folders[i].valid && free_idx < 0) {
+            free_idx = i;
+        } else if (g_fsp_folders[i].valid && g_fsp_folders[i].folder_id != active_folder_id &&
+                   g_fsp_folders[i].last_used_seq < lru_seq) {
+            lru_seq = g_fsp_folders[i].last_used_seq;
+            lru_idx = i;
+        }
     }
-    int slot = (free_idx >= 0) ? free_idx : 0;
+    int slot = (free_idx >= 0) ? free_idx : ((lru_idx >= 0) ? lru_idx : 0);
     memset(&g_fsp_folders[slot], 0, sizeof g_fsp_folders[slot]);
     g_fsp_folders[slot].valid = 1;
     g_fsp_folders[slot].folder_id = folder_id;
     g_fsp_folders[slot].page_count = 1;
+    g_fsp_folders[slot].last_used_seq = ++g_fsp_lru_seq;
     return slot;
 }
 
@@ -263,7 +279,10 @@ static int ld_fsp_find_folder(int64_t folder_id)
 {
     if (folder_id <= 0) return -1;
     for (int i = 0; i < LD_FSP_MAX_FOLDERS; i++) {
-        if (g_fsp_folders[i].valid && g_fsp_folders[i].folder_id == folder_id) return i;
+        if (g_fsp_folders[i].valid && g_fsp_folders[i].folder_id == folder_id) {
+            g_fsp_folders[i].last_used_seq = ++g_fsp_lru_seq;
+            return i;
+        }
     }
     return -1;
 }
@@ -584,6 +603,7 @@ static int ld_fsp_hit_test(const struct ld_dart_context *c, double x, double y)
     if (!isfinite(cw) || !isfinite(ch) || cw < 20.0 || ch < 20.0) return -1;
     int64_t cur_scr = ld_fsp_query_cur_screen_id(c);
     int fallback = -1;
+    int fallback_matches = 0;
     for (int i = 0; i < LD_FSP_MAX_FOLDERS; i++) {
         struct ld_fsp_folder *f = &g_fsp_folders[i];
         if (!f->valid || f->page_count <= 1) continue;
@@ -596,9 +616,13 @@ static int ld_fsp_hit_test(const struct ld_dart_context *c, double x, double y)
         double b = t + (double)f->span_y * ch;
         if (x < l || x > r || y < t || y > b) continue;
         if (cur_scr >= 0 && f->screen_id == cur_scr) return i;
-        if (cur_scr < 0 && fallback < 0) fallback = i;
+        if (cur_scr < 0) {
+            fallback = i;
+            fallback_matches++;
+        }
     }
-    return fallback;
+    /* When cur_scr is temporarily unknown, only accept an unambiguous single-screen match. */
+    return (fallback_matches == 1) ? fallback : -1;
 }
 
 /* Find the live FolderIconGetxController for folder_id. Fast-path verifies ctrl_hint;
@@ -1011,26 +1035,29 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
                              &g_fsp_singl_ft_off, &g_fsp_dep_off);
     ld_fsp_decode_stack_paint(fns[19], g_home_options.folder_swipe_page_size[19]);
 
-    struct { uintptr_t fn; void *repl; void **orig; } hooks[] = {
-        { fns[0],  (void *)repl_fsp_run_load,           &g_orig_fsp_run_load },
-        { fns[1],  (void *)repl_fsp_create_view,        &g_orig_fsp_create_view },
-        { fns[3],  (void *)repl_fsp_get_count,          &g_orig_fsp_get_count },
-        { fns[4],  (void *)repl_fsp_get_item,           &g_orig_fsp_get_item },
-        { fns[5],  (void *)repl_fsp_handle_pointer,     &g_orig_fsp_handle_pointer },
-        { fns[9],  (void *)repl_fsp_ws_screen_id,       &g_orig_fsp_ws_screen_id },
-        { fns[10], (void *)repl_fsp_lws_screen_id,      &g_orig_fsp_lws_screen_id },
-        { fns[11], (void *)repl_fsp_update_items_count, &g_orig_fsp_update_items_count },
-        { fns[13], (void *)repl_fsp_anim_normal,        &g_orig_fsp_anim_normal },
-        { fns[14], (void *)repl_fsp_anim_reset,         &g_orig_fsp_anim_reset },
-        { fns[17], (void *)repl_fsp_value_to,           &g_orig_fsp_value_to },
-        { fns[19], (void *)repl_fsp_stack_paint,        &g_orig_fsp_stack_paint },
+    struct { uintptr_t fn; void *repl; void **orig; int required; } hooks[] = {
+        { fns[0],  (void *)repl_fsp_run_load,           &g_orig_fsp_run_load,           1 },
+        { fns[1],  (void *)repl_fsp_create_view,        &g_orig_fsp_create_view,        1 },
+        { fns[3],  (void *)repl_fsp_get_count,          &g_orig_fsp_get_count,          1 },
+        { fns[4],  (void *)repl_fsp_get_item,           &g_orig_fsp_get_item,           1 },
+        { fns[5],  (void *)repl_fsp_handle_pointer,     &g_orig_fsp_handle_pointer,     1 },
+        { fns[9],  (void *)repl_fsp_ws_screen_id,       &g_orig_fsp_ws_screen_id,       1 },
+        { fns[10], (void *)repl_fsp_lws_screen_id,      &g_orig_fsp_lws_screen_id,      1 },
+        { fns[11], (void *)repl_fsp_update_items_count, &g_orig_fsp_update_items_count, 1 },
+        { fns[13], (void *)repl_fsp_anim_normal,        &g_orig_fsp_anim_normal,        0 },
+        { fns[14], (void *)repl_fsp_anim_reset,         &g_orig_fsp_anim_reset,         0 },
+        { fns[17], (void *)repl_fsp_value_to,           &g_orig_fsp_value_to,           0 },
+        { fns[19], (void *)repl_fsp_stack_paint,        &g_orig_fsp_stack_paint,        0 },
     };
 
     int ok = 0;
+    int req_total = 0, req_ok = 0;
     for (size_t i = 0; i < sizeof hooks / sizeof *hooks; i++) {
+        if (hooks[i].required) req_total++;
         if (api->hook((void *)hooks[i].fn, hooks[i].repl, hooks[i].orig) == 0 && *hooks[i].orig) {
             ld_pin_code_pages_soft(hooks[i].fn, 16u);
             ok++;
+            if (hooks[i].required) req_ok++;
         }
     }
     uintptr_t direct_idx_site = ld_fsp_find_direct_idx_site(fns[0], g_home_options.folder_swipe_page_size[0]);
@@ -1072,15 +1099,27 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
         ld_pin_code_pages_soft(anim_a_join, 16u);
         ok++;
     }
-    /* Decode _hasEmptySlotWithZeroAlpha (first BL inside _animToNormalState). */
+    /* Decode _hasEmptySlotWithZeroAlpha: BL inside _animToNormalState targeting a
+     * libapp.so function whose boolean return value is immediately tested by a branch. */
     uintptr_t fn_has_empty = 0;
     {
         const uint32_t *wa = (const uint32_t *)fns[13];
-        size_t na = g_home_options.folder_swipe_page_size[13] / 4u;
-        if (na > 16u) na = 16u;
+        size_t total_na = g_home_options.folder_swipe_page_size[13] / 4u;
+        size_t na = total_na > 20u ? 20u : total_na;
         for (size_t i = 0; i < na; i++) {
             uintptr_t tgt = ld_fsp_decode_bl(fns[13] + i * 4u, wa[i]);
-            if (tgt && executable_range(tgt, 0x30u)) {
+            if (!tgt || tgt < lib->elf_base || !executable_range(tgt, 0x30u)) continue;
+            int has_bool_branch = 0;
+            for (size_t j = i + 1u; j < total_na && j <= i + 6u; j++) {
+                uint32_t ins = wa[j];
+                if ((ins & 0xff000010u) == 0x54000000u || /* B.cond */
+                    (ins & 0x7e000000u) == 0x34000000u || /* CBZ / CBNZ */
+                    (ins & 0x7e000000u) == 0x36000000u) { /* TBZ / TBNZ */
+                    has_bool_branch = 1;
+                    break;
+                }
+            }
+            if (has_bool_branch) {
                 fn_has_empty = tgt;
                 break;
             }
@@ -1099,10 +1138,15 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
         ld_pin_code_pages_soft(clip_rect_site, 16u);
         ok++;
     }
-    g_fsp_installed = 1;
     g_fsp_hooks_count = ok;
-    ld_blog("folder_swipe_page: installed %d/19 hooks (model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x ws=%#x/%#x rx=%#x/%#x singl=%#x/%#x edit=%#x/%#x/%#x clip=%#x/%#x/%#x/%#x crect=%p anim=%p/%p->%p empty=%p)",
-            ok, model_off, strat_off, predict_off, pos_off, ptr_off,
+    g_fsp_core_ok = (req_ok == req_total && req_total > 0) ? 1 : 0;
+    if (g_fsp_core_ok) {
+        g_fsp_installed = 1;
+    } else {
+        __atomic_store_n(&g_fsp_enabled, 0, __ATOMIC_RELEASE);
+    }
+    ld_blog("folder_swipe_page: installed %d/19 hooks (core=%d/%d model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x ws=%#x/%#x rx=%#x/%#x singl=%#x/%#x edit=%#x/%#x/%#x clip=%#x/%#x/%#x/%#x crect=%p anim=%p/%p->%p empty=%p)",
+            ok, req_ok, req_total, model_off, strat_off, predict_off, pos_off, ptr_off,
             g_fsp_ws_list_off, g_fsp_ws_idx_off, g_fsp_rx_list_val_off, g_fsp_rx_int_val_off,
             g_fsp_singl_ft_off, g_fsp_dep_off,
             g_fsp_edit_editing_off, g_fsp_edit_quick_off, g_fsp_edit_menu_off,

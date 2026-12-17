@@ -175,7 +175,7 @@ class HookMonitorTest {
         )
         val snapshotDegraded = evaluateHookMonitor(allEnabledConfig(), statusDegraded, "100.000 native_init enter pid=25282")
         val glassDegraded = snapshotDegraded.items.first { it.id == "glass" }
-        assertEquals(HookProbeState.ACTIVE, glassDegraded.state)
+        assertEquals(HookProbeState.DEGRADED, glassDegraded.state)
         assertEquals("代码页校验异常 (9/10)", glassDegraded.detail)
     }
 

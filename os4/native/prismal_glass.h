@@ -1133,7 +1133,6 @@ static void repl_make_tinted_from_base(ld_sp_t *sret, void *ctx, const ld_sp_t *
 
 static uint8_t repl_glass_contents_render(void *self, const void *ctx, const void *entity, void *pass)
 {
-    ld_heal_hook_sites_throttled("render");
     uintptr_t prev = g_tls_glass_contents;
     int prev_sharp = g_tls_bound_sharp_tex;
     float prev_pad_px = g_tls_expand_pad_px;
@@ -1798,23 +1797,24 @@ static void ld_soft_glass_corner_install(const struct native_api *api, int enabl
     uintptr_t getc_addr = ld_he_resolve_near(&eng, LD_HINT_DEVICE_BUF_GET_CONTENTS,
                                              flush_addr, 0x400u, 0x200u,
                                              ld_pg_pat_devbuf_get, ld_pg_msk_devbuf_get, 8);
-    if (!ubo_addr || !getc_addr || !flush_addr) {
+    if (!render_addr || !ubo_addr || !getc_addr || !flush_addr) {
         state = 2;
-        ld_blog("soft_glass_corner: resolve failed ubo=%p getc=%p flush=%p",
-                (void *)ubo_addr, (void *)getc_addr, (void *)flush_addr);
+        ld_blog("soft_glass_corner: resolve failed render=%p ubo=%p getc=%p flush=%p",
+                (void *)render_addr, (void *)ubo_addr, (void *)getc_addr, (void *)flush_addr);
         return;
     }
     g_fn_devbuf_get_contents = (uint8_t *(*)(void *))getc_addr;
     g_fn_devbuf_flush = (void (*)(void *, const ld_opt_range_t *))flush_addr;
-    int r1 = 0, u1 = -1;
-    if (render_addr && !g_orig_glass_contents_render) {
+    int r1 = -1, u1 = -1;
+    if (!g_orig_glass_contents_render) {
         void *rbak = NULL;
         if (api->hook((void *)render_addr, (void *)repl_glass_contents_render, &rbak) == 0 && rbak) {
             g_orig_glass_contents_render = (uint8_t (*)(void *, const void *, const void *, void *))rbak;
             ld_pin_code_pages_soft(render_addr, 16);
-        } else {
-            r1 = -1;
+            r1 = 0;
         }
+    } else {
+        r1 = 0;
     }
     if (!g_orig_bind_ubo) {
         void *ubak = NULL;
@@ -1825,10 +1825,10 @@ static void ld_soft_glass_corner_install(const struct native_api *api, int enabl
     } else {
         u1 = 0;
     }
-    if (u1 == 0) {
+    if (r1 == 0 && u1 == 0) {
         __atomic_store_n(&g_soft_glass_corner_active, 1, __ATOMIC_RELEASE);
         state = 1;
-        ld_blog("soft_glass_corner: installed ubo=%p render=%d", (void *)ubo_addr, r1);
+        ld_blog("soft_glass_corner: installed ubo=%p render=%p", (void *)ubo_addr, (void *)render_addr);
     } else {
         state = 2;
         ld_blog("soft_glass_corner: hook failed ubo=%d render=%d", u1, r1);

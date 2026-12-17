@@ -41,6 +41,7 @@ static volatile uintptr_t g_wdm_res_start;
 static volatile uintptr_t g_wdm_res_end;
 static int g_wdm_installed;
 static int g_wdm_hooks_count;
+static unsigned g_wdm_component_mask;
 
 struct ld_wdm_phdr_ctx {
     uintptr_t maml_start;
@@ -437,7 +438,9 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
     if (!api || !api->hook || !opt) return;
     ld_wdm_set_enabled(opt->widget_force_dark_mode);
     if (g_wdm_installed || !opt->widget_force_dark_mode) return;
-    g_wdm_installed = 1;
+    static int g_wdm_attempted;
+    if (g_wdm_attempted && (!lib || !lib->elf_base)) return;
+    if (lib && lib->elf_base) g_wdm_attempted = 1;
 
     /* 1. MAML SDK + AppWidget Resources Configuration_get/set_ui_mode hooks */
     ld_wdm_refresh_maml_range();
@@ -547,9 +550,19 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
         }
     }
 
+    unsigned mask = 0;
+    if (maml_ok) mask |= 0x01u;
+    if (res_gen_ok && res_cfg_ok) mask |= 0x02u;
+    if (rv_ok) mask |= 0x04u;
+    if (rc_ok) mask |= 0x08u;
+    if (mat_ok > 0) mask |= 0x10u;
+    g_wdm_component_mask = mask;
     g_wdm_hooks_count = maml_ok + res_gen_ok + res_cfg_ok + rv_ok + rc_ok + mat_ok;
-    ld_blog("widget_dark_mode installed: maml=%d res=%d/%d rv=%d rc=%d mat=%d pp_off=0x%zx maml=[0x%lx,0x%lx) res=[0x%lx,0x%lx)",
-            maml_ok, res_gen_ok, res_cfg_ok, rv_ok, rc_ok, mat_ok, pp_off,
+    if (mask != 0) {
+        g_wdm_installed = 1;
+    }
+    ld_blog("widget_dark_mode installed: mask=0x%x maml=%d res=%d/%d rv=%d rc=%d mat=%d pp_off=0x%zx maml=[0x%lx,0x%lx) res=[0x%lx,0x%lx)",
+            mask, maml_ok, res_gen_ok, res_cfg_ok, rv_ok, rc_ok, mat_ok, pp_off,
             (unsigned long)__atomic_load_n(&g_wdm_maml_start, __ATOMIC_RELAXED),
             (unsigned long)__atomic_load_n(&g_wdm_maml_end, __ATOMIC_RELAXED),
             (unsigned long)__atomic_load_n(&g_wdm_res_start, __ATOMIC_RELAXED),

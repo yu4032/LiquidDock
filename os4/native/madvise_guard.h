@@ -13,10 +13,6 @@ static void ld_widget_inventory_reset_once(void)
 
 static int (*g_orig_madvise)(void *addr, size_t length, int advice) = NULL;
 static uint64_t g_madvise_guard_hits = 0;
-static uint64_t g_hook_heal_events = 0;
-static int64_t g_hook_heal_last_ns = 0;
-static volatile int g_hook_watchdog_started = 0;
-static void ld_write_hook_status(void);
 
 #ifndef MADV_FREE
 #define MADV_FREE 8
@@ -27,69 +23,6 @@ static void ld_write_hook_status(void);
 #ifndef MADV_PAGEOUT
 #define MADV_PAGEOUT 21
 #endif
-
-static void ld_heal_hook_sites_if_needed(const char *reason)
-{
-    unsigned total = 0, failed = 0;
-    unsigned healed = ld_heal_hook_sites(&total, &failed);
-    if (healed > 0 || failed > 0) {
-        uint64_t ev = __atomic_add_fetch(&g_hook_heal_events, 1u, __ATOMIC_RELAXED);
-        if (ev <= 32 || (ev & (ev - 1u)) == 0) {
-            ld_blog("OS4 hook self-heal (%s) #%llu: restored %u/%u site(s) failed=%u",
-                    reason ? reason : "check", (unsigned long long)ev, healed, total, failed);
-        }
-        ld_write_hook_status();
-    }
-}
-
-static void ld_heal_hook_sites_throttled(const char *reason)
-{
-    if (__atomic_load_n(&g_pin_site_count, __ATOMIC_RELAXED) == 0) return;
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return;
-    int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
-    int64_t last_ns = __atomic_load_n(&g_hook_heal_last_ns, __ATOMIC_RELAXED);
-    if (now_ns - last_ns < 1000000000LL) return;
-    if (!__atomic_compare_exchange_n(&g_hook_heal_last_ns, &last_ns, now_ns,
-                                     0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-        return;
-    }
-    ld_heal_hook_sites_if_needed(reason);
-}
-
-static void *ld_hook_watchdog_thread(void *arg)
-{
-    (void)arg;
-    for (;;) {
-        sleep(2);
-        if (__atomic_load_n(&g_pin_site_count, __ATOMIC_ACQUIRE) > 0) {
-            ld_heal_hook_sites_if_needed("watchdog");
-        }
-    }
-    return NULL;
-}
-
-static void ld_hook_watchdog_start(void)
-{
-    int expected = 0;
-    if (!__atomic_compare_exchange_n(&g_hook_watchdog_started, &expected, 1,
-                                     0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-        return;
-    }
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_attr_setstacksize(&attr, 65536u);
-    pthread_t tid;
-    int rc = pthread_create(&tid, &attr, ld_hook_watchdog_thread, NULL);
-    pthread_attr_destroy(&attr);
-    if (rc == 0) {
-        ld_blog("OS4 hook self-heal watchdog started (interval=2s)");
-    } else {
-        __atomic_store_n(&g_hook_watchdog_started, 0, __ATOMIC_RELEASE);
-        ld_blog("OS4 hook self-heal watchdog failed rc=%d", rc);
-    }
-}
 
 static int repl_madvise(void *addr, size_t length, int advice)
 {
@@ -148,7 +81,6 @@ static int repl_madvise(void *addr, size_t length, int advice)
             ld_blog("OS4 madvise guard #%llu: skipped %zu protected page(s) advice=%d range=%p+0x%zx",
                     (unsigned long long)hit, skipped, advice, addr, length);
         }
-        ld_heal_hook_sites_if_needed("madvise");
     }
     return rc;
 }

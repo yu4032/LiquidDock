@@ -49,6 +49,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 enum class HookProbeState(val label: String) {
     ACTIVE("已生效"),
+    DEGRADED("部分失效"),
     PENDING_RESTART("待重启"),
     DISABLED("未启用"),
     MISSING("未生效"),
@@ -230,11 +231,13 @@ internal fun evaluateHookMonitor(
         hooked: Boolean,
         stale: Boolean = statusStale,
         pendingRestart: Boolean = false,
+        partial: Boolean = false,
     ): HookProbeState = when {
         !config.masterEnabled -> HookProbeState.PAUSED
         !enabled -> HookProbeState.DISABLED
         stale -> HookProbeState.MISSING
-        hooked && (!patchDegraded || patchIntact > 0) -> HookProbeState.ACTIVE
+        hooked && (patchDegraded || partial) -> HookProbeState.DEGRADED
+        hooked -> HookProbeState.ACTIVE
         pendingRestart -> HookProbeState.PENDING_RESTART
         else -> HookProbeState.MISSING
     }
@@ -248,12 +251,14 @@ internal fun evaluateHookMonitor(
         activeDetailOverride: String? = null,
         staleDetailOverride: String? = null,
         staleOverride: Boolean? = null,
+        partial: Boolean = false,
     ): HookProbeItem {
         val isStale = staleOverride ?: statusStale
         val bootDisabled = !isStale && statusMap["boot_$id"] == "0"
-        val state = resolve(enabled, hooked, isStale, pendingRestart = bootDisabled)
+        val state = resolve(enabled, hooked, isStale, pendingRestart = bootDisabled, partial = partial)
         val detail = when (state) {
-            HookProbeState.ACTIVE -> if (patchDegraded) activeDetail else (activeDetailOverride ?: "Hook 已生效")
+            HookProbeState.ACTIVE -> activeDetailOverride ?: "Hook 已生效"
+            HookProbeState.DEGRADED -> if (patchDegraded) activeDetail else (activeDetailOverride ?: "部分 Hook 未生效")
             HookProbeState.PENDING_RESTART -> "新开启，重启桌面后生效"
             HookProbeState.DISABLED -> "开关未开启"
             HookProbeState.PAUSED -> "总开关已暂停"
@@ -410,16 +415,30 @@ internal fun evaluateHookMonitor(
     val folderSwipeMatch = FOLDER_SWIPE_REGEX.findAll(currentBootSection).lastOrNull()
     val folderSwipeCount = folderSwipeHooksFromStatus
         ?: (folderSwipeMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0)
-    val folderSwipeHooked = resolveHooked("folder_swipe_page") { folderSwipeCount > 0 }
-    val folderSwipeDetail = if (folderSwipeCount > 0) "已生效 ($folderSwipeCount 个 Hook)" else null
+    val folderSwipeHooked = resolveHooked("folder_swipe_page") { false }
+    val folderSwipeDetail = if (folderSwipeHooked && folderSwipeCount > 0) "已生效 ($folderSwipeCount/19 个 Hook)" else null
 
     val widgetDarkHooksFromStatus = if (!statusStale) statusMap["widget_dark_mode_hooks"]?.toIntOrNull() else null
+    val widgetDarkMaskFromStatus = if (!statusStale) statusMap["widget_dark_mode_mask"]?.toIntOrNull() else null
     val widgetDarkMatch = WIDGET_DARK_REGEX.findAll(currentBootSection).lastOrNull()
     val widgetDarkCount = widgetDarkHooksFromStatus ?: widgetDarkMatch?.let { m ->
         (1..6).sumOf { idx -> m.groupValues.getOrNull(idx)?.toIntOrNull() ?: 0 }
     } ?: 0
     val widgetDarkHooked = resolveHooked("widget_dark_mode") { widgetDarkCount > 0 }
-    val widgetDarkDetail = if (widgetDarkCount > 0) "已生效 ($widgetDarkCount 个 Hook)" else null
+    val widgetDarkPartial = widgetDarkHooked && widgetDarkMaskFromStatus != null &&
+        widgetDarkMaskFromStatus != 0 && (widgetDarkMaskFromStatus and 0x1F) != 0x1F
+    val widgetDarkDetail = if (widgetDarkMaskFromStatus != null && widgetDarkMaskFromStatus != 0) {
+        val parts = buildList {
+            if ((widgetDarkMaskFromStatus and 0x01) != 0) add("MAML")
+            if ((widgetDarkMaskFromStatus and 0x02) != 0) add("Res")
+            if ((widgetDarkMaskFromStatus and 0x04) != 0) add("RV")
+            if ((widgetDarkMaskFromStatus and 0x08) != 0) add("RC")
+            if ((widgetDarkMaskFromStatus and 0x10) != 0) add("材质")
+        }.joinToString("/")
+        if (widgetDarkPartial) "部分生效 ($parts)" else "已生效 ($parts)"
+    } else if (widgetDarkCount > 0) {
+        "已生效 ($widgetDarkCount 个 Hook)"
+    } else null
 
     val frbReady = (!statusStale && statusMap["frb_adapter"] == "1") ||
         currentBootSection.contains("FRB adapter ready=1")
@@ -433,7 +452,7 @@ internal fun evaluateHookMonitor(
         probe("glass", "液态 / 柔光玻璃", config.glassEnabled, glassHooked),
         probe("glass_icons", "图标玻璃", config.iconGlassEnabled, iconGlassHooked),
         probe("glass_widgets", "小组件玻璃", config.widgetGlassEnabled, widgetGlassHooked),
-        probe("widget_dark_mode", "小组件深色模式", config.widgetDarkModeEnabled, widgetDarkHooked, activeDetailOverride = widgetDarkDetail),
+        probe("widget_dark_mode", "小组件深色模式", config.widgetDarkModeEnabled, widgetDarkHooked, activeDetailOverride = widgetDarkDetail, partial = widgetDarkPartial),
         probe("grid", "桌面网格", config.gridEnabled, gridHooked),
         probe("home_icons", "图标大小", config.iconSizeEnabled, homeIconsHooked),
         probe(
@@ -678,10 +697,11 @@ fun HookMonitorCard(
                 val priorityOrder: (HookProbeItem) -> Int = { item ->
                     when (item.state) {
                         HookProbeState.MISSING -> 0
-                        HookProbeState.PENDING_RESTART -> 1
-                        HookProbeState.ACTIVE -> 2
-                        HookProbeState.PAUSED -> 3
-                        HookProbeState.DISABLED -> 4
+                        HookProbeState.DEGRADED -> 1
+                        HookProbeState.PENDING_RESTART -> 2
+                        HookProbeState.ACTIVE -> 3
+                        HookProbeState.PAUSED -> 4
+                        HookProbeState.DISABLED -> 5
                     }
                 }
                 val activeOrAlert = snap.items
@@ -773,7 +793,7 @@ private fun HookProbeTile(
     val scheme = MiuixTheme.colorScheme
     val (dotColor, stateColor) = when (item.state) {
         HookProbeState.ACTIVE -> Color(0xFF16A34A) to Color(0xFF16A34A)
-        HookProbeState.PENDING_RESTART -> Color(0xFFD97706) to Color(0xFFD97706)
+        HookProbeState.DEGRADED, HookProbeState.PENDING_RESTART -> Color(0xFFD97706) to Color(0xFFD97706)
         HookProbeState.MISSING -> Color(0xFFDC2626) to Color(0xFFDC2626)
         HookProbeState.DISABLED, HookProbeState.PAUSED ->
             scheme.onSurfaceVariantSummary.copy(alpha = 0.55f) to scheme.onSurfaceVariantSummary

@@ -62,7 +62,7 @@ final class ThirdPartyGlassAdapterRegistry {
     }
 
     private static boolean installGboard(ClassLoader classLoader) {
-        if (!GboardPassBlurContinuousAuthority.install()) {
+        if (!Miuix307PassBlurBridge.GBOARD_AUTHORITY.install()) {
             Api101Bridge.log(
                     "[DC][GboardFloatingGlass] continuous PassBlur authority unavailable; fail closed");
             return false;
@@ -73,7 +73,7 @@ final class ThirdPartyGlassAdapterRegistry {
     }
 
     private static boolean installSearchbox(ClassLoader classLoader) {
-        if (!MiuiSearchboxPassBlurContinuousAuthority.install()) {
+        if (!Miuix307PassBlurBridge.SEARCHBOX_AUTHORITY.install()) {
             Api101Bridge.log(
                     "[DC][MiuiSearchboxGlass] continuous PassBlur authority unavailable; fail closed");
             return false;
