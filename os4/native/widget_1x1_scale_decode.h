@@ -154,30 +154,48 @@ static void ld_w1x1_decode_scale_helpers(void)
         uintptr_t fb_bl = ld_w1x1_decode_bl_target(ws[i], pc);
         if (!fb_bl) continue;
 
+        /* [VERSION-COMPAT] 8.01.03.1029+: Dart AOT may move newly allocated FittedBox from x0 to xR
+         * (`mov xR, x0`) and spill xR to the stack between PP loads and stores. Track fb_reg and
+         * allow a single intervening stack spill between PP load and stur. */
+        uint32_t fb_reg = 0;
         uintptr_t pp_offs[3] = { 0, 0, 0 };
         size_t fb_offs[4] = { 0, 0, 0, 0 };
         int pp_cnt = 0;
         size_t k = i + 1;
-        while (k < n && k < i + 16 && pp_cnt < 3) {
+        if (k < n && (ws[k] & 0xffffffe0u) == 0xaa0003e0u) { /* mov xR, x0 */
+            fb_reg = ws[k] & 0x1fu;
+            k++;
+        }
+        while (k < n && k < i + 20 && pp_cnt < 3) {
             uint32_t reg = 0;
             uintptr_t ppoff = 0;
             size_t adv = 0;
             if (!ld_w1x1_decode_pp_load(ws, n, k, &reg, &ppoff, &adv) || k + adv >= n) break;
+            size_t st_idx = k + adv;
             uint32_t srt = 0, srn = 0;
             size_t soff = 0;
-            if (!ld_w1x1_decode_stur_w(ws[k + adv], &srt, &srn, &soff) || srn != 0 || srt != reg) break;
+            if (!ld_w1x1_decode_stur_w(ws[st_idx], &srt, &srn, &soff) || srn != fb_reg || srt != reg) {
+                /* Allow one intervening stack spill (e.g. stur x1, [fp, #-0x18]) */
+                if (st_idx + 1 < n &&
+                    ld_w1x1_decode_stur_w(ws[st_idx + 1], &srt, &srn, &soff) &&
+                    srn == fb_reg && srt == reg) {
+                    st_idx++;
+                } else {
+                    break;
+                }
+            }
             pp_offs[pp_cnt] = ppoff;
             fb_offs[pp_cnt] = soff;
             pp_cnt++;
-            k += adv + 1;
+            k = st_idx + 1;
         }
         if (pp_cnt != 3) continue;
 
         size_t child_off = 0;
-        for (; k < n && k < i + 20; k++) {
+        for (; k < n && k < i + 24; k++) {
             uint32_t srt = 0, srn = 0;
             size_t soff = 0;
-            if (ld_w1x1_decode_stur_w(ws[k], &srt, &srn, &soff) && srn == 0) {
+            if (ld_w1x1_decode_stur_w(ws[k], &srt, &srn, &soff) && srn == fb_reg) {
                 child_off = soff;
                 break;
             }
