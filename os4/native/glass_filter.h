@@ -281,10 +281,14 @@ __attribute__((used)) static void ld_observe_popup_blur_v2(struct ld_dart_contex
         holder < 4096u) return;
     struct ld_cpp_shared_ptr next = ld_glass_clone_shared(tmpl);
     if (!next.ptr || !next.ctrl) return;
-    /* Disable passWindowBlur (+0x38) and clear backdrop group id (+0x12c) so
-     * Canvas::DrawHyperMaterial samples the actual live Flutter scene backdrop
-     * (widgets, icons, folders behind the popup) instead of the wallpaper pass-blur. */
-    *((uint8_t *)next.ptr + 0x38u) = 0u;
+    /* On Normal Desktop (same FlutterView as widgets/icons), disable passWindowBlur (+0x38=0)
+     * so DrawHyperMaterial samples the live Flutter scene instead of only the wallpaper.
+     * In Workstation mode, Dock Menu Window floats over other app windows (e.g. Gallery),
+     * so keep passWindowBlur (+0x38=1) to sample behind-window SurfaceFlinger content. */
+    int32_t live_rate = -1;
+    memcpy((uint8_t *)next.ptr + 0x34u, &live_rate, sizeof(live_rate));
+    int in_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_ACQUIRE);
+    *((uint8_t *)next.ptr + 0x38u) = in_laptop ? 1u : 0u;
     int32_t zero_gid = 0;
     memcpy((uint8_t *)next.ptr + 0x12cu, &zero_gid, sizeof(zero_gid));
     ld_glass_filter_scope_put((uintptr_t)next.ptr, LD_GLASS_SCOPE_POPUP);
