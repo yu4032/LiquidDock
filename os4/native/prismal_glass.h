@@ -1024,6 +1024,8 @@ __attribute__((naked)) static void repl_canvas_savelayer(void)
     );
 }
 
+static __thread ld_sp_t g_tls_cached_wp_tex;
+static __thread void *g_tls_cached_wp_ctx;
 static __thread int g_tls_in_glass_acquire;
 
 __attribute__((used)) static int ld_compose_should_upscale(void)
@@ -1032,8 +1034,28 @@ __attribute__((used)) static int ld_compose_should_upscale(void)
            __atomic_load_n(&g_prismal_no_downsample, __ATOMIC_RELAXED);
 }
 
-/* A missing wallpaper is meaningful (e.g. the engine supplied only a
- * snapshot). Do not resurrect a texture from a previous window or frame. */
+/* Supply the cached wallpaper only for the SAME ContentContext (window) when
+ * a live-scene glass pass (e.g. Normal Desktop popup with passWindowBlur=0)
+ * passes snap != NULL and wp == NULL. Never resurrect across different windows. */
+__attribute__((used)) static const ld_sp_t *ld_compose_resolve_wp(void *ctx, const ld_sp_t *snap, const ld_sp_t *wp)
+{
+    if (!g_tls_in_glass_acquire) return wp;
+    if (wp && wp->ptr) {
+        if (wp->ptr != g_tls_cached_wp_tex.ptr || ctx != g_tls_cached_wp_ctx) {
+            ld_sp_t old = g_tls_cached_wp_tex;
+            g_tls_cached_wp_tex = *wp;
+            g_tls_cached_wp_ctx = ctx;
+            ld_sp_add_shared(g_tls_cached_wp_tex.ctrl);
+            ld_sp_release_shared(old.ctrl);
+        }
+        return wp;
+    }
+    if (ctx && ctx == g_tls_cached_wp_ctx && snap && snap->ptr && g_tls_cached_wp_tex.ptr) {
+        return &g_tls_cached_wp_tex;
+    }
+    return wp;
+}
+
 __attribute__((naked)) static void repl_compose_textures(void)
 {
     __asm__ volatile(
@@ -1045,8 +1067,12 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "stp x6, x7, [sp, #0x40]\n"
         "str x8, [sp, #0x50]\n"
         "stp s0, s1, [sp, #0x58]\n"
+        "bl ld_compose_resolve_wp\n"
+        "mov x9, x0\n"
+        "str x9, [sp, #0x60]\n"
         "bl ld_compose_should_upscale\n"
         "mov w10, w0\n"
+        "ldr x9, [sp, #0x60]\n"
         "ldp x0, x1, [sp, #0x10]\n"
         "ldp x2, x3, [sp, #0x20]\n"
         "ldp x4, x5, [sp, #0x30]\n"
@@ -1054,6 +1080,7 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "ldr x8, [sp, #0x50]\n"
         "ldp s0, s1, [sp, #0x58]\n"
         "ldp x29, x30, [sp], #0x80\n"
+        "mov x2, x9\n"
         "cbz w10, 1f\n"
         "fmov s0, #1.00000000\n"
         "1:\n"
