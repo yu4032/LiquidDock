@@ -27,7 +27,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,8 +40,6 @@ import androidx.compose.ui.unit.sp
 import com.hellovoid.liquiddock.config.ConfigSchema
 import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -522,15 +519,14 @@ fun HookMonitorCard(
     prefs: SharedPreferences,
     masterEnabled: Boolean,
     onOpenLogs: () -> Unit,
+    onRestartLauncher: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenItem: ((HookProbeItem) -> Unit)? = null,
 ) {
     var refreshTick by remember { mutableIntStateOf(0) }
     var snapshot by remember { mutableStateOf<HookMonitorSnapshot?>(null) }
     var showDisabled by remember { mutableStateOf(false) }
-    var restarting by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val launcherVersion = remember(context) {
         runCatching {
@@ -639,19 +635,9 @@ fun HookMonitorCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (needsRestart) {
                         MonitorActionChip(
-                            label = if (restarting) "重启中" else "重启桌面",
+                            label = "重启桌面",
                             accentColor = Color(0xFFD97706),
-                            onClick = {
-                                if (!restarting) {
-                                    restarting = true
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) { LiquidDockRestart.request() }
-                                        delay(2200)
-                                        restarting = false
-                                        refreshTick++
-                                    }
-                                }
-                            },
+                            onClick = onRestartLauncher,
                         )
                     }
                     MonitorActionChip(

@@ -50,14 +50,8 @@ jobs:
             echo "Forbidden Security Center obfuscated-name dependency detected" >&2
             exit 1
           fi
-      - name: Native ELF rotation-symbol parser test
-        run: cc -std=c11 -Wall -Wextra -Werror os4/tests/elf_named_symbol_test.c -o /tmp/os4-elf-named-symbol-test && /tmp/os4-elf-named-symbol-test
-      - name: Launcher display-size and grid-rotation transition tests
-        run: cc -std=c11 -Wall -Wextra -Werror os4/tests/screen_rotation_math_test.c -o /tmp/os4-rotation-math-test && /tmp/os4-rotation-math-test
-      - name: Natural-orientation calibration recovery test
-        run: cc -std=c11 -Wall -Wextra -Werror os4/tests/screen_rotation_cal_test.c -o /tmp/os4-rotation-cal-test && /tmp/os4-rotation-cal-test
-      - name: Provisional baseline slot keying test
-        run: cc -std=c11 -Wall -Wextra -Werror os4/tests/hm_transition_test.c -o /tmp/os4-hm-transition-test && /tmp/os4-hm-transition-test
+      - name: OS4 Linux native and offline validation
+        run: bash scripts/test_os4_host.sh
       - name: Unit + debug assembly
         run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
       - name: Package installable OS4 debug APK
@@ -72,28 +66,13 @@ jobs:
             "$SDKMANAGER" --install "ndk;$NDK_VERSION" >/dev/null
           fi
           ANDROID_NDK_HOME="$NDK" bash os4/native/build.sh
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" --dyn-syms --wide \
+            os4/out/libliquiddock4.so | grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +native_init$'
 
           shopt -s nullglob
           APKS=(build/outputs/apk/debug/*.apk)
           [[ "${#APKS[@]}" -eq 1 ]] || { echo "Expected exactly one debug APK" >&2; exit 1; }
-          TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          [[ -x "$TOOLS/apksigner" ]] || { echo "apksigner not found" >&2; exit 1; }
-          "$TOOLS/apksigner" sign --help | grep -F -q -- '--alignment-preserved'
-          python3 os4/tools/package_native.py \
-            "${APKS[0]}" os4/out/libliquiddock4.so os4/out/LiquidDock4-unsigned.apk
-          "$TOOLS/apksigner" sign \
-            --ks signing/hellovoid-debug.keystore \
-            --ks-key-alias hellovoid-debug \
-            --ks-pass pass:hellovoid-debug \
-            --key-pass pass:hellovoid-debug \
-            --v1-signing-enabled false \
-            --v2-signing-enabled true \
-            --alignment-preserved true \
-            --out os4/out/LiquidDock-os4-debug.apk \
-            os4/out/LiquidDock4-unsigned.apk
-          "$TOOLS/apksigner" verify --verbose --print-certs os4/out/LiquidDock-os4-debug.apk
-          python3 os4/tools/verify_installer.py \
-            os4/out/LiquidDock-os4-debug.apk os4/out/libliquiddock4.so
+          bash scripts/ci_package_os4_apk.sh "${APKS[0]}" os4/out/LiquidDock-os4-debug.apk
       # PR-only A/B experiment: build the optimized Release variant, but sign it
       # with the SAME public debug key as assembleDebug. The resulting two APKs
       # differ by build type/R8, not by signing identity.
@@ -114,16 +93,7 @@ jobs:
             echo "$variant mapping:"
             grep -F 'com.hellovoid.liquiddock.ModuleMain -> com.hellovoid.liquiddock.ModuleMain:' "$MAP"
           done
-          TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          "$TOOLS/zipalign" -f -p 4 "$APK" build/outputs/apk/release/LiquidDock-release-aligned.apk
-          "$TOOLS/apksigner" sign \
-            --ks signing/hellovoid-debug.keystore \
-            --ks-key-alias hellovoid-debug \
-            --ks-pass pass:hellovoid-debug \
-            --key-pass pass:hellovoid-debug \
-            --out build/outputs/apk/release/LiquidDock-release-debug-signed.apk \
-            build/outputs/apk/release/LiquidDock-release-aligned.apk
-          "$TOOLS/apksigner" verify --verbose build/outputs/apk/release/LiquidDock-release-debug-signed.apk
+          bash scripts/ci_package_os4_apk.sh "$APK" build/outputs/apk/release/LiquidDock-release-debug-signed.apk
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request'
         with:

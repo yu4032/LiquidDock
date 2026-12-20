@@ -199,7 +199,9 @@ object Os4DesktopLayoutBackup {
 
             val gridRestored = restoreGridPreferences(prefs, manifest.optJSONObject("grid"))
             // Publish updated grid preferences into native conf BEFORE stopping com.miui.home.
-            Os4ConfigSync.prepareForManualLauncherRestart(context)
+            if (!Os4ConfigSync.prepareForManualLauncherRestart(context, requireNative = true)) {
+                throw IOException("桌面配置未成功发布，未写入布局文件")
+            }
 
             val stagePath = stageDir.absolutePath
             val hasBins = File(stageDir, "files").listFiles()?.isNotEmpty() == true

@@ -50,14 +50,16 @@ final class SecurityCenterGlassRuntimeState {
         if (nextPreferences == null) return;
 
         listener = (sharedPreferences, key) -> {
-            if (SideSlideHoldFeatureConfig.KEY.equals(key)) {
+            if (key == null || SideSlideHoldFeatureConfig.KEY.equals(key)
+                    || ConfigSchema.Core.ENABLED.name().equals(key)) {
                 SecurityCenterSidebarCommandBridge.onSideSlideHoldPreferenceChanged(
-                        sharedPreferences.getBoolean(
+                        sharedPreferences.getBoolean(ConfigSchema.Core.ENABLED.name(),
+                                ConfigSchema.Core.ENABLED.runtimeFallback()) && sharedPreferences.getBoolean(
                                 SideSlideHoldFeatureConfig.KEY,
                                 SideSlideHoldFeatureConfig.DEFAULT_ENABLED));
-                return;
+                if (SideSlideHoldFeatureConfig.KEY.equals(key)) return;
             }
-            if (ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.name().equals(key)) {
+            if (key == null || ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.name().equals(key)) {
                 boolean nextExtra = sharedPreferences.getBoolean(
                         ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.name(),
                         ConfigSchema.Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS.runtimeFallback());
@@ -73,10 +75,11 @@ final class SecurityCenterGlassRuntimeState {
                             });
                         }
                     }
+                    runOnMain(SecurityCenterEarlyPrepareHook::refreshPending);
                 }
-                return;
+                if (key != null) return;
             }
-            if (!ConfigSchema.Core.ENABLED.name().equals(key)
+            if (key != null && !ConfigSchema.Core.ENABLED.name().equals(key)
                     && !ConfigSchema.Glass.ENABLED.name().equals(key)
                     && !ConfigSchema.Glass.SECURITY_CENTER_GLASS.name().equals(key)) {
                 return;
@@ -170,6 +173,9 @@ final class SecurityCenterGlassRuntimeState {
                 Owner currentOwner = owner;
                 if (currentOwner != null && !isMaterialEnabled()) currentOwner.releaseAll();
             });
+        }
+        if (before.effective() != after.effective()) {
+            runOnMain(SecurityCenterEarlyPrepareHook::refreshPending);
         }
     }
 

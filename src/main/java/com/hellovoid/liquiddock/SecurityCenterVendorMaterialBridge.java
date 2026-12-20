@@ -8,7 +8,6 @@ import java.lang.reflect.Method;
 
 /** Stable View-API boundary for Security Center Dock material ownership. */
 final class SecurityCenterVendorMaterialBridge {
-    private static volatile SecurityCenterVendorMaterialBridge activeBridge;
 
     private final Method setMiViewBlurMode;
     private final Method setMiBackgroundBlurMode;
@@ -33,7 +32,6 @@ final class SecurityCenterVendorMaterialBridge {
         if (videoMainContentResId == 0) {
             throw new IllegalArgumentException("videoMainContentResId == 0");
         }
-        SecurityCenterEarlyPrepareHook.install(contract, videoMainContentResId);
         try {
             setMiViewBlurMode = HookUtil.findMethodExact(
                     View.class, "setMiViewBlurMode", new Class<?>[]{int.class});
@@ -56,7 +54,6 @@ final class SecurityCenterVendorMaterialBridge {
                 findOptionalViewMethod("setMiBackgroundLightBlendMode", int.class);
         setMiBlurWinType = findOptionalViewMethod("setMiBlurWinType", int.class);
         setMiColorAdjust = findOptionalViewMethod("setMiColorAdjust", java.util.ArrayList.class);
-        activeBridge = this;
     }
 
     private static Method findOptionalViewMethod(String name, Class<?>... params) {
@@ -68,9 +65,8 @@ final class SecurityCenterVendorMaterialBridge {
     }
 
     /** Full teardown of the temporary vendor-material claim. */
-    static void releaseClaim() {
-        SecurityCenterVendorMaterialBridge bridge = activeBridge;
-        if (bridge != null) bridge.releaseClaimInternal();
+    void releaseClaim() {
+        releaseClaimInternal();
     }
 
     void protectVendorFallback(

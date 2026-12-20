@@ -3,6 +3,7 @@ package com.hellovoid.liquiddock.os4
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
+import android.os.UserManager
 import android.util.Log
 import androidx.preference.PreferenceManager
 import com.hellovoid.liquiddock.LiquidDockRestart
@@ -21,6 +22,7 @@ object Os4ConfigSync {
     private val watched = Os4MainScreenOptions.watchedKeys
     @Volatile private var lastLauncherStamp: String? = null
     @Volatile private var suppressAutoRestartUntilMs: Long = 0L
+    private val manualRestartEpoch = java.util.concurrent.atomic.AtomicLong()
 
     @JvmStatic
     fun install(context: Context) {
@@ -51,31 +53,46 @@ object Os4ConfigSync {
      * Publishes the latest preferences even when the Launcher version is unchanged.
      */
     @JvmStatic
-    fun prepareForManualLauncherRestart(context: Context) {
-        suppressAutoRestartUntilMs = System.currentTimeMillis() + 15_000L
-        syncIfLauncherChangedBlocking(context, requestRestart = false, forcePublish = true)
+    @JvmOverloads
+    fun prepareForManualLauncherRestart(context: Context, requireNative: Boolean = false): Boolean {
+        when (publicationPolicy(context.applicationContext)) {
+            Os4LauncherIdentityPolicy.Publication.NOT_APPLICABLE -> return !requireNative
+            Os4LauncherIdentityPolicy.Publication.BLOCKED -> return false
+            Os4LauncherIdentityPolicy.Publication.REQUIRED -> Unit
+        }
+        manualRestartEpoch.incrementAndGet() // older queued/in-flight publishers cannot restart HOME
+        suppressAutoRestartUntilMs = android.os.SystemClock.elapsedRealtime() + 15_000L
+        return syncIfLauncherChangedBlocking(context, requestRestart = false, forcePublish = true)
     }
 
     private fun syncIfLauncherChangedBlocking(
         context: Context,
         requestRestart: Boolean,
         forcePublish: Boolean = false,
-    ) {
+    ): Boolean {
         val app = context.applicationContext
-        if (!supportsPublisher(app)) return
-        val current = readLauncherStamp(app) ?: return
-        val future = worker.submit {
+        if (!supportsPublisher(app)) return false
+        val current = readLauncherStamp(app) ?: return false
+        val restartEpoch = manualRestartEpoch.get()
+        val future = worker.submit<Boolean> {
             val persisted = app.getSharedPreferences("os4_sync_state", Context.MODE_PRIVATE)
                 .getString("last_synced_launcher_stamp", null)
             if (forcePublish || current != persisted) {
                 lastLauncherStamp = current
                 val reason = if (forcePublish) "manual_restart" else "launcher_changed"
-                runCatching { publishNow(app, reason, requestRestart) }
-                    .onFailure { Log.e(TAG, "[$reason] blocking publish failed", it) }
-            }
+                publishNow(app, reason, restartEpoch, requestRestart)
+            } else true
         }
-        runCatching { future.get(8L, java.util.concurrent.TimeUnit.SECONDS) }
-            .onFailure { Log.w(TAG, "syncIfLauncherChangedBlocking timed out or failed", it) }
+        return try {
+            future.get(if (forcePublish) 90L else 8L, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (error: Exception) {
+            // If running, let the single writer finish its atomic publication. A manual
+            // publication cannot itself request a restart, even if it completes late.
+            future.cancel(false)
+            if (error is InterruptedException) Thread.currentThread().interrupt()
+            Log.w(TAG, "syncIfLauncherChangedBlocking timed out or failed", error)
+            false
+        }
     }
 
     private fun readLauncherStamp(context: Context): String? = runCatching {
@@ -96,27 +113,33 @@ object Os4ConfigSync {
         synchronized(lock) {
             latestReason = reason
             pendingFuture?.cancel(false)
+            val restartEpoch = manualRestartEpoch.get()
             pendingFuture = worker.schedule({
                 val runReason = synchronized(lock) {
                     pendingFuture = null
                     latestReason ?: reason
                 }
-                runCatching { publishNow(context, runReason) }
+                runCatching { publishNow(context, runReason, restartEpoch) }
                     .onFailure { Log.e(TAG, "[$runReason] publish failed", it) }
             }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
         }
     }
 
-    private fun supportsPublisher(context: Context): Boolean {
-        if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) return false
-        return runCatching {
-            val info = context.packageManager.getApplicationInfo("com.miui.home", 0)
-            val hasCode = (info.flags and ApplicationInfo.FLAG_HAS_CODE) != 0
-            Os4LauncherIdentityPolicy.matchesAotPublisher("com.miui.home", hasCode, true)
-        }.getOrDefault(false)
-    }
+    private fun supportsPublisher(context: Context): Boolean =
+        publicationPolicy(context) == Os4LauncherIdentityPolicy.Publication.REQUIRED
 
-    private fun publishNow(context: Context, reason: String, requestRestart: Boolean = true) {
+    private fun publicationPolicy(context: Context): Os4LauncherIdentityPolicy.Publication =
+        runCatching {
+            val info = context.packageManager.getApplicationInfo(Os4LauncherIdentityPolicy.TARGET_PACKAGE, 0)
+            val hasCode = (info.flags and ApplicationInfo.FLAG_HAS_CODE) != 0
+            Os4LauncherIdentityPolicy.publication(
+                info.packageName, hasCode,
+                context.getSystemService(UserManager::class.java)?.isSystemUser == true,
+                Build.SUPPORTED_ABIS,
+            )
+        }.getOrDefault(Os4LauncherIdentityPolicy.Publication.BLOCKED)
+
+    private fun publishNow(context: Context, reason: String, restartEpoch: Long, requestRestart: Boolean = true): Boolean {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val syncPrefs = context.getSharedPreferences("os4_sync_state", Context.MODE_PRIVATE)
         val currentStamp = readLauncherStamp(context)
@@ -135,13 +158,14 @@ object Os4ConfigSync {
             widgetPublished = Os4WidgetMaterials.publish(context, prefs, force = true)
         }
         if (!widgetPublished) Log.e(TAG, "[$reason] MAML widget override publish failed")
-        if (reason == "install" || launcherChanged) {
+        val remoteRulesPublished = if (reason == "install" || launcherChanged) {
             runCatching {
                 Os4RemoteWidgetCatalog.scan(context)
                 val rvOk = Os4RemoteWidgetCatalog.deployHiddenRules(context, prefs)
                 Log.i(TAG, "[$reason] RemoteViews catalog synced & deployed=$rvOk")
-            }.onFailure { Log.w(TAG, "[$reason] RemoteViews auto-sync failed", it) }
-        }
+                rvOk
+            }.onFailure { Log.w(TAG, "[$reason] RemoteViews auto-sync failed", it) }.getOrDefault(false)
+        } else true
         val conf = Os4MainScreenOptions.fromPreferences(prefs.all)
         if (conf == null) Log.e(TAG, "[$reason] invalid options; native snapshot cleared")
         // The vendor's named Dart AOT symbols live in XZ .gnu_debugdata.
@@ -304,11 +328,14 @@ object Os4ConfigSync {
         } else conf
         val published = Os4RootConfWriter.write(context, resolved ?: "")
         Log.i(TAG, "[$reason] options published=$published cleared=${conf.isNullOrEmpty()}")
-        if (published && currentStamp != null && currentStamp != prevStamp) {
+        val ready = published && widgetPublished && remoteRulesPublished && conf != null
+        if (ready && currentStamp != null && currentStamp != prevStamp) {
             syncPrefs.edit().putString("last_synced_launcher_stamp", currentStamp).apply()
         }
-        if (launcherSwitched && published) {
-            if (!requestRestart || System.currentTimeMillis() < suppressAutoRestartUntilMs) {
+        fun canRequestRestart() = requestRestart && restartEpoch == manualRestartEpoch.get()
+                && android.os.SystemClock.elapsedRealtime() >= suppressAutoRestartUntilMs
+        if (launcherSwitched && ready) {
+            if (!canRequestRestart()) {
                 Log.i(TAG, "[$reason] skipped auto restart after version switch (manual restart pending)")
             } else if (LiquidDockRestart.request()) {
                 Log.i(TAG, "[$reason] requested Launcher restart after version switch")
@@ -320,7 +347,7 @@ object Os4ConfigSync {
          * previous manifest. Reload on either transition, but only after BOTH
          * snapshots have been published. Failed writes/requests are retriable. */
         val requestedWidgetGlass = Os4WidgetMaterials.isGlassRequested(prefs)
-        if (widgetPublished && published && previousWidgetGlass != requestedWidgetGlass) {
+        if (ready && canRequestRestart() && previousWidgetGlass != requestedWidgetGlass) {
             if (LiquidDockRestart.request()) {
                 Os4WidgetMaterials.recordReloadRequested(context, requestedWidgetGlass)
                 LiquidDockRestart.pullHomeForward(context)
@@ -329,5 +356,6 @@ object Os4ConfigSync {
                 Log.e(TAG, "[$reason] widget resources published but Launcher reload request failed")
             }
         }
+        return ready
     }
 }

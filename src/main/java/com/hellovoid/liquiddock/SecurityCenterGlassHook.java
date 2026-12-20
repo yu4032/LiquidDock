@@ -17,8 +17,9 @@ final class SecurityCenterGlassHook {
     private static final Object LOCK = new Object();
     private static final SecurityCenterOneShotTipPolicy UNSUPPORTED_TIP =
             new SecurityCenterOneShotTipPolicy();
-    private static final SecurityCenterHookActivationState ACTIVATION =
-            new SecurityCenterHookActivationState();
+
+    private static final Api102HookDomain SEMANTIC_HOOKS =
+            Api102HookDomain.forProcess("securityCenter.semantic");
 
     private static boolean bootstrapInstalled;
     private static boolean validatedHooksInstalled;
@@ -66,7 +67,6 @@ final class SecurityCenterGlassHook {
                     try {
                         installValidatedHooksOnce(context);
                     } catch (Throwable error) {
-                        ACTIVATION.onValidationFailed();
                         showUnsupportedTipOnce(context);
                         log("semantic hook installation failed closed", error);
                     }
@@ -84,7 +84,7 @@ final class SecurityCenterGlassHook {
         final ClassLoader loader;
         final LiquidDockConfig config;
         synchronized (LOCK) {
-            if (validatedHooksInstalled) return;
+            if (validatedHooksInstalled || SEMANTIC_HOOKS.state() != Api102HookDomain.State.IDLE) return;
             loader = installedLoader;
             config = installedConfig;
         }
@@ -131,57 +131,57 @@ final class SecurityCenterGlassHook {
                         vendorBridge, allAppsCornerRadiusResId, gameToolboxCornerRadiusResId);
 
         synchronized (LOCK) {
-            if (validatedHooksInstalled) {
-                nextCoordinator.releaseAll();
-                return;
+            if (validatedHooksInstalled || SEMANTIC_HOOKS.state() != Api102HookDomain.State.IDLE) return;
+            SEMANTIC_HOOKS.begin();
+            try {
+                SecurityCenterEarlyPrepareHook.install(SEMANTIC_HOOKS, contract, videoMainContentResId);
+                SEMANTIC_HOOKS.hook(allAppsMotion.attach(), chain -> {
+                    Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
+                    if (isCommitted(contract)) {
+                        observeAllAppsTransitionStart(
+                                chain.getArgs().size() > 1 ? chain.getArgs().get(1) : null,
+                                contract,
+                                true);
+                    }
+                    return result;
+                });
+                SEMANTIC_HOOKS.hook(allAppsMotion.dismiss(), chain -> {
+                    if (isCommitted(contract)) {
+                        observeAllAppsTransitionStart(
+                                chain.getArgs().isEmpty() ? null : chain.getArgs().get(0),
+                                contract,
+                                false);
+                    }
+                    return chain.proceed(chain.getArgs().toArray(new Object[0]));
+                });
+                SEMANTIC_HOOKS.hook(allAppsMotion.dismissToPoint(), chain -> {
+                    if (isCommitted(contract)) {
+                        observeAllAppsTransitionStart(
+                                chain.getArgs().isEmpty() ? null : chain.getArgs().get(0),
+                                contract,
+                                false);
+                    }
+                    return chain.proceed(chain.getArgs().toArray(new Object[0]));
+                });
+
+                // Keep the native host authoritative for lifetime. A Security Center sidebar can reuse
+                // the same TurboLayout across hide/show cycles without re-running configure(). Observe
+                // show() to invalidate stale backdrops; attach/detach/root replacement perform teardown.
+                SEMANTIC_HOOKS.hook(sidebarLifecycle.show(), chain -> {
+                    SecurityCenterGlassCoordinator live = currentCoordinator(contract);
+                    if (live != null) live.onSidebarShowRequested();
+                    return chain.proceed(chain.getArgs().toArray(new Object[0]));
+                });
+
+                SEMANTIC_HOOKS.commit();
+            } catch (RuntimeException | Error error) {
+                SEMANTIC_HOOKS.abort(); // blocked rollback leaves all surviving callbacks inert
+                throw error;
             }
             installedContract = contract;
             coordinator = nextCoordinator;
-
-            HookUtil.hook(allAppsMotion.attach(), chain -> {
-                Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
-                if (ACTIVATION.allowsMutation()) {
-                    observeAllAppsTransitionStart(
-                            chain.getArgs().size() > 1 ? chain.getArgs().get(1) : null,
-                            contract,
-                            true);
-                }
-                return result;
-            });
-            HookUtil.hook(allAppsMotion.dismiss(), chain -> {
-                if (ACTIVATION.allowsMutation()) {
-                    observeAllAppsTransitionStart(
-                            chain.getArgs().isEmpty() ? null : chain.getArgs().get(0),
-                            contract,
-                            false);
-                }
-                return chain.proceed(chain.getArgs().toArray(new Object[0]));
-            });
-            HookUtil.hook(allAppsMotion.dismissToPoint(), chain -> {
-                if (ACTIVATION.allowsMutation()) {
-                    observeAllAppsTransitionStart(
-                            chain.getArgs().isEmpty() ? null : chain.getArgs().get(0),
-                            contract,
-                            false);
-                }
-                return chain.proceed(chain.getArgs().toArray(new Object[0]));
-            });
-
-            // Keep the native host authoritative for lifetime. A Security Center sidebar can reuse
-            // the same TurboLayout across hide/show cycles without re-running configure(). Observe
-            // show() to invalidate stale backdrops; attach/detach/root replacement perform teardown.
-            HookUtil.hook(sidebarLifecycle.show(), chain -> {
-                SecurityCenterGlassCoordinator live = currentCoordinator(contract);
-                if (live != null) live.onSidebarShowRequested();
-                return chain.proceed(chain.getArgs().toArray(new Object[0]));
-            });
-
-            ACTIVATION.onCallbacksRegistered();
-            ACTIVATION.onValidationCommitted();
-            if (!ACTIVATION.allowsMutation()) {
-                throw new IllegalStateException("semantic hook activation did not commit");
-            }
             validatedHooksInstalled = true;
+            SecurityCenterGlassRuntimeState.setOwner(nextCoordinator);
         }
         try {
             log("semantic hooks installed; versionCode observed="
@@ -224,6 +224,10 @@ final class SecurityCenterGlassHook {
         }
         if (!targetPresent) live.fadeAllAppsOnExit(turbo);
         live.refreshTransitionFrame(turbo);
+    }
+
+    static boolean isCommitted(SecurityCenterSemanticContractResolver.ResolvedContract contract) {
+        return currentCoordinator(contract) != null;
     }
 
     private static SecurityCenterGlassCoordinator currentCoordinator(

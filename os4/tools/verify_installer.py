@@ -1,4 +1,4 @@
-"""Verify the signed OS4 test APK still contains the exact native library, entrypoint and 16 KiB alignment."""
+"""Verify the OS4 test APK payload contains the exact native library, entrypoint and 16 KiB alignment."""
 from __future__ import annotations
 
 import hashlib
@@ -38,12 +38,12 @@ def verify(apk: Path, library: Path) -> None:
             boundary = PAGE if entry.filename.endswith(".so") else 4
             if data_offset % boundary != 0:
                 raise AssertionError(f"{entry.filename} aligned to {data_offset % boundary}/{boundary}")
-        print(f"Verified signed APK: {apk}")
+        print(f"Verified APK payload: {apk}")
         print(f"Native SHA-256: {hashlib.sha256(actual).hexdigest()}")
         print(f"APK SHA-256: {hashlib.sha256(apk.read_bytes()).hexdigest()}")
-        print(f"Native entry data offset: {info.header_offset} (local header)")
+        print(f"Native ZIP local header offset: {info.header_offset}")
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        raise SystemExit("Usage: verify_installer.py SIGNED_APK NATIVE_SO")
+        raise SystemExit("Usage: verify_installer.py APK NATIVE_SO")
     verify(Path(sys.argv[1]), Path(sys.argv[2]))

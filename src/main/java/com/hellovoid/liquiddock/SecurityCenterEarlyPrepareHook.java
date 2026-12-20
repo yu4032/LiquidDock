@@ -6,15 +6,13 @@ import android.view.ViewTreeObserver;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.Map;
-import java.util.Set;
 import java.util.WeakHashMap;
 
 /** Defers Security Center material binding until the configured panel views are actually ready. */
 final class SecurityCenterEarlyPrepareHook {
     private static final Object LOCK = new Object();
-    private static final Set<Method> INSTALLED = new HashSet<>();
     private static final Map<View, PendingPrepare> PENDING = new WeakHashMap<>();
     private static final int ASSISTANT_GAME = 1;
     private static final int ASSISTANT_VIDEO = 3;
@@ -23,23 +21,25 @@ final class SecurityCenterEarlyPrepareHook {
     private SecurityCenterEarlyPrepareHook() {}
 
     static void install(
+            Api102HookDomain domain,
             SecurityCenterSemanticContractResolver.ResolvedContract contract,
             int videoMainContentResId) {
-        if (contract == null || videoMainContentResId == 0) return;
-        Method configure = contract.configure();
-        synchronized (LOCK) {
-            if (!INSTALLED.add(configure)) return;
+        if (contract == null || videoMainContentResId == 0) {
+            throw new IllegalArgumentException("missing Security Center prepare contract");
         }
-        HookUtil.hook(configure, chain -> {
+        Method configure = contract.configure();
+        domain.hook(configure, chain -> {
             Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
+            if (!SecurityCenterGlassHook.isCommitted(contract)) return result;
             Object turboObject = chain.getThisObject();
             Object typeArg = chain.getArgs().size() > 4 ? chain.getArgs().get(4) : null;
             if (!(turboObject instanceof View) || typeArg == null) return result;
             try {
                 int type = assistantType(typeArg, contract);
-                if (type == 0) return result;
-                if (type != ASSISTANT_GLOBAL_DOCK
-                        && !SecurityCenterGlassRuntimeState.isExtraPanelsEnabled()) {
+                if (type == 0) {
+                    PendingPrepare old;
+                    synchronized (LOCK) { old = PENDING.remove((View) turboObject); }
+                    if (old != null) old.dispose();
                     return result;
                 }
                 armPendingPrepare(
@@ -62,7 +62,20 @@ final class SecurityCenterEarlyPrepareHook {
             previous = PENDING.put(turbo, next);
         }
         if (previous != null) previous.dispose();
-        next.arm();
+        turbo.addOnAttachStateChangeListener(next);
+        next.refresh();
+    }
+
+    /** Called on the UI thread after the effective preferences change. */
+    static void refreshPending() {
+        final ArrayList<PendingPrepare> candidates;
+        synchronized (LOCK) { candidates = new ArrayList<>(PENDING.values()); }
+        for (PendingPrepare candidate : candidates) {
+            // The runtime may have released the coordinator's current carriers while this
+            // tree stayed attached (e.g. extra-panels off). Rebind from the live getters.
+            candidate.markBound(null, null, null);
+            candidate.refresh();
+        }
     }
 
     private static boolean tryBindWhenReady(PendingPrepare pending) {
@@ -212,13 +225,21 @@ final class SecurityCenterEarlyPrepareHook {
             this.videoMainContentResId = videoMainContentResId;
         }
 
-        void arm() {
+        void refresh() {
             View turbo = turboRef.get();
             if (turbo == null || disposed) {
                 dispose();
                 return;
             }
-            turbo.addOnAttachStateChangeListener(this);
+            if (!eligible()) {
+                disarmPreDraw();
+                if (layoutWatchRegistered) {
+                    turbo.removeOnLayoutChangeListener(this);
+                    layoutWatchRegistered = false;
+                }
+                markBound(null, null, null);
+                return;
+            }
             if (tryBindWhenReady(this)) {
                 onBound(turbo);
                 return;
@@ -229,6 +250,10 @@ final class SecurityCenterEarlyPrepareHook {
         @Override
         public boolean onPreDraw() {
             if (disposed) return true;
+            if (!eligible()) {
+                refresh();
+                return true;
+            }
             View turbo = turboRef.get();
             if (turbo == null) {
                 dispose();
@@ -258,11 +283,7 @@ final class SecurityCenterEarlyPrepareHook {
         @Override
         public void onViewAttachedToWindow(View view) {
             if (disposed || view != turboRef.get()) return;
-            if (tryBindWhenReady(this)) {
-                onBound(view);
-                return;
-            }
-            armPreDrawIfAttached(view);
+            refresh();
         }
 
         @Override
@@ -272,7 +293,7 @@ final class SecurityCenterEarlyPrepareHook {
 
         private void onBound(View turbo) {
             if (!keepsWatchingCarrierIdentity()) {
-                dispose();
+                disarmPreDraw();
                 return;
             }
             // Stop per-frame OnPreDraw polling once Video Toolbox is bound; switch to layout-only
@@ -290,6 +311,12 @@ final class SecurityCenterEarlyPrepareHook {
             if (tree != null && tree.isAlive()) {
                 tree.removeOnPreDrawListener(this);
             }
+        }
+
+        private boolean eligible() {
+            return SecurityCenterGlassHook.isCommitted(contract)
+                    && SecurityCenterGlassRuntimeState.isEnabled()
+                    && (type == ASSISTANT_GLOBAL_DOCK || SecurityCenterGlassRuntimeState.isExtraPanelsEnabled());
         }
 
         private boolean keepsWatchingCarrierIdentity() {

@@ -207,9 +207,78 @@ static uintptr_t ld_w1x1_find_cl_items(struct ld_dart_context *c, uintptr_t cl, 
 
 static const uint8_t ld_w1x1_empty_args_desc[64] __attribute__((aligned(16))) = { 0 };
 
+static void ld_w1x1_write_geometry(uintptr_t widget, int64_t x, int64_t y, int64_t sx, int64_t sy)
+{
+    memcpy((void *)(widget + g_ld_off.item_cell_x), &x, sizeof x);
+    memcpy((void *)(widget + g_ld_off.item_cell_y), &y, sizeof y);
+    memcpy((void *)(widget + g_ld_off.item_span_x), &sx, sizeof sx);
+    memcpy((void *)(widget + g_ld_off.item_span_y), &sy, sizeof sy);
+}
+
+static int ld_w1x1_geometry_matches(uintptr_t widget, int64_t x, int64_t y, int64_t sx, int64_t sy)
+{
+    return ld_heap_i64(widget, g_ld_off.item_cell_x) == x &&
+           ld_heap_i64(widget, g_ld_off.item_cell_y) == y &&
+           ld_heap_i64(widget, g_ld_off.item_span_x) == sx &&
+           ld_heap_i64(widget, g_ld_off.item_span_y) == sy;
+}
+
+static int ld_w1x1_resize_cell_available(struct ld_dart_context *c, uintptr_t cl, uintptr_t widget,
+                                         int64_t x, int64_t y, int64_t sx, int64_t sy)
+{
+    if (x < 0 || y < 0) return 0;
+    uint64_t a[8] = { 0, cl, (uint64_t)x, (uint64_t)y, 0, (uint64_t)(sx << 1), (uint64_t)(sy << 1), 0 };
+    if (ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_IS_LEGAL_XY], a, 0) != c->x[22] + 0x20) return 0;
+    a[7] = widget;
+    return ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_IS_CELL_OCCUPIED_EXCEPT], a, 0) == c->x[22] + 0x30;
+}
+
+static void ld_w1x1_frame_offsets(size_t offsets[4])
+{
+    offsets[0] = g_ld_off.rfc_cell_x;
+    offsets[1] = g_ld_off.rfc_cell_y;
+    offsets[2] = g_ld_off.rfc_span_x;
+    offsets[3] = g_ld_off.rfc_span_y;
+}
+
+static void ld_w1x1_frame_target(uint32_t target[4])
+{
+    target[0] = (uint32_t)g_w1x1_pending.cell_x << 1;
+    target[1] = (uint32_t)g_w1x1_pending.cell_y << 1;
+    target[2] = (uint32_t)g_w1x1_pending.span_x << 1;
+    target[3] = (uint32_t)g_w1x1_pending.span_y << 1;
+}
+
+static void ld_w1x1_rollback_frame(struct ld_dart_context *c)
+{
+    /* The manager owns frame creation/removal. Only undo our own geometry
+     * writes if the same frame controller still refers to this widget. */
+    uintptr_t ctrl = g_w1x1_pending.frame;
+    uintptr_t rx = ld_heap_pointer(c, ctrl, g_ld_off.rfc_widget_rx);
+    if (!rx || rx != g_w1x1_pending.frame_rx ||
+        ld_heap_pointer(c, rx, 0x7) != g_w1x1_pending.widget ||
+        ld_dart_cid(ctrl) != g_w1x1_pending.frame_cid || ld_dart_is_ro_addr(ctrl)) return;
+
+    size_t offsets[4];
+    uint32_t target[4];
+    ld_w1x1_frame_offsets(offsets);
+    ld_w1x1_frame_target(target);
+    for (size_t i = 0; i < 4; ++i) {
+        uint32_t live;
+        uintptr_t field = ctrl + offsets[i];
+        /* Do not overwrite anything the launcher changed while committing. */
+        if (ld_read_heap(field, &live, sizeof live) && live == target[i])
+            memcpy((void *)field, &g_w1x1_pending.previous_frame[i], sizeof live);
+    }
+}
+
 static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl, uintptr_t widget, int mode)
 {
-    int64_t screen_id = ld_heap_i64(widget, g_ld_off.item_screen);
+    if (g_w1x1_pending.active || g_w1x1_pending.frame) return;
+    if (!widget || !(widget & 1) || widget == c->x[22] || ld_dart_is_ro_addr(widget)) return;
+    int64_t item_id, screen_id;
+    if (!ld_read_heap(widget + g_ld_off.item_id, &item_id, sizeof item_id) ||
+        !ld_read_heap(widget + g_ld_off.item_screen, &screen_id, sizeof screen_id)) return;
     int64_t cx = ld_heap_i64(widget, g_ld_off.item_cell_x);
     int64_t cy = ld_heap_i64(widget, g_ld_off.item_cell_y);
 
@@ -220,13 +289,20 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
     int64_t target_sy = is_expand ? (is_4x4_pair ? 4 : 2) : (is_4x4_pair ? 2 : 1);
     int64_t target_x = cx, target_y = cy;
 
+    /* Reject stale menu state and failed field reads before changing anything. */
+    int64_t old_sx = is_expand ? target_sx / 2 : target_sx * 2;
+    int64_t old_sy = is_expand ? target_sy / 2 : target_sy * 2;
+    if (mode < LD_WRESIZE_1X1_TO_2X2 || mode > LD_WRESIZE_4X4_TO_2X2 ||
+        cx < 0 || cy < 0 || cx > INT32_MAX - 2 || cy > INT32_MAX - 2 ||
+        !ld_w1x1_geometry_matches(widget, cx, cy, old_sx, old_sy)) return;
+    struct ld_w1x1_pos cur_key = ld_w1x1_pos_key(screen_id, cx, cy);
     uintptr_t cl = ld_w1x1_find_cell_layout(c, ws_ctrl, widget);
+    if (!cl || !g_w1x1_rt[LD_W1X1_IS_LEGAL_XY] || !g_w1x1_rt[LD_W1X1_IS_CELL_OCCUPIED_EXCEPT]) {
+        ld_blog("widget resize: cellLayout not found");
+        return;
+    }
 
     if (is_expand) {
-        if (!cl || !g_w1x1_rt[LD_W1X1_IS_LEGAL_XY] || !g_w1x1_rt[LD_W1X1_IS_CELL_OCCUPIED_EXCEPT]) {
-            ld_blog("widget resize: cellLayout not found");
-            return;
-        }
         static const int dx_2x2[4] = { 0, -1, 0, -1 };
         static const int dy_2x2[4] = { 0, 0, -1, -1 };
         static const int dx_4x2[6] = { 0, -1, -2, 0, -1, -2 };
@@ -240,13 +316,7 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
         for (int i = 0; i < n_cand; i++) {
             int64_t nx = cx + dx[i];
             int64_t ny = cy + dy[i];
-            if (nx < 0 || ny < 0) continue;
-            uint64_t a_legal[8] = { 0, cl, (uint64_t)nx, (uint64_t)ny, 0, (uint64_t)(target_sx << 1), (uint64_t)(target_sy << 1), 0 };
-            uint64_t legal = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_IS_LEGAL_XY], a_legal, 0);
-            if (legal & 0x10u) continue; /* FALSE */
-            uint64_t a_occ[8] = { 0, cl, (uint64_t)nx, (uint64_t)ny, 0, (uint64_t)(target_sx << 1), (uint64_t)(target_sy << 1), widget };
-            uint64_t occ = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_IS_CELL_OCCUPIED_EXCEPT], a_occ, 0);
-            if (!(occ & 0x10u)) continue; /* TRUE = occupied */
+            if (!ld_w1x1_resize_cell_available(c, cl, widget, nx, ny, target_sx, target_sy)) continue;
             target_x = nx;
             target_y = ny;
             found = 1;
@@ -257,12 +327,12 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
                     (long long)target_sx, (long long)target_sy, (long long)cx, (long long)cy);
             return;
         }
-        int64_t item_id = ld_heap_i64(widget, g_ld_off.item_id);
-        ld_w1x1_add_enlarged(ld_w1x1_pos_key(screen_id, target_x, target_y),
-                             (int32_t)cx, (int32_t)cy, item_id);
+        if (ld_w1x1_enlarged_index(ld_w1x1_pos_key(screen_id, target_x, target_y), item_id)
+                == LD_W1X1_MAX_ENLARGED && g_w1x1_enlarged_count == LD_W1X1_MAX_ENLARGED) {
+            ld_blog("widget resize: index full");
+            return;
+        }
     } else {
-        uint64_t cur_key = ld_w1x1_pos_key(screen_id, cx, cy);
-        int64_t item_id = ld_heap_i64(widget, g_ld_off.item_id);
         int32_t ox = (int32_t)cx, oy = (int32_t)cy;
         int has_saved = ld_w1x1_find_enlarged(cur_key, item_id, &ox, &oy);
         const int64_t restore_cand[10][2] = {
@@ -278,22 +348,16 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
             { cx + 2, cy + 2 }
         };
         int n_restore = is_4x4_pair ? 10 : (is_4x2_pair ? 6 : 5);
-        if (cl && g_w1x1_rt[LD_W1X1_IS_LEGAL_XY] && g_w1x1_rt[LD_W1X1_IS_CELL_OCCUPIED_EXCEPT]) {
-            for (int i = 0; i < n_restore; i++) {
-                int64_t rx = restore_cand[i][0], ry = restore_cand[i][1];
-                if (rx < 0 || ry < 0) continue;
-                uint64_t a_legal[8] = { 0, cl, (uint64_t)rx, (uint64_t)ry, 0, (uint64_t)(target_sx << 1), (uint64_t)(target_sy << 1), 0 };
-                uint64_t legal = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_IS_LEGAL_XY], a_legal, 0);
-                if (legal & 0x10u) continue; /* FALSE */
-                uint64_t a_occ[8] = { 0, cl, (uint64_t)rx, (uint64_t)ry, 0, (uint64_t)(target_sx << 1), (uint64_t)(target_sy << 1), widget };
-                uint64_t occ = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_IS_CELL_OCCUPIED_EXCEPT], a_occ, 0);
-                if (!(occ & 0x10u)) continue; /* TRUE = occupied */
-                target_x = rx;
-                target_y = ry;
-                break;
-            }
+        int found = 0;
+        for (int i = 0; i < n_restore; i++) {
+            int64_t rx = restore_cand[i][0], ry = restore_cand[i][1];
+            if (!ld_w1x1_resize_cell_available(c, cl, widget, rx, ry, target_sx, target_sy)) continue;
+            target_x = rx;
+            target_y = ry;
+            found = 1;
+            break;
         }
-        if (has_saved) ld_w1x1_remove_enlarged(cur_key, item_id);
+        if (!found) return;
     }
 
     uint32_t cid = ld_dart_cid(widget);
@@ -315,19 +379,55 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
         g_w1x1_pending.span_y = target_sy;
 
         uint64_t a_add[8] = { 0, mgr, widget, c->x[22] + 0x20, 0, 0, 0, 0 };
-        (void)ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_ADD_RESIZE_FRAME], a_add, 0);
-
-        uint64_t a_commit[8] = { 0, mgr, 0, 0, 0, 0, 0, 0 };
-        (void)ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_COMMIT_WIDGET_RESIZE], a_commit, 0);
-
+        uint64_t ret = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_ADD_RESIZE_FRAME], a_add, 0);
+        if (ret != c->x[22] + 0x30) {
+            uint64_t a_commit[8] = { 0, mgr, 0, 0, 0, 0, 0, 0 };
+            ret = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_COMMIT_WIDGET_RESIZE], a_commit, 0);
+        }
+        int applied = g_w1x1_pending.frame != 0;
         g_w1x1_pending.active = 0;
-    } else if (!ld_dart_is_ro_addr(widget)) {
-        memcpy((void *)(widget + g_ld_off.item_cell_x), &target_x, sizeof target_x);
-        memcpy((void *)(widget + g_ld_off.item_cell_y), &target_y, sizeof target_y);
-        memcpy((void *)(widget + g_ld_off.item_span_x), &target_sx, sizeof target_sx);
-        memcpy((void *)(widget + g_ld_off.item_span_y), &target_sy, sizeof target_sy);
+        if (applied && ret == c->x[22] + 0x30) {
+            if (ld_heap_i64(widget, g_ld_off.item_id) == item_id &&
+                ld_heap_i64(widget, g_ld_off.item_screen) == screen_id) {
+                ld_w1x1_rollback_frame(c);
+                if (!ld_dart_is_ro_addr(widget) &&
+                    ld_w1x1_geometry_matches(widget, target_x, target_y, target_sx, target_sy))
+                    ld_w1x1_write_geometry(widget, cx, cy, old_sx, old_sy);
+            }
+        }
+        g_w1x1_pending.frame = 0;
+        if (!applied || ret == c->x[22] + 0x30) return;
+    } else {
+        void *copy_fn = is_maml ? g_w1x1_rt[LD_W1X1_MAML_WIDGET_COPY] : g_w1x1_rt[LD_W1X1_APP_WIDGET_COPY];
+        if (!copy_fn || !g_w1x1_rt[LD_W1X1_UPDATE_ITEM_DATABASE]) return;
+        ld_w1x1_write_geometry(widget, target_x, target_y, target_sx, target_sy);
+        uint64_t a_copy[8] = { 0, widget, 0, 0, 0, 0, 0, 0 };
+        uint64_t bundle = ld_dart_call_raw(c, copy_fn, a_copy, 0);
+        if (!(bundle & 1) || bundle == c->x[22]) {
+            ld_w1x1_write_geometry(widget, cx, cy, old_sx, old_sy);
+            return;
+        }
+        uint64_t a_db[8] = { 0, widget, bundle, 0, 0, 0, 0, 0 };
+        uint64_t ret = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_UPDATE_ITEM_DATABASE], a_db, 0);
+        if (ret == c->x[22] + 0x30) {
+            ld_w1x1_write_geometry(widget, cx, cy, old_sx, old_sy);
+            return;
+        }
+    }
 
-        if (cl && g_w1x1_rt[LD_W1X1_UPDATE_OCCUPIED_MARKS]) {
+    /* The Dart calls may return void or dispatch asynchronously. This checks
+     * the live launcher model after dispatch, not durable SQLite completion. */
+    if (ld_heap_i64(widget, g_ld_off.item_id) != item_id ||
+        ld_heap_i64(widget, g_ld_off.item_screen) != screen_id ||
+        !ld_w1x1_geometry_matches(widget, target_x, target_y, target_sx, target_sy)) return;
+    if (is_expand)
+        ld_w1x1_add_enlarged(ld_w1x1_pos_key(screen_id, target_x, target_y), (int32_t)cx, (int32_t)cy, item_id);
+    else
+        ld_w1x1_remove_enlarged(cur_key, item_id);
+
+    /* Grid rebuilds may synchronously query the enlarged-widget gate. */
+    if (cid != g_w1x1_app_widget_cid) {
+        if (g_w1x1_rt[LD_W1X1_UPDATE_OCCUPIED_MARKS]) {
             uintptr_t items = ld_w1x1_find_cl_items(c, cl, widget);
             if (items) {
                 uint64_t a_occ[8] = {
@@ -338,22 +438,13 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
                 (void)ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_UPDATE_OCCUPIED_MARKS], a_occ, 0);
             }
         }
-        if (cl && g_w1x1_rt[LD_W1X1_REQUEST_UPDATE_GRID_CELLS]) {
+        if (g_w1x1_rt[LD_W1X1_REQUEST_UPDATE_GRID_CELLS]) {
             uint64_t a_req[8] = { 0, cl, 0, 0, 0, 0, 0, 0 };
             (void)ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_REQUEST_UPDATE_GRID_CELLS], a_req, 0);
         }
-        void *copy_fn = is_maml ? g_w1x1_rt[LD_W1X1_MAML_WIDGET_COPY] : g_w1x1_rt[LD_W1X1_APP_WIDGET_COPY];
-        if (copy_fn && g_w1x1_rt[LD_W1X1_UPDATE_ITEM_DATABASE]) {
-            uint64_t a_copy[8] = { 0, widget, 0, 0, 0, 0, 0, 0 };
-            uint64_t bundle = ld_dart_call_raw(c, copy_fn, a_copy, 0);
-            if (bundle && (bundle & 1) && bundle != c->x[22]) {
-                uint64_t a_db[8] = { 0, widget, bundle, 0, 0, 0, 0, 0 };
-                (void)ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_UPDATE_ITEM_DATABASE], a_db, 0);
-            }
-        }
     }
 
-    ld_blog("widget 1x1<->2x2 toggled (%lld,%lld) -> (%lld,%lld) span %lldx%lld cid=0x%x type=%lld maml=%d",
+    ld_blog("widget resize committed (%lld,%lld) -> (%lld,%lld) span %lldx%lld cid=0x%x type=%lld maml=%d",
             (long long)cx, (long long)cy, (long long)target_x, (long long)target_y,
             (long long)target_sx, (long long)target_sy, (unsigned)cid, (long long)type_id, is_maml);
 }
@@ -386,6 +477,7 @@ __attribute__((used)) static int ld_w1x1_on_resize_needed(struct ld_dart_context
 {
     if (!g_w1x1_pending.active) return 0;
     uintptr_t ctrl = c->x[1];
+    if (!(ctrl & 1u) || ctrl == c->x[22]) return 0;
     uintptr_t rx = ld_heap_pointer(c, ctrl, g_ld_off.rfc_widget_rx);
     uintptr_t widget = rx ? ld_heap_pointer(c, rx, 0x7) : 0;
     if (!widget || widget != g_w1x1_pending.widget) return 0;
@@ -394,25 +486,28 @@ __attribute__((used)) static int ld_w1x1_on_resize_needed(struct ld_dart_context
     int64_t cy = g_w1x1_pending.cell_y;
     int64_t sx = g_w1x1_pending.span_x;
     int64_t sy = g_w1x1_pending.span_y;
+    if (ld_dart_is_ro_addr(widget) || ld_dart_is_ro_addr(ctrl)) return 0;
+    uint32_t cid = ld_dart_cid(ctrl);
+    if (!cid) return 0;
+    size_t offsets[4];
+    uint32_t before[4], target[4];
+    ld_w1x1_frame_offsets(offsets);
+    ld_w1x1_frame_target(target);
+    for (size_t i = 0; i < 4; ++i) {
+        /* Snapshot all four fields before writing either object. Only Smis
+         * may be restored across the Dart call without a GC write barrier. */
+        if (!ld_read_heap(ctrl + offsets[i], &before[i], sizeof before[i]) || (before[i] & 1u))
+            return 0;
+    }
+
+    g_w1x1_pending.frame = ctrl;
+    g_w1x1_pending.frame_rx = rx;
+    g_w1x1_pending.frame_cid = cid;
+    memcpy(g_w1x1_pending.previous_frame, before, sizeof before);
+    ld_w1x1_write_geometry(widget, cx, cy, sx, sy);
+    for (size_t i = 0; i < 4; ++i)
+        memcpy((void *)(ctrl + offsets[i]), &target[i], sizeof target[i]);
     g_w1x1_pending.active = 0;
-
-    if (!ld_dart_is_ro_addr(widget)) {
-        memcpy((void *)(widget + g_ld_off.item_cell_x), &cx, sizeof cx);
-        memcpy((void *)(widget + g_ld_off.item_cell_y), &cy, sizeof cy);
-        memcpy((void *)(widget + g_ld_off.item_span_x), &sx, sizeof sx);
-        memcpy((void *)(widget + g_ld_off.item_span_y), &sy, sizeof sy);
-    }
-
-    uint32_t smi_cx = (uint32_t)(cx << 1);
-    uint32_t smi_cy = (uint32_t)(cy << 1);
-    uint32_t smi_sx = (uint32_t)(sx << 1);
-    uint32_t smi_sy = (uint32_t)(sy << 1);
-    if (!ld_dart_is_ro_addr(ctrl)) {
-        memcpy((void *)(ctrl + g_ld_off.rfc_cell_x), &smi_cx, sizeof smi_cx);
-        memcpy((void *)(ctrl + g_ld_off.rfc_cell_y), &smi_cy, sizeof smi_cy);
-        memcpy((void *)(ctrl + g_ld_off.rfc_span_x), &smi_sx, sizeof smi_sx);
-        memcpy((void *)(ctrl + g_ld_off.rfc_span_y), &smi_sy, sizeof smi_sy);
-    }
 
     c->x[0] = c->x[22];
     return 1;

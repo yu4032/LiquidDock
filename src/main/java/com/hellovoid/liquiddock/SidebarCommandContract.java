@@ -39,5 +39,14 @@ final class SidebarCommandContract {
     static final int RESULT_ACCEPTED = 0x5344;
     static final int RESULT_UNAVAILABLE = 0x5345;
 
+    // frameworkPackage is Android's original broadcast sender, never an Intent extra.
+    static boolean allowsCommand(boolean sessionOpen, String frameworkPackage) {
+        return sessionOpen && LAUNCHER_PACKAGE.equals(frameworkPackage);
+    }
+
+    static boolean allowsShow(boolean sessionPrepared, boolean endpointReady) {
+        return sessionPrepared && endpointReady;
+    }
+
     private SidebarCommandContract() {}
 }

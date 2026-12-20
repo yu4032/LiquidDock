@@ -47,12 +47,15 @@ final class SecurityCenterVendorMaterialState {
     private static Method setMiBackgroundLightBlendMode;
     private static Method setMiBlurWinType;
     private static Method setMiColorAdjust;
-    private static boolean installed;
+    private static final Api102HookDomain TRACKING_HOOKS =
+            Api102HookDomain.forProcess("securityCenter.materialTracking");
 
     private SecurityCenterVendorMaterialState() {}
 
     static synchronized boolean install() {
-        if (installed) return true;
+        if (TRACKING_HOOKS.isActive()) return true;
+        if (TRACKING_HOOKS.state() != Api102HookDomain.State.IDLE) return false;
+        TRACKING_HOOKS.begin();
         try {
             setBackground = requireTrackable(
                     "setBackground", new Class<?>[]{Drawable.class});
@@ -191,9 +194,10 @@ final class SecurityCenterVendorMaterialState {
                     snapshot.colorAdjust = copyBlendColors(args.isEmpty() ? null : args.get(0));
                 });
             }
-            installed = true;
+            TRACKING_HOOKS.commit();
             return true;
         } catch (Throwable error) {
+            TRACKING_HOOKS.abort();
             log("stable vendor material interception unavailable", error);
             return false;
         }
@@ -319,8 +323,8 @@ final class SecurityCenterVendorMaterialState {
 
     private static void hook(Method method, Recorder recorder) {
         final boolean isSetBackground = method == setBackground;
-        HookUtil.hook(method, chain -> {
-            if (isModuleMutation()) {
+        TRACKING_HOOKS.hook(method, chain -> {
+            if (!TRACKING_HOOKS.isActive() || isModuleMutation()) {
                 return chain.proceed(chain.getArgs().toArray(new Object[0]));
             }
             Object receiver = chain.getThisObject();

@@ -7,6 +7,11 @@
 #include <unistd.h>
 
 static void ld_blog(const char *fmt, ...) { (void)fmt; }
+#include "grid_conf.h"
+#include "hook_page_pin.h"
+static struct ld_grid_conf g_home_options;
+static unsigned g_ld_conf_inotify_active, g_ld_conf_inotify_gen, g_dock_size_dirty;
+static int g_icon_glass_radius_installed;
 #include "prismal_glass.h"
 
 static float read_f32(const uint8_t *buf, size_t off) {
@@ -19,6 +24,49 @@ static uint32_t read_u32(const uint8_t *buf, size_t off) {
     uint32_t v = 0;
     memcpy(&v, buf + off, 4);
     return v;
+}
+
+/* Publish twice during a live render. A nested UBO bind must still see the
+ * original material; the following top-level bind must see the new material. */
+static _Alignas(16) uint8_t draw_ubo[0x180];
+static uint8_t *map_ubo(void *buffer) { return buffer; }
+static uint8_t bind_ok(void *binder, void *view) { (void)binder; (void)view; return 1; }
+static void bind_test_ubo(void) {
+    struct { void *data, *pad, *fallback; uint64_t off, len; } view =
+        {draw_ubo, NULL, NULL, 0, sizeof(draw_ubo)};
+    assert(repl_bind_ubo(NULL, &view));
+}
+static void *reload_options(void *unused) {
+    (void)unused;
+    struct ld_prismal_options o;
+    ld_prismal_options_defaults(&o);
+    o.show_normals = 1;
+    ld_prismal_publish_scoped_opts(&o, NULL);
+    ld_prismal_publish_scoped_opts(&o, NULL);
+    return NULL;
+}
+static uint8_t bind_after_reload(void *self, const void *ctx, const void *entity, void *pass) {
+    (void)self; (void)ctx; (void)entity; (void)pass;
+    pthread_t reloader;
+    assert(!pthread_create(&reloader, NULL, reload_options, NULL));
+    assert(!pthread_join(reloader, NULL));
+    bind_test_ubo();
+    assert(!(read_u32(draw_ubo, 0x94u) & 4u));
+    return 1;
+}
+static void test_reload_during_render(void) {
+    _Alignas(16) uint8_t contents[0x200] = {0};
+    struct ld_prismal_options o;
+    ld_prismal_options_defaults(&o);
+    o.show_normals = 0;
+    ld_prismal_publish_scoped_opts(&o, NULL);
+    g_prismal_glass_active = 1;
+    g_orig_glass_contents_render = bind_after_reload;
+    g_fn_devbuf_get_contents = map_ubo;
+    g_orig_bind_ubo = bind_ok;
+    assert(repl_glass_contents_render(contents, NULL, NULL, NULL));
+    bind_test_ubo();
+    assert(read_u32(draw_ubo, 0x94u) & 4u);
 }
 
 int main(void) {
@@ -114,8 +162,12 @@ int main(void) {
                                           ld_pg_pat_bind_mask_tex, ld_pg_msk_bind_mask_tex, 8);
     assert(mask_r == (uintptr_t)&fake_text[32]);
 
+    (void)ld_soft_glass_corner_install;
+    (void)ld_soft_glass_se_install;
+    (void)ld_prismal_inotify_reload_cb;
     (void)ld_prismal_glass_install;
     (void)ld_prismal_current_blur_px;
+    test_reload_during_render();
     puts("PASS prismal_glass_test");
     return 0;
 }

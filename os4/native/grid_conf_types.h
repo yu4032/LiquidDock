@@ -391,7 +391,7 @@ struct ld_grid_conf {
 };
 
 static volatile int g_ws_is_laptop_mode __attribute__((used));
-static volatile int g_ws_mode_hint_value __attribute__((used));
+static volatile int g_ws_mode_hint_value __attribute__((used)) = -1; /* unobserved, normal, workstation */
 static volatile int g_ws_mode_hint_pending __attribute__((used));
 static volatile int g_ws_seen_dock_light __attribute__((used));
 

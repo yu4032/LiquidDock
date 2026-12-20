@@ -104,8 +104,9 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     struct ld_layout_item *source=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *source),*target=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *target);
     uintptr_t *objects=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *objects);
     struct ld_layout_memory *memory=calloc(1,sizeof *memory);
+    int64_t *ids=calloc(n?n:1,sizeof *ids);
     size_t count=0;
-    if(!source || !target || !objects || !memory) goto done;
+    if(!source || !target || !objects || !memory || !ids) goto done;
     for(int i=0;i<n;i++) {
         uintptr_t dto=ld_heap_pointer(c,data,0xf+4*i);
         if(!ld_read_dto_item(c,dto,&source[count])) {
@@ -117,15 +118,23 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
                 (long long)ld_dto_number(c,dto,0x17),(long long)ld_dto_number(c,dto,0x1b));
             goto done;
         }
+        ids[i]=source[count].id;
         if(source[count].screen<0) continue;
         objects[count++]=dto;
     }
     int is_ws=ld_is_workstation_layout_active();
     int slot=is_ws?LD_SLOT_WS_DESK:LD_SLOT_NORMAL_HOME;
     const char *layout_file=ld_layout_slot_path(slot);
-    if(!is_ws) ld_write_4x2_widget_state(source, count);
     pthread_mutex_lock(&g_layout_io_lock);
-    int known=ld_layout_load(layout_file,memory) && memory->columns==g_grid_cols && memory->rows==g_grid_rows;
+    int have=ld_layout_load(layout_file,memory);
+    /* processItems may run before HOME arrives. An empty callback cannot
+     * establish an empty HOME; only resume an already-confirmed empty slot. */
+    if((!count && (n || !have || memory->count[0] || memory->count[1])) ||
+       (have && !ld_layout_batch_covers(memory,ids,(size_t)n))) {
+        pthread_mutex_unlock(&g_layout_io_lock);
+        goto done;
+    }
+    int known=have && memory->columns==g_grid_cols && memory->rows==g_grid_rows;
     if(!known) { memset(memory,0,sizeof *memory); memory->active_direction=-1; }
     int source_direction=memory->active_direction;
     if(source_direction<0) {
@@ -158,6 +167,7 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         ld_blog("load-items bail save");
         goto done;
     }
+    if(!is_ws) ld_write_4x2_widget_state(source,count);
     for(size_t i=0;i<count;i++) {
         if (ld_dart_is_ro_addr(objects[i])) continue;
         /* ItemInfo DTO fields are compressed nullable ints, unlike the unboxed
@@ -172,7 +182,7 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     __atomic_store_n(&g_load_prepared, 1, __ATOMIC_RELEASE);
     ld_blog("startup DTO restored %zu HOME items (slot=%d) %dx%d source-direction=%d",count,slot,cols,rows,source_direction);
 done:
-    free(source); free(target); free(objects); free(memory);
+    free(source); free(target); free(objects); free(memory); free(ids);
 }
 LD_DART_OBSERVER(repl_load_items,ld_load_items,g_orig_load_items)
 LD_DART_OBSERVER(repl_filter_grid,ld_filter_grid,g_orig_filter_return)

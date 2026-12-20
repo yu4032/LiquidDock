@@ -1,9 +1,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include "../native/layout_memory.h"
-#include "../native/dart_heap.h"
-#undef LD_DART_OBSERVER
-#define LD_DART_OBSERVER(...)
+#include "layout_host_fixture.h"
 #define LD_LAYOUT_FILE "/tmp/ld-load-fixture.bin"
 #define LD_WS_LAYOUT_FILE "/tmp/ld-load-ws-apps-fixture.bin"
 #define LD_WS_DESK_LAYOUT_FILE "/tmp/ld-load-ws-desk-fixture.bin"
@@ -11,14 +9,15 @@ static int g_grid_cols=4,g_grid_rows=8,g_layout_hooks_ready=1;
 static volatile int g_ws_is_laptop_mode=0;
 int g_runtime_columns,g_runtime_rows,g_runtime_direction;
 static int g_initial_restore,g_initial_columns,g_initial_rows,g_initial_direction;
-static void ld_blog(const char *fmt,...) { (void)fmt; }
+void ld_blog(const char *fmt,...) { (void)fmt; }
 #include "../native/layout_load.h"
 #include "../native/layout_save.h"
-static uint64_t fixture[12][40];
+static uint64_t (*fixture)[40];
 static uintptr_t obj(int i,unsigned cid) { fixture[i][0]=cid<<12; return (uintptr_t)&fixture[i][0]+1; }
 static void word(uintptr_t p,int offset,int32_t value) { memcpy((void *)(p+offset),&value,4); }
 static void number(uintptr_t p,int offset,int value) { word(p,offset,value*2); }
 int main(void) {
+ fixture=calloc(12,sizeof *fixture); assert(fixture); LD_REGISTER_FIXTURE(fixture,12*sizeof *fixture);
  uintptr_t list=obj(0,0x5c),array=obj(1,0x59),a=obj(2,0xf26),b=obj(3,0xf26),dock=obj(4,0xf26),grid=obj(5,0x500);
  number(list,0xb,3); word(list,0xf,(uint32_t)array);
  word(array,0xf,(uint32_t)a); word(array,0x13,(uint32_t)b); word(array,0x17,(uint32_t)dock);
@@ -31,6 +30,15 @@ int main(void) {
  struct ld_layout_memory memory={.columns=4,.rows=8,.active_direction=1,.count={2,2},.items={{{1,2,1,3,2,1},{2,2,0,7,1,1}},{{1,2,1,1,2,1},{2,2,7,3,1,1}}}};
  assert(ld_layout_save(LD_LAYOUT_FILE,&memory));
  g_load_columns=8; g_load_rows=4; g_runtime_columns=4; g_runtime_rows=8; g_runtime_direction=0;
+ /* Empty, non-HOME and truncated HOME batches are not full snapshots. */
+ struct ld_layout_memory check;
+ for(int v=0;v<3;v++) {
+  number(list,0xb,v?1:0); word(array,0xf,(uint32_t)(v==1?dock:a));
+  ld_load_items(&c);
+  assert(!g_load_prepared && !g_initial_restore && !g_initial_restore_mask);
+  assert(ld_layout_load(LD_LAYOUT_FILE,&check) && !memcmp(&check,&memory,sizeof check));
+ }
+ number(list,0xb,3); word(array,0xf,(uint32_t)a);
  ld_load_items(&c);
  assert(g_load_prepared && g_initial_restore==1 && g_initial_columns==4 && g_initial_rows==8);
  assert(ld_dto_number(&c,a,0x23)==1 && ld_dto_number(&c,a,0x27)==3);
@@ -64,6 +72,14 @@ int main(void) {
  assert(g_load_prepared && g_initial_direction==1);
  assert(ld_dto_number(&c,a,0x23)==3 && ld_dto_number(&c,a,0x27)==1);
  number(list,0xb,0); g_load_prepared=0; ld_load_items(&c);
+ assert(!g_load_prepared && ld_layout_load(LD_LAYOUT_FILE,&memory) && memory.count[1]==2);
+ /* Delete the actual last two IDs via the normal save lifecycle. The next
+  * cold empty callback may now resume without resurrecting those IDs. */
+ g_load_prepared=1;
+ const struct ld_layout_item remove_all[]={{.id=1,.screen=-1},{.id=2,.screen=-1}};
+ ld_capture_saved_items(remove_all,2);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&memory) && !memory.count[0] && !memory.count[1]);
+ g_load_prepared=0; ld_load_items(&c);
  assert(g_load_prepared && ld_layout_load(LD_LAYOUT_FILE,&memory) && memory.count[1]==0);
 
  /* Verify ld_load_items NEVER overwrites SQLite screen IDs from stale .bin memory */
@@ -116,5 +132,6 @@ int main(void) {
  assert(ld_layout_load(LD_LAYOUT_FILE,&normal_check) && !memcmp(&normal_baseline,&normal_check,sizeof normal_baseline));
 
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
+ free(fixture);
  puts("PASS full DTO batch restore, unboxed/Smi separation, dock isolation and native-save request");
 }

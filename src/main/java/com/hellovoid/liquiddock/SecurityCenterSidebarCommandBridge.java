@@ -6,7 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
-import android.app.Service;
+import android.os.Build;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
@@ -39,6 +39,8 @@ final class SecurityCenterSidebarCommandBridge {
     private static final String TAG = "[DC][SidebarBridge]";
 
     private static volatile boolean installed;
+    private static volatile boolean commandsRequested;
+    private static volatile CommandSession activeSession;
     private static volatile Context appContext;
     private static volatile Object serviceOwner;
     private static volatile IBinder sidebarBinder;
@@ -64,9 +66,20 @@ final class SecurityCenterSidebarCommandBridge {
     private static volatile Method vendorAnimationCallbackRegisterMethod;
     private static volatile int pendingLauncherGeneration = Integer.MIN_VALUE;
 
-    private static final ServiceConnection CONNECTION = new ServiceConnection() {
+    // One receiver/connection identity per enabled interval. A queued callback from a
+    // previous registration must never write into the next interval's Binder state.
+    private static final class CommandSession extends BroadcastReceiver implements ServiceConnection {
+        boolean registered;
+        boolean bound;
+        boolean prepared;
+
+        boolean isCurrent() {
+            return this == activeSession && commandsRequested;
+        }
+
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
+            if (!isCurrent()) return;
             if (service == null) {
                 clearBinder("null service");
                 return;
@@ -88,7 +101,7 @@ final class SecurityCenterSidebarCommandBridge {
                 sidebarBinder = service;
                 showMethod = show;
                 availabilityMethods = states;
-                registerVendorAnimationCallback(service);
+                registerVendorAnimationCallback(service, this);
                 Object owner = serviceOwner;
                 if (owner != null) installVendorDockShowHook(owner);
                 suppressCurrentSidebarHandles();
@@ -100,33 +113,37 @@ final class SecurityCenterSidebarCommandBridge {
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
+            if (!isCurrent()) return;
+            // Android reconnects an existing binding after transient disconnect.
             clearBinder("service disconnected");
-            Context context = appContext;
-            if (context != null) bindVendorService(context);
         }
 
         @Override
         public void onBindingDied(ComponentName name) {
-            clearBinder("binding died");
-            Context context = appContext;
-            if (context != null) bindVendorService(context);
+            if (!isCurrent()) return;
+            closeCommands();
+            reconcileCommands();
         }
 
         @Override
         public void onNullBinding(ComponentName name) {
-            clearBinder("null binding");
+            if (!isCurrent()) return;
+            closeCommands();
         }
-    };
 
-    private static final BroadcastReceiver RECEIVER = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (intent == null) return;
+            if (intent == null || Build.VERSION.SDK_INT < 34
+                    || !SidebarCommandContract.allowsCommand(isCurrent(), getSentFromPackage())) return;
             String action = intent.getAction();
             if (SidebarCommandContract.ACTION_PREPARE.equals(action)) {
-                suppressCurrentSidebarHandles();
                 boolean ready = vendorShowEndpointReady();
-                if (ready) logVendorBooleanDiagnostics();
+                prepared = ready;
+                if (ready) {
+                    sidebarHandleSuppressionEnabled = true;
+                    suppressCurrentSidebarHandles();
+                    logVendorBooleanDiagnostics();
+                }
                 setResultCode(ready
                         ? SidebarCommandContract.RESULT_READY
                         : SidebarCommandContract.RESULT_UNAVAILABLE);
@@ -140,6 +157,11 @@ final class SecurityCenterSidebarCommandBridge {
                 return;
             }
             if (!SidebarCommandContract.ACTION_SHOW.equals(action)) return;
+            if (!SidebarCommandContract.allowsShow(prepared, vendorShowEndpointReady())) {
+                setResultCode(SidebarCommandContract.RESULT_UNAVAILABLE);
+                return;
+            }
+            prepared = false; // each gesture must establish readiness within this registration
             boolean accepted = showSidebar(
                     intent.getIntExtra(SidebarCommandContract.EXTRA_X, 0),
                     intent.getIntExtra(SidebarCommandContract.EXTRA_Y, 0),
@@ -153,7 +175,7 @@ final class SecurityCenterSidebarCommandBridge {
                     ? SidebarCommandContract.RESULT_ACCEPTED
                     : SidebarCommandContract.RESULT_UNAVAILABLE);
         }
-    };
+    }
 
     private SecurityCenterSidebarCommandBridge() {}
 
@@ -165,10 +187,19 @@ final class SecurityCenterSidebarCommandBridge {
                     SecurityCenterHookSpec.BOOTSTRAP_SERVICE_CLASS, false, classLoader);
             Method onCreate = HookUtil.findMethodExact(
                     serviceClass, "onCreate", new Class<?>[0]);
+            Method onDestroy = HookUtil.findMethodExact(serviceClass, "onDestroy", new Class<?>[0]);
+            HookUtil.hook(onDestroy, chain -> {
+                if (chain.getThisObject() == serviceOwner) {
+                    closeCommands();
+                    serviceOwner = null;
+                    appContext = null;
+                }
+                return chain.proceed(chain.getArgs().toArray(new Object[0]));
+            });
             HookUtil.hook(onCreate, chain -> {
                 Object service = chain.getThisObject();
                 Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
-                if (service instanceof Context) {
+                if (serviceClass.isInstance(service) && service instanceof Context) {
                     ensureInstalled((Context) service);
                 } else {
                     SideSlideHoldDiagnostics.log(TAG
@@ -188,81 +219,86 @@ final class SecurityCenterSidebarCommandBridge {
     }
 
     private static void ensureInstalled(Context source) {
-        if (source == null || appContext != null) return;
+        if (source == null || serviceOwner == source) return;
+        closeCommands();
         serviceOwner = source;
         Context context = source.getApplicationContext();
-        if (context == null) context = source;
+        appContext = context != null ? context : source;
+        installVendorDockShowHook(source);
+        ConfigReader reader = ConfigReader.load();
+        onSideSlideHoldPreferenceChanged(reader.b(
+                com.hellovoid.liquiddock.config.ConfigSchema.Core.ENABLED.name(),
+                com.hellovoid.liquiddock.config.ConfigSchema.Core.ENABLED.runtimeFallback())
+                && SideSlideHoldFeatureConfig.isEnabled(reader));
+    }
+
+    static void onSideSlideHoldPreferenceChanged(boolean enabled) {
+        commandsRequested = enabled;
+        Looper main = Looper.getMainLooper();
+        if (Looper.myLooper() == main) reconcileCommands();
+        else new Handler(main).post(SecurityCenterSidebarCommandBridge::reconcileCommands);
+    }
+
+    private static void reconcileCommands() {
+        Context context = appContext;
+        if (!commandsRequested || context == null || Build.VERSION.SDK_INT < 34) {
+            closeCommands();
+            return;
+        }
+        if (activeSession != null) return;
+        CommandSession session = new CommandSession();
+        activeSession = session;
         try {
-            appContext = context;
-            boolean sideSlideEnabled = SideSlideHoldFeatureConfig.isEnabled(ConfigReader.load());
-            onSideSlideHoldPreferenceChanged(sideSlideEnabled);
-            installVendorDockShowHook(source);
-            if (sideSlideEnabled) {
-                IntentFilter filter = new IntentFilter();
-                filter.addAction(SidebarCommandContract.ACTION_PREPARE);
-                filter.addAction(SidebarCommandContract.ACTION_SHOW);
-                filter.addAction(SidebarCommandContract.ACTION_CONFIRM_START);
-                filter.addAction(SidebarCommandContract.ACTION_CONFIRM_END);
-                context.registerReceiver(RECEIVER, filter, Context.RECEIVER_EXPORTED);
-                bindVendorService(context);
-                installTurboTouchReleaseHook(source.getClassLoader());
-                installSidebarRootClickReleaseHook(source.getClassLoader());
-                installWindowLayoutPassDownGuardHook(source.getClassLoader());
-                SideSlideHoldDiagnostics.log(TAG
-                        + " side-slide receiver ready from DockWindowManagerService.onCreate");
-            } else {
-                SideSlideHoldDiagnostics.log(TAG
-                        + " vendor dock show hook ready (OS3 side-slide bridge inactive)");
-            }
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(SidebarCommandContract.ACTION_PREPARE);
+            filter.addAction(SidebarCommandContract.ACTION_SHOW);
+            filter.addAction(SidebarCommandContract.ACTION_CONFIRM_START);
+            filter.addAction(SidebarCommandContract.ACTION_CONFIRM_END);
+            context.registerReceiver(session, filter, Context.RECEIVER_EXPORTED);
+            session.registered = true;
+            bindVendorService(context);
+            ClassLoader loader = context.getClassLoader();
+            installSidebarHandleSuppressionHook(loader);
+            installTurboTouchReleaseHook(loader);
+            installSidebarRootClickReleaseHook(loader);
+            installWindowLayoutPassDownGuardHook(loader);
         } catch (Throwable error) {
-            appContext = null;
+            closeCommands();
             SideSlideHoldDiagnostics.log(TAG + " runtime registration failed", error);
         }
     }
 
     private static void bindVendorService(Context context) {
+        CommandSession session = activeSession;
+        if (session == null || !session.isCurrent() || session.bound) return;
         try {
             Intent intent = new Intent(SidebarCommandContract.SERVICE_ACTION)
                     .setComponent(new ComponentName(
                             SidebarCommandContract.SECURITY_CENTER_PACKAGE,
                             SidebarCommandContract.SERVICE_CLASS));
-            boolean bound = context.bindService(intent, CONNECTION, Context.BIND_AUTO_CREATE);
-            SideSlideHoldDiagnostics.log(TAG + " bindService=" + bound);
-            if (!bound) clearBinder("bindService returned false");
+            session.bound = context.bindService(intent, session, Context.BIND_AUTO_CREATE);
+            if (!session.bound) clearBinder("bindService returned false");
         } catch (Throwable error) {
             clearBinder("bindService failed: " + error);
         }
     }
 
-    /**
-     * Keeps the vendor Sidebar wrapper alive while LiquidDock owns the gesture affordance.
-     *
-     * <p>Game/video modes show a RegionSamplingImageView as the stock edge handle before any
-     * second-stage gesture starts. Removing that view or its window would also remove vendor
-     * sampling/touch/lifecycle authority, so only its visual alpha is suppressed. The guard is
-     * installed only when the side-slide hold feature itself is enabled.</p>
-     */
-    /** The listener can disable an already-installed Hook without restarting Security Center. */
-    static void onSideSlideHoldPreferenceChanged(boolean enabled) {
-        Looper main = Looper.getMainLooper();
-        if (Looper.myLooper() != main) {
-            if (!new Handler(main).post(() -> onSideSlideHoldPreferenceChanged(enabled))) {
-                SideSlideHoldDiagnostics.log(TAG + " handle preference dispatch rejected");
+    private static void closeCommands() {
+        CommandSession session = activeSession;
+        activeSession = null;
+        Context context = appContext;
+        if (session != null && context != null) {
+            if (session.registered) {
+                try { context.unregisterReceiver(session); }
+                catch (RuntimeException ex) { SideSlideHoldDiagnostics.log(TAG + " unregister", ex); }
             }
-            return;
-        }
-        sidebarHandleSuppressionEnabled = enabled;
-        if (enabled) {
-            Object owner = serviceOwner;
-            if (!sidebarHandleSuppressionHookInstalled && owner != null) {
-                installSidebarHandleSuppressionHook(owner.getClass().getClassLoader());
+            if (session.bound) {
+                try { context.unbindService(session); }
+                catch (RuntimeException ex) { SideSlideHoldDiagnostics.log(TAG + " unbind", ex); }
             }
-            suppressCurrentSidebarHandles();
-        } else {
-            restoreSavedSidebarHandles();
-            SideSlideHoldDiagnostics.log(TAG
-                    + " native Sidebar handle restored: side-slide hold disabled");
         }
+        releasedSidebarWindowRootRef = new java.lang.ref.WeakReference<>(null);
+        clearBinder("commands closed");
     }
 
     private static void suppressHandle(View handle) {
@@ -399,7 +435,7 @@ final class SecurityCenterSidebarCommandBridge {
                 int visibility = args.length == 1 && args[0] instanceof Number
                         ? ((Number) args[0]).intValue()
                         : View.VISIBLE;
-                if (visibility != View.VISIBLE && owner instanceof View) {
+                if (sidebarHandleSuppressionEnabled && visibility != View.VISIBLE && owner instanceof View) {
                     restoreClickPassDown((View) owner);
                 }
                 return result;
@@ -431,7 +467,7 @@ final class SecurityCenterSidebarCommandBridge {
                     View.class, "performClick", new Class<?>[0]);
             HookUtil.hook(performClick, chain -> {
                 Object owner = chain.getThisObject();
-                boolean sidebarRoot = owner instanceof ViewGroup
+                boolean sidebarRoot = sidebarHandleSuppressionEnabled && owner instanceof ViewGroup
                         && !(((ViewGroup) owner).getParent() instanceof View)
                         && containsTurboLayout((ViewGroup) owner, turboLayoutClass);
                 Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
@@ -481,7 +517,7 @@ final class SecurityCenterSidebarCommandBridge {
             HookUtil.hook(updateViewLayout, chain -> {
                 Object[] args = chain.getArgs().toArray(new Object[0]);
                 View releasedRoot = releasedSidebarWindowRootRef.get();
-                if (args.length >= 2
+                if (sidebarHandleSuppressionEnabled && args.length >= 2
                         && releasedRoot != null
                         && args[0] == releasedRoot
                         && args[1] instanceof WindowManager.LayoutParams) {
@@ -549,7 +585,7 @@ final class SecurityCenterSidebarCommandBridge {
         }
     }
 
-    private static void registerVendorAnimationCallback(IBinder service)
+    private static void registerVendorAnimationCallback(IBinder service, CommandSession session)
             throws ReflectiveOperationException {
         ClassLoader loader = service.getClass().getClassLoader();
         Class<?> callbackInterface = Class.forName(
@@ -565,7 +601,7 @@ final class SecurityCenterSidebarCommandBridge {
         register.setAccessible(true);
 
         VendorAnimationCallbackBinder callbackBinder =
-                new VendorAnimationCallbackBinder();
+                new VendorAnimationCallbackBinder(session);
         Object callback = Proxy.newProxyInstance(
                 loader,
                 new Class<?>[]{callbackInterface},
@@ -581,7 +617,7 @@ final class SecurityCenterSidebarCommandBridge {
                         int state = args != null && args.length == 1
                                 ? ((Number) args[0]).intValue()
                                 : Integer.MIN_VALUE;
-                        onVendorAnimationCallback(state);
+                        onVendorAnimationCallback(session, state);
                         return null;
                     }
                     if ("toString".equals(method.getName())
@@ -620,7 +656,13 @@ final class SecurityCenterSidebarCommandBridge {
         return match;
     }
 
-    private static void onVendorAnimationCallback(int state) {
+    private static void onVendorAnimationCallback(CommandSession session, int state) {
+        if (!session.isCurrent()) return;
+        Looper main = Looper.getMainLooper();
+        if (Looper.myLooper() != main) {
+            new Handler(main).post(() -> onVendorAnimationCallback(session, state));
+            return;
+        }
         SideSlideHoldDiagnostics.log(TAG + " vendor animation callback state=" + state);
         if (state != 0) return;
         int generation = pendingLauncherGeneration;
@@ -632,7 +674,11 @@ final class SecurityCenterSidebarCommandBridge {
             Intent handoff = new Intent(SidebarCommandContract.ACTION_VENDOR_ANIM_STARTED)
                     .setPackage(SidebarCommandContract.LAUNCHER_PACKAGE)
                     .putExtra(SidebarCommandContract.EXTRA_GENERATION, generation);
-            context.sendBroadcast(handoff);
+            if (Build.VERSION.SDK_INT >= 34) {
+                android.app.BroadcastOptions options = android.app.BroadcastOptions.makeBasic()
+                        .setShareIdentityEnabled(true);
+                context.sendBroadcast(handoff, null, options.toBundle());
+            }
             SideSlideHoldDiagnostics.log(TAG
                     + " vendor Sidebar animation started -> Launcher handoff generation="
                     + generation);
@@ -644,7 +690,10 @@ final class SecurityCenterSidebarCommandBridge {
     private static final class VendorAnimationCallbackBinder extends Binder {
         private volatile Object owner;
 
-        VendorAnimationCallbackBinder() {
+        private final CommandSession session;
+
+        VendorAnimationCallbackBinder(CommandSession session) {
+            this.session = session;
             attachInterface(null, SidebarCommandContract.SIDEBAR_ANIM_CALLBACK_DESCRIPTOR);
         }
 
@@ -663,7 +712,7 @@ final class SecurityCenterSidebarCommandBridge {
             }
             if (code == FIRST_CALL_TRANSACTION) {
                 data.enforceInterface(SidebarCommandContract.SIDEBAR_ANIM_CALLBACK_DESCRIPTOR);
-                onVendorAnimationCallback(data.readInt());
+                onVendorAnimationCallback(session, data.readInt());
                 return true;
             }
             return super.onTransact(code, data, reply, flags);
@@ -767,9 +816,10 @@ final class SecurityCenterSidebarCommandBridge {
             HookUtil.hook(target, chain -> {
                 Object panel = chain.getArgs().size() > 0 ? chain.getArgs().get(0) : null;
                 Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
-                if (panel != null && SecurityCenterGlassRuntimeState.isEnabled()) {
+                Object currentService = serviceOwner;
+                if (panel != null && currentService != null && SecurityCenterGlassRuntimeState.isEnabled()) {
                     Runnable bind = () -> {
-                        if (serviceOwner != service || !SecurityCenterGlassRuntimeState.isEnabled()) {
+                        if (serviceOwner != currentService || !SecurityCenterGlassRuntimeState.isEnabled()) {
                             return;
                         }
                         try {
@@ -1070,6 +1120,10 @@ final class SecurityCenterSidebarCommandBridge {
     }
 
     private static void clearBinder(String reason) {
+        CommandSession session = activeSession;
+        if (session != null) session.prepared = false;
+        sidebarHandleSuppressionEnabled = false;
+        restoreSavedSidebarHandles();
         sidebarBinder = null;
         showMethod = null;
         availabilityMethods = null;

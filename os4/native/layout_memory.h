@@ -39,6 +39,80 @@ static inline int ld_layout_free(const struct ld_layout_item *a,const struct ld_
     for(size_t j=0;j<n;j++) if(placed[j] && ld_layout_overlap(a,&out[j])) return 0;
     return 1;
 }
+/* A batch must account for every ID in the last active snapshot before it
+ * may replace that snapshot. Moving a known ID to another container is
+ * evidence; omitting an ID is not. The inactive orientation may be stale.
+ * For legacy files with no active slot, neither slot can safely be discarded. */
+static inline int ld_layout_batch_covers(const struct ld_layout_memory *memory,
+                                        const int64_t *ids,size_t n) {
+    for(int d=0;d<2;d++) {
+        if(memory->active_direction>=0 && d!=memory->active_direction) continue;
+        for(size_t i=0;i<memory->count[d];i++) {
+            size_t j=0;
+            while(j<n && ids[j]!=memory->items[d][i].id) j++;
+            if(j==n) return 0;
+        }
+    }
+    return 1;
+}
+
+/* Precondition: rectangles are valid and disjoint. A page has no gaps
+ * iff its occupied area is exactly the prefix ending at its last cell. */
+static inline int ld_layout_dense_pages(const struct ld_layout_item *a,size_t n,int cols) {
+    for(size_t i=0;i<n;i++) {
+        size_t j=0;
+        while(j<i && a[j].screen!=a[i].screen) j++;
+        if(j<i) continue;
+        int area=0,end=0;
+        for(j=i;j<n;j++) if(a[j].screen==a[i].screen) {
+            area+=a[j].sx*a[j].sy;
+            int last=(a[j].y+a[j].sy-1)*cols+a[j].x+a[j].sx;
+            if(last>end) end=last;
+        }
+        if(area!=end) return 0;
+    }
+    return 1;
+}
+
+/* Keep each page's visible reading order, even when its Dart list is unordered.
+ * Each item's original array index is retained for the verified heap write. */
+static inline int ld_layout_reflow_allapps(const struct ld_layout_item *source, size_t count,
+                                    int cols, int rows, struct ld_layout_item *target)
+{
+    if (!source || !target || count > LD_LAYOUT_MAX_ITEMS || cols < 2 || cols > LD_LAYOUT_MAX_DIM || rows < 2 || rows > LD_LAYOUT_MAX_DIM)
+        return 0;
+    unsigned char placed[LD_LAYOUT_MAX_ITEMS] = {0};
+    int next_slot = 0;
+    int64_t screen = -1;
+    for (size_t n = 0; n < count; n++) {
+        size_t i = count;
+        for (size_t j = 0; j < count; j++) {
+            if (placed[j]) continue;
+            if (i == count || source[j].screen < source[i].screen ||
+                (source[j].screen == source[i].screen &&
+                 (source[j].y < source[i].y ||
+                  (source[j].y == source[i].y && source[j].x < source[i].x)))) {
+                i = j;
+            }
+        }
+        if (screen != source[i].screen) {
+            screen = source[i].screen;
+            next_slot = 0;
+        }
+        target[i] = source[i];
+        for (; next_slot < cols * rows; next_slot++) {
+            target[i].x = next_slot % cols;
+            target[i].y = next_slot / cols;
+            if (ld_layout_bounds(&target[i], cols, rows) &&
+                ld_layout_free(&target[i], target, placed, count)) break;
+        }
+        if (next_slot == cols * rows) return 0;
+        placed[i] = 1;
+        next_slot++;
+    }
+    return 1;
+}
+
 /* Output remains untouched unless every item fits on its existing page. */
 static inline int ld_layout_plan(const struct ld_layout_item *source,size_t n,int c,int r,
         const struct ld_layout_item *remembered,size_t rn,struct ld_layout_item *output) {

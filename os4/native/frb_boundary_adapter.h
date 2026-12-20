@@ -325,32 +325,34 @@ static void ld_frb_write_opt_i32(uint8_t *item, size_t off, int32_t val) {
 static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows, int direction,
                                  int64_t target_cont, int slot) {
     const char *layout_file = ld_layout_slot_path(slot);
-    int is_home = (slot == LD_SLOT_NORMAL_HOME);
     struct ld_layout_item *source = calloc(LD_LAYOUT_MAX_ITEMS, sizeof *source);
     struct ld_layout_item *target = calloc(LD_LAYOUT_MAX_ITEMS, sizeof *target);
     uint8_t **ptrs = calloc(LD_LAYOUT_MAX_ITEMS, sizeof *ptrs);
     struct ld_layout_memory *memory = calloc(1, sizeof *memory);
-    size_t count = 0;
+    int64_t *ids = calloc(len, sizeof *ids);
+    size_t nids = 0, count = 0;
     int planned = 0;
     int locked = 0;
-    if (!source || !target || !ptrs || !memory) goto done;
+    if (!source || !target || !ptrs || !memory || !ids) goto done;
 
     const ld_frb_item_layout_t *L = &g_frb_item_layout;
-    for (uint64_t i = 0; i < len && count < LD_LAYOUT_MAX_ITEMS; i++) {
+    for (uint64_t i = 0; i < len; i++) {
         uint8_t *it = base + i * L->stride;
         uint64_t disc = 0;
         memcpy(&disc, it, 8);
         if (disc == 2u) { continue; }
         int64_t id = 0, cont = 0;
         int32_t scr = 0, cx = 0, cy = 0, sx = 1, sy = 1;
-        if (!ld_frb_read_opt_i64(it, L->id_off, &id)) { continue; }
-        if (!ld_frb_read_opt_i64(it, L->container_off, &cont)) { continue; }
+        if (!ld_frb_read_opt_i64(it, L->id_off, &id) || id < 0) goto done;
+        if (!ld_frb_read_opt_i64(it, L->container_off, &cont)) goto done;
+        ids[nids++] = id;
         if (cont != target_cont) continue;
-        if (!ld_frb_read_opt_i32_def(it, L->screen_off, -1, &scr) || scr < 0) continue;
+        if (count == LD_LAYOUT_MAX_ITEMS) goto done;
+        if (!ld_frb_read_opt_i32_def(it, L->screen_off, -1, &scr) || scr < 0) goto done;
         if (!ld_frb_read_opt_i32_def(it, L->x_off, 0, &cx) ||
             !ld_frb_read_opt_i32_def(it, L->y_off, 0, &cy) ||
             !ld_frb_read_opt_i32_def(it, L->sx_off, 1, &sx) ||
-            !ld_frb_read_opt_i32_def(it, L->sy_off, 1, &sy)) continue;
+            !ld_frb_read_opt_i32_def(it, L->sy_off, 1, &sy)) goto done;
 
         source[count].id = id;
         source[count].screen = scr;
@@ -363,13 +365,12 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
     }
     if (count == 0) goto done;
 
-    if (is_home) ld_write_4x2_widget_state(source, count);
-
     pthread_mutex_lock(&g_layout_io_lock);
     locked = 1;
 
-    int known = ld_layout_load(layout_file, memory) &&
-                memory->columns == g_grid_cols && memory->rows == g_grid_rows;
+    int have = ld_layout_load(layout_file, memory);
+    if (have && !ld_layout_batch_covers(memory, ids, nids)) goto done;
+    int known = have && memory->columns == g_grid_cols && memory->rows == g_grid_rows;
     if (!known) {
         memset(memory, 0, sizeof *memory);
         memory->active_direction = -1;
@@ -390,13 +391,21 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
         memory->count[source_direction] = (uint32_t)count;
     }
 
-    if (!is_home && ld_layout_valid(source, count, cols, rows)) {
-        /* Workstation AllApps (-104) already fits the active grid: trust live DB
-         * positions verbatim (preserving single move_item edits) and refresh the
-         * persistent snapshot so a future cold start from the opposite grid can
-         * restore without spilling rows to other pages. */
-        memcpy(target, source, count * sizeof *source);
-    } else if (!ld_layout_plan(source, count, cols, rows, memory->items[direction], memory->count[direction], target)) {
+    int ok;
+    if (slot == LD_SLOT_WS_ALLAPPS) {
+        /* Database coordinates determine reading order, not vacant slots. */
+        ok = ld_layout_reflow_allapps(source, count, cols, rows, target) &&
+             ld_layout_valid(target, count, cols, rows) &&
+             ld_layout_dense_pages(target, count, cols);
+    } else if (slot == LD_SLOT_WS_DESK && ld_layout_valid(source, count, cols, rows)) {
+        /* Unlike AllApps, Workstation desktop permits intentional gaps. */
+        memcpy(target, source, count * sizeof *target);
+        ok = 1;
+    } else {
+        ok = ld_layout_plan(source, count, cols, rows, memory->items[direction],
+                            memory->count[direction], target);
+    }
+    if (!ok) {
         ld_blog("FRB load bail plan cont=%lld count=%zu cols=%d rows=%d dir=%d",
                 (long long)target_cont, count, cols, rows, direction);
         goto done;
@@ -418,6 +427,7 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
         ld_frb_write_opt_i32(ptrs[i], L->y_off, (int32_t)target[i].y);
     }
 
+    if (slot == LD_SLOT_NORMAL_HOME) ld_write_4x2_widget_state(source, count);
     planned = 1;
     ld_blog("FRB boundary restored %zu items (cont=%lld slot=%d) %dx%d source-direction=%d (bypassed Dart DTO hook)",
             count, (long long)target_cont, slot, cols, rows, source_direction);
@@ -427,6 +437,7 @@ done:
     free(source);
     free(target);
     free(ptrs);
+    free(ids);
     free(memory);
     return planned;
 }
@@ -503,11 +514,12 @@ static void ld_frb_plan_vec_items(void *vec_ptr) {
     int p_ws   = has_104
         ? ld_frb_plan_container(base, len, cols, rows, direction, -104, LD_SLOT_WS_ALLAPPS)
         : 0;
-    if (p_home || p_ws) {
+    /* The independent AllApps plan never consumes a later HOME callback. */
+    if (p_home) {
         g_initial_columns = cols;
         g_initial_rows = rows;
         g_initial_direction = direction;
-        __atomic_store_n(&g_initial_restore_mask, (p_home ? 1 : 0) | (p_ws ? 2 : 0), __ATOMIC_RELEASE);
+        __atomic_store_n(&g_initial_restore_mask, 1 | (p_ws ? 2 : 0), __ATOMIC_RELEASE);
         __atomic_store_n(&g_initial_restore, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&g_load_prepared, 1, __ATOMIC_RELEASE);
     }

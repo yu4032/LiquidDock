@@ -29,45 +29,6 @@ static unsigned ld_layout_object_cid(uintptr_t object)
     return (unsigned)((header >> 12) & 0xfffffu);
 }
 
-/* Keep each page's visible reading order, even when its Dart list is unordered.
- * Each item's original array index is retained for the verified heap write. */
-static int ld_layout_reflow_allapps(const struct ld_layout_item *source, size_t count,
-                                    int cols, int rows, struct ld_layout_item *target)
-{
-    if (cols < 2 || cols > LD_LAYOUT_MAX_DIM || rows < 2 || rows > LD_LAYOUT_MAX_DIM)
-        return 0;
-    unsigned char placed[LD_LAYOUT_MAX_ITEMS] = {0};
-    int next_slot = 0;
-    int64_t screen = -1;
-    for (size_t n = 0; n < count; n++) {
-        size_t i = count;
-        for (size_t j = 0; j < count; j++) {
-            if (placed[j]) continue;
-            if (i == count || source[j].screen < source[i].screen ||
-                (source[j].screen == source[i].screen &&
-                 (source[j].y < source[i].y ||
-                  (source[j].y == source[i].y && source[j].x < source[i].x)))) {
-                i = j;
-            }
-        }
-        if (screen != source[i].screen) {
-            screen = source[i].screen;
-            next_slot = 0;
-        }
-        target[i] = source[i];
-        for (; next_slot < cols * rows; next_slot++) {
-            target[i].x = next_slot % cols;
-            target[i].y = next_slot / cols;
-            if (ld_layout_bounds(&target[i], cols, rows) &&
-                ld_layout_free(&target[i], target, placed, count)) break;
-        }
-        if (next_slot == cols * rows) return 0;
-        placed[i] = 1;
-        next_slot++;
-    }
-    return 1;
-}
-
 static void ld_layout_write_items(const uintptr_t *cells, const uintptr_t *models,
                                   const struct ld_layout_item *items, size_t n)
 {
@@ -198,20 +159,18 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
         int source_grid_changed = cols != oldcols || rows != oldrows;
         int target_valid = ld_layout_valid(source, count, cols, rows);
         int valid_source = source_grid_changed && ld_layout_valid(source, count, oldcols, oldrows);
-        /* Leave an already-valid steady-state grid alone. Otherwise:
-         * - If the grid changed and source fits oldcols x oldrows, reflow in reading order.
-         * - Else if source already fits the live cols x rows, retain it as-is.
-         * - Else (e.g. stale stock 4x6/6x4 oldcols, same-grid OOB, or mixed coords),
-         *   reflow per-page into cols x rows instead of falling through to stock
-         *   process_mid which would evict y >= rows rows to other pages. */
-        int retain_live = source_grid_changed && !valid_source && target_valid;
-        int need_reflow = valid_source || !target_valid;
+        /* In bounds is not packed. Only bypass the vendor's stale-grid
+         * transform unchanged when each live page is already a dense prefix. */
+        int dense = target_valid && ld_layout_dense_pages(source,count,cols);
+        int retain_live = source_grid_changed && !valid_source && dense;
+        int need_reflow = valid_source || !dense;
         if (retain_live) {
             memcpy(target, source, count * sizeof *target);
         }
         if (retain_live || (need_reflow &&
             ld_layout_reflow_allapps(source, count, cols, rows, target) &&
-            ld_layout_valid(target, count, cols, rows))) {
+            ld_layout_valid(target, count, cols, rows) &&
+            ld_layout_dense_pages(target, count, cols))) {
             /* Rebuilding screens can briefly expose non-cell objects. Model
              * subclasses may differ, but their position fields are shared. */
             unsigned cell_cid = ld_layout_object_cid(cells[0]);
@@ -223,7 +182,8 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
             int changed = 0;
             for (size_t i = 0; i < count; i++)
                 changed |= target[i].x != source[i].x || target[i].y != source[i].y;
-            if (targets_are_cells && (changed || retain_live)) {
+            if (targets_are_cells && (changed || retain_live) &&
+                ld_layout_write_verified(cells, models, source, count)) {
                 /* With already-live cells, confirm both coordinate owners
                  * agree before bypassing the stock old-grid transform. */
                 if (changed) ld_layout_write_items(cells, models, target, count);

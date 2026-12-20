@@ -27,6 +27,15 @@ int main(void) {
     memory.columns=4; memory.rows=8;
     memory.count[0]=2; memcpy(memory.items[0],remembered,sizeof remembered);
     memory.count[1]=2; memcpy(memory.items[1],roundtrip,sizeof roundtrip);
+    /* A moved-out ID still accounts for the prior record; the inactive
+     * orientation must not block forever on an ID deleted long ago. */
+    const int64_t ids[]={17,18,19};
+    memory.items[1][1].id=99;
+    assert(ld_layout_batch_covers(&memory,ids,3));
+    assert(!ld_layout_batch_covers(&memory,ids+1,2));
+    memory.active_direction=-1; /* legacy: no authoritative slot */
+    assert(!ld_layout_batch_covers(&memory,ids,3));
+    memory.active_direction=0;
     const char *path="/tmp/ld-layout-memory-test.bin";
     assert(ld_layout_save(path,&memory));
     assert(ld_layout_load(path,&loaded));

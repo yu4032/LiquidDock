@@ -122,6 +122,16 @@ struct ld_gse_lf_dim {
 static struct ld_gse_lf_dim g_ld_gse_lf_dims[LD_GSE_LF_DIM_SLOTS];
 static volatile int g_ld_gse_lf_dim_count;
 static __thread int g_ld_gse_tls_kind_known;
+/* A popup filter may temporarily override the geometric kind, but only in
+ * a draw which will restore it. Nested draws each own their original kind. */
+struct ld_gse_draw_kind { enum ld_glass_kind kind; int known; };
+static __thread const struct ld_gse_draw_kind *g_ld_gse_draw_kind;
+static inline void ld_gse_set_filter_popup(int popup)
+{
+    if (!g_ld_gse_draw_kind) return;
+    g_ld_gse_tls_kind = popup ? LD_GLASS_KIND_POPUP : g_ld_gse_draw_kind->kind;
+    g_ld_gse_tls_kind_known = popup ? 1 : g_ld_gse_draw_kind->known;
+}
 static volatile uint64_t g_ld_cd_active_until_ms;
 static volatile float g_ld_cd_active_off_x;
 static volatile float g_ld_cd_active_off_y;
@@ -477,16 +487,20 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
         (void)patched;
     }
 
+    const struct ld_gse_draw_kind draw_kind = {glass_kind, kind_known};
+    const struct ld_gse_draw_kind *previous_draw = g_ld_gse_draw_kind;
+    g_ld_gse_draw_kind = &draw_kind;
     void *ret = NULL;
     if (g_ld_gse_orig_dhm)
         ret = ((ld_gse_dhm_fn)g_ld_gse_orig_dhm)(self, a1, a2, a3,
                                                  a4, a5, a6, a7, a8);
+    g_ld_gse_draw_kind = previous_draw;
     g_ld_gse_tls_kind = prev_kind;
     g_ld_gse_tls_kind_known = prev_known;
     return ret;
 }
 
-static void ld_glass_superellipse_install(const struct native_api *api, int enabled,
+static void ld_glass_superellipse_install(const struct native_api *api, int enabled, int track_popup,
                                           float large_folder_corner, float large_folder_2x1_corner,
                                           float widget_corner, float small_folder_corner)
 {
@@ -495,11 +509,11 @@ static void ld_glass_superellipse_install(const struct native_api *api, int enab
     g_ld_gse_large_folder_2x1_corner = large_folder_2x1_corner;
     g_ld_gse_widget_corner = widget_corner;
     g_ld_gse_small_folder_corner = small_folder_corner;
-    int need_hook = enabled || large_folder_corner > 0.0f || large_folder_2x1_corner > 0.0f ||
+    int need_hook = enabled || track_popup || large_folder_corner > 0.0f || large_folder_2x1_corner > 0.0f ||
                     widget_corner > 0.0f || small_folder_corner > 0.0f;
     static int state;
     if (state || !api || !api->hook) return;
-    if (!need_hook && access(LD_GSE_MARKER, F_OK) != 0) { state = 2; return; }
+    if (!need_hook && access(LD_GSE_MARKER, F_OK) != 0) return;
     g_ld_gse_logonly = access(LD_GSE_LOGONLY_MARKER, F_OK) == 0;
 
     struct ld_hyper_engine_info eng;

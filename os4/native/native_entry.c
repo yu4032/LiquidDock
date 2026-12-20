@@ -427,7 +427,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         g_home_options.widget_4x2_bg_offset_x, g_home_options.widget_4x2_bg_offset_y,
         g_home_options.widget_4x4_bg_offset_x, g_home_options.widget_4x4_bg_offset_y);
     ld_superellipse_blur_install(se_on);
-    ld_glass_superellipse_install(api, se_on,
+    ld_glass_superellipse_install(api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                   (float)g_home_options.large_folder_corner,
                                   (float)g_home_options.large_folder_2x1_corner,
                                   (float)g_home_options.prismal.widget_corner,
@@ -944,7 +944,7 @@ static void on_library_loaded(const char *name, void *handle)
                                             g_home_options.prismal.continuous_corners);
             ld_soft_glass_corner_install(g_api, soft_corner_on);
             ld_superellipse_blur_install(se_on);
-            ld_glass_superellipse_install(g_api, se_on,
+            ld_glass_superellipse_install(g_api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                           (float)g_home_options.large_folder_corner,
                                           (float)g_home_options.large_folder_2x1_corner,
                                           (float)g_home_options.prismal.widget_corner,

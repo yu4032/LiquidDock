@@ -153,8 +153,7 @@ public final class LiquidDockApp extends Application
         if (local == null) return false;
         SharedPreferences remote = remotePreferences(ConfigReader.REMOTE_GROUP);
         if (remote == null) return false;
-        copyAll(local, remote);
-        return true;
+        return copyAll(local, remote);
     }
 
     /** Incremental: sync a single key change to the Remote Preferences store. */
@@ -185,9 +184,9 @@ public final class LiquidDockApp extends Application
         editor.apply();
     }
 
-    private static void copyAll(SharedPreferences source, SharedPreferences destination) {
+    private static boolean copyAll(SharedPreferences source, SharedPreferences destination) {
         SharedPreferences.Editor editor = destination.edit();
-        if (editor == null) return;
+        if (editor == null) return false;
         editor.clear();
         for (Map.Entry<String, ?> entry : source.getAll().entrySet()) {
             String key = entry.getKey();
@@ -203,6 +202,6 @@ public final class LiquidDockApp extends Application
                 editor.putStringSet(key, strings);
             }
         }
-        editor.commit();
+        return editor.commit();
     }
 }

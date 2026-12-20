@@ -119,9 +119,7 @@ public final class ModuleMain extends XposedModule {
                 AnimationRuntimeState.configure(runtimeConfig.animation);
                 // Native Sidebar bridge also owns the vendor-handle glass entry.
                 // Launcher side-slide extension remains gated separately below.
-                if (runtimeConfig.enabled) {
-                    SecurityCenterSidebarCommandBridge.install(classLoader);
-                }
+                SecurityCenterSidebarCommandBridge.install(classLoader);
                 SecurityCenterGlassRuntimeState.initialize(
                         Api101Bridge.remotePreferences("config"),
                         runtimeConfig.enabled,

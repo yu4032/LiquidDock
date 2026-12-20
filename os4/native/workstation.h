@@ -350,14 +350,18 @@ static inline int ld_ws_is_laptop(const struct ld_ws_ctx *c)
 
 __attribute__((used)) static void ld_ws_post_is_laptop(struct ld_ws_ctx *c)
 {
-    int laptop = ((uintptr_t)c->ret_x0 == (c->x[22] + 0x20)) ? 1 : 0;
+    if (!c->x[22]) return;
+    int laptop;
+    if (c->ret_x0 == c->x[22] + 0x20u) laptop = 1;
+    else if (c->ret_x0 == c->x[22] + 0x30u) laptop = 0;
+    else return; /* not a canonical Dart bool: do not publish a mode */
     static int s_prev = -1;
     if (laptop != s_prev) {
         s_prev = laptop;
         ld_blog("ws_is_laptop_ret: laptop=%d", laptop);
     }
     __atomic_store_n(&g_ws_is_laptop_mode, laptop, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_ws_mode_hint_value, laptop, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ws_mode_hint_value, laptop, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ws_mode_hint_pending, 1, __ATOMIC_RELEASE);
 }
 

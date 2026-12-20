@@ -317,17 +317,32 @@ public class SettingsActivity extends AppCompatActivity {
             return;
         }
 
-        Set<String> selected = Set.copyOf(scopes);
+        Set<String> requested = Set.copyOf(scopes);
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
         boolean diagnostic = preferences.getBoolean(
                 com.hellovoid.liquiddock.config.ConfigSchema.Debug.LOGGING.name(),
                 com.hellovoid.liquiddock.config.ConfigSchema.Debug.LOGGING.runtimeFallback());
-        LiquidDockApp.syncToRemote(preferences);
-        if (diagnostic) ((LiquidDockApp) getApplication()).logScopedRestart("UI_REQUEST|" + selected);
+        if (diagnostic) ((LiquidDockApp) getApplication()).logScopedRestart("UI_REQUEST|" + requested);
         new Thread(() -> {
-            if (selected.contains(HookScopeRestartShell.HOME)) {
-                com.hellovoid.liquiddock.os4.Os4ConfigSync.prepareForManualLauncherRestart(this);
+            boolean published = false;
+            try {
+                published = LiquidDockApp.syncToRemote(preferences);
+                if (published && requested.contains(HookScopeRestartShell.HOME)) {
+                    published = com.hellovoid.liquiddock.os4.Os4ConfigSync
+                            .prepareForManualLauncherRestart(this);
+                }
+            } catch (RuntimeException error) {
+                published = false;
+                if (diagnostic) ((LiquidDockApp) getApplication()).logScopedRestart(
+                        "UI_PUBLISH_FAILED|" + error);
             }
+            Set<String> selected = HookScopeRestartShell.afterHomePublication(requested, published);
+            if (selected.size() != requested.size()) {
+                if (diagnostic) ((LiquidDockApp) getApplication()).logScopedRestart(
+                        "UI_SKIPPED|com.miui.home|CONFIG_NOT_PUBLISHED");
+                showError("桌面配置未成功发布，已跳过桌面重启。如果桌面未在运行，请先手动返回系统桌面，再重试。");
+            }
+            if (selected.isEmpty()) return;
             try {
                 Process p = new ProcessBuilder("su")
                         .redirectErrorStream(true)

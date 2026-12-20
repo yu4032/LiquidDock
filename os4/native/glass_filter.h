@@ -1,6 +1,7 @@
 #ifndef LD_GLASS_FILTER_H
 #define LD_GLASS_FILTER_H
 #include <math.h>
+#include <pthread.h>
 #include <string.h>
 #include <dlfcn.h>
 #include "hyper_engine_resolver.h"
@@ -32,40 +33,43 @@ static inline int ld_glass_scope_top(void) {
     return g_ld_scope_stack[idx];
 }
 
-/* Lock-free ring table propagating authoritative Dart-side glass scope from the
- * UI thread (ld_observe_native_glass) to the Flutter Raster thread (glass_filter_hook.h). */
+/* Each entry is one atomic value: raster cannot pair a replaced key with
+ * another filter's scope. DlGlassImageFilter contains pointers (>=8-byte
+ * alignment on arm64). Keep the full pointer, including any top-byte tag.
+ * Serializing infrequent insertions also prevents duplicate keys. */
 #define LD_GLASS_FILTER_SCOPE_SLOTS 256u
-static uint64_t g_ld_filter_scope_ptr[LD_GLASS_FILTER_SCOPE_SLOTS];
-static uint32_t g_ld_filter_scope_val[LD_GLASS_FILTER_SCOPE_SLOTS];
-static uint32_t g_ld_filter_scope_next;
+#define LD_FILTER_SCOPE_MASK ((uintptr_t)7u)
+_Static_assert(LD_GLASS_SCOPE_COUNT <= 8, "scope must fit filter alignment");
+static uintptr_t g_ld_filter_scope[LD_GLASS_FILTER_SCOPE_SLOTS];
+static unsigned g_ld_filter_scope_next;
+static pthread_mutex_t g_ld_filter_scope_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static inline void ld_glass_filter_scope_put(uintptr_t filter, int scope)
 {
-    if (!filter || scope <= LD_GLASS_SCOPE_GLOBAL || scope >= LD_GLASS_SCOPE_COUNT) return;
-    uint64_t key = (uint64_t)filter;
-    for (uint32_t i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; i++) {
-        if (__atomic_load_n(&g_ld_filter_scope_ptr[i], __ATOMIC_RELAXED) == key) {
-            __atomic_store_n(&g_ld_filter_scope_val[i], (uint32_t)scope, __ATOMIC_RELEASE);
-            return;
-        }
+    if (!filter || (filter & LD_FILTER_SCOPE_MASK) ||
+        scope < LD_GLASS_SCOPE_GLOBAL || scope >= LD_GLASS_SCOPE_COUNT) return;
+    pthread_mutex_lock(&g_ld_filter_scope_lock);
+    unsigned slot;
+    for (slot = 0; slot < LD_GLASS_FILTER_SCOPE_SLOTS; ++slot) {
+        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[slot], __ATOMIC_RELAXED);
+        if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) break;
     }
-    uint32_t slot = __atomic_fetch_add(&g_ld_filter_scope_next, 1u, __ATOMIC_RELAXED)
-                    & (LD_GLASS_FILTER_SCOPE_SLOTS - 1u);
-    __atomic_store_n(&g_ld_filter_scope_val[slot], (uint32_t)scope, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_ld_filter_scope_ptr[slot], key, __ATOMIC_RELEASE);
+    /* A new default-scoped object needs no entry, but must clear any
+     * previous association at the same address. */
+    if (slot == LD_GLASS_FILTER_SCOPE_SLOTS && scope != LD_GLASS_SCOPE_GLOBAL)
+        slot = g_ld_filter_scope_next++ % LD_GLASS_FILTER_SCOPE_SLOTS;
+    if (slot < LD_GLASS_FILTER_SCOPE_SLOTS)
+        __atomic_store_n(&g_ld_filter_scope[slot],
+                scope == LD_GLASS_SCOPE_GLOBAL ? 0 : filter | (uintptr_t)scope, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_ld_filter_scope_lock);
 }
 
 static inline int ld_glass_filter_scope_lookup(uintptr_t filter)
 {
-    if (!filter) return LD_GLASS_SCOPE_GLOBAL;
-    uint64_t key = (uint64_t)filter;
-    for (uint32_t i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; i++) {
-        if (__atomic_load_n(&g_ld_filter_scope_ptr[i], __ATOMIC_ACQUIRE) == key) {
-            uint32_t v = __atomic_load_n(&g_ld_filter_scope_val[i], __ATOMIC_RELAXED);
-            if (v > (uint32_t)LD_GLASS_SCOPE_GLOBAL && v < (uint32_t)LD_GLASS_SCOPE_COUNT) {
-                return (int)v;
-            }
-        }
+    if (!filter || (filter & LD_FILTER_SCOPE_MASK)) return LD_GLASS_SCOPE_GLOBAL;
+    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {
+        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[i], __ATOMIC_ACQUIRE);
+        if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) return (int)(entry & LD_FILTER_SCOPE_MASK);
     }
     return LD_GLASS_SCOPE_GLOBAL;
 }
@@ -143,8 +147,6 @@ static inline void ld_cpp_shared_ctrl_release(void *ctrl)
 
 static struct ld_native_glass_options g_unified_widget_base;
 static int g_unified_widget_base_state; /* 0=none, 1=fallback, 2=icon */
-static uintptr_t g_early_widget_filters[16];
-static unsigned g_early_widget_count;
 static void ld_native_glass_capture(uintptr_t filter,struct ld_native_glass_options *out)
 {
     unsigned char record[0x140];
@@ -222,14 +224,6 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
             g_unified_widget_base_state=(scope==LD_GLASS_SCOPE_ICON)?2:1;
             ld_blog("native glass unified widget base captured scope=%d mask=%llx",
                     scope,(unsigned long long)g_unified_widget_base.mask);
-            for(unsigned i=0;i<g_early_widget_count;i++) {
-                uintptr_t wf=g_early_widget_filters[i];
-                if(wf) {
-                    ld_native_glass_apply(wf,&g_unified_widget_base,ld_read_heap,ld_native_glass_write);
-                    if(opts->mask) ld_native_glass_apply(wf,opts,ld_read_heap,ld_native_glass_write);
-                }
-            }
-            if(g_unified_widget_base_state==2) g_early_widget_count=0;
         }
     }
     int prismal_active = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
@@ -237,10 +231,10 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
     int result=0;
     if(!prismal_active && g_home_options.soft_glass_enabled) {
         if(scope==LD_GLASS_SCOPE_WIDGET) {
+            /* If the base is not ready, keep this widget stock until a fresh
+             * live callback. Never retain a borrowed filter to retrofit later. */
             if(g_unified_widget_base_state>0 && g_unified_widget_base.mask) {
                 base_applied=ld_native_glass_apply(filter,&g_unified_widget_base,ld_read_heap,ld_native_glass_write);
-            } else if(g_early_widget_count<16) {
-                g_early_widget_filters[g_early_widget_count++]=filter;
             }
         }
         result=opts->mask?ld_native_glass_apply(filter,opts,ld_read_heap,ld_native_glass_write):0;
@@ -260,6 +254,12 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
     static unsigned reported;
     if(__atomic_fetch_add(&reported,1u,__ATOMIC_RELAXED)<12)
         ld_blog("native glass configured scope=%d fields=%d unified_base=%d",scope,result,base_applied);
+}
+/* If isLaptopMode was never observed (e.g. optional symbols unavailable),
+ * keep the engine template's own sampling flag; popup material can still run. */
+static inline void ld_popup_set_window_mode(uint8_t *pass_window_blur, int mode)
+{
+    if (mode == 0 || mode == 1) *pass_window_blur = (uint8_t)mode;
 }
 __attribute__((used)) static void ld_observe_popup_blur_v2(struct ld_dart_context *c)
 {
@@ -287,8 +287,8 @@ __attribute__((used)) static void ld_observe_popup_blur_v2(struct ld_dart_contex
      * so keep passWindowBlur (+0x38=1) to sample behind-window SurfaceFlinger content. */
     int32_t live_rate = -1;
     memcpy((uint8_t *)next.ptr + 0x34u, &live_rate, sizeof(live_rate));
-    int in_laptop = __atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_ACQUIRE);
-    *((uint8_t *)next.ptr + 0x38u) = in_laptop ? 1u : 0u;
+    ld_popup_set_window_mode((uint8_t *)next.ptr + 0x38u,
+            __atomic_load_n(&g_ws_mode_hint_value, __ATOMIC_ACQUIRE));
     int32_t zero_gid = 0;
     memcpy((uint8_t *)next.ptr + 0x12cu, &zero_gid, sizeof(zero_gid));
     ld_glass_filter_scope_put((uintptr_t)next.ptr, LD_GLASS_SCOPE_POPUP);

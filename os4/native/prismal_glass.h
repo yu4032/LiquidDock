@@ -164,9 +164,6 @@ static uint64_t g_prismal_vk_module;
 static uint64_t g_prismal_vk_device;
 
 static pthread_mutex_t g_prismal_conf_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct ld_prismal_options g_prismal_live_opts;
-static struct ld_prismal_options g_prismal_opts_slots[2];
-static struct ld_prismal_options g_prismal_scope_slots[2][LD_GLASS_SCOPE_COUNT];
 struct ld_prismal_baked_ubo {
     float scale[2];              /* 0x08..0x0f */
     uint8_t blk1[16];            /* 0x1c..0x2b: refraction_inset, smin, falloff, ior */
@@ -175,18 +172,24 @@ struct ld_prismal_baked_ubo {
     uint8_t tail_norm[144];      /* 0xb0..0x13f (small_icon == 0) */
     uint8_t tail_icon[144];      /* 0xb0..0x13f (small_icon == 1) */
     float lens_raw;
+    float pad_dp, blur_dp, blur_px;
     uint32_t flags_base;         /* bit0 contCorners | bit1 useBlur | bit2 showNormals */
     float target_corner_px[8];   /* indexed by enum ld_glass_kind */
     int small_folder_corner_active;
     float small_folder_corner_px;
     int icon_return_fade;
 };
-static struct ld_prismal_baked_ubo g_prismal_baked_slots[2][LD_GLASS_SCOPE_COUNT];
-static volatile unsigned g_prismal_opts_slot;
-static volatile uint32_t g_prismal_blur_px_bits;
-static volatile uint32_t g_prismal_scope_blur_px_bits[LD_GLASS_SCOPE_COUNT];
+/* All data needed by geometry, scoped blur and UBO binding, baked once
+ * per config publication. Shared storage is accessed only under conf_lock. */
+struct ld_prismal_snapshot {
+    struct ld_prismal_baked_ubo scope[LD_GLASS_SCOPE_COUNT];
+};
+static struct ld_prismal_snapshot g_prismal_published;
+static uint64_t g_prismal_generation;
+static __thread struct ld_prismal_snapshot g_tls_prismal_snapshot;
+static __thread uint64_t g_tls_prismal_generation;
+static __thread unsigned g_tls_prismal_depth;
 static volatile int g_prismal_in_motion __attribute__((used));
-static int g_prismal_opts_initialized;
 static __thread int g_tls_render_scope;
 static __thread int g_tls_render_kind;
 static __thread int g_tls_render_kind_known;
@@ -491,6 +494,18 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
 {
     memset(out, 0, sizeof *out);
     float d = density > 0.1f ? density : 2.75f;
+    float pad_dp = 0.0f;
+    if (opt->outer_shadow_enabled && opt->outer_shadow_radius > 0.0 && opt->outer_shadow_a > 0.0) {
+        float sh = (float)opt->outer_shadow_radius * 2.0f + fabsf((float)opt->outer_shadow_offset_y) + 2.0f;
+        if (sh > pad_dp) pad_dp = fminf(sh, 36.0f);
+    }
+    if (opt->backlit_enabled && opt->backlit_strength > 0.0 && opt->backlit_width > 0.0) {
+        float st = (float)opt->backlit_width + 2.0f;
+        if (st > pad_dp) pad_dp = fminf(st, 10.0f);
+    }
+    out->pad_dp = pad_dp;
+    out->blur_dp = (float)opt->blur;
+    out->blur_px = fmaxf(0.0f, out->blur_dp * d);
     float ior = ld_clampf((float)opt->ior, 1.0f, 3.0f);
     float dome = ld_clampf((float)opt->dome, 0.0f, 2.0f);
     float htw_px = fmaxf(1.0f, (float)opt->htw * d);
@@ -644,24 +659,10 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
 static void ld_prismal_publish_opts_locked(const struct ld_prismal_options *src,
                                            const struct ld_prismal_options *scopes)
 {
-    g_prismal_live_opts = *src;
-    unsigned next = (__atomic_load_n(&g_prismal_opts_slot, __ATOMIC_RELAXED) ^ 1u) & 1u;
-    g_prismal_opts_slots[next] = *src;
     float d = ld_prismal_get_density();
-    for (int s = 0; s < LD_GLASS_SCOPE_COUNT; ++s) {
-        g_prismal_scope_slots[next][s] = (scopes != NULL) ? scopes[s] : *src;
-        ld_prismal_bake_ubo(&g_prismal_baked_slots[next][s], &g_prismal_scope_slots[next][s], d);
-        float sb = fmaxf(0.0f, (float)g_prismal_scope_slots[next][s].blur * d);
-        uint32_t sbits = 0;
-        memcpy(&sbits, &sb, sizeof sbits);
-        __atomic_store_n(&g_prismal_scope_blur_px_bits[s], sbits, __ATOMIC_RELEASE);
-    }
-    __atomic_store_n(&g_prismal_opts_slot, next, __ATOMIC_RELEASE);
-    float blur_px = fmaxf(0.0f, (float)src->blur * d);
-    uint32_t bits = 0;
-    memcpy(&bits, &blur_px, sizeof bits);
-    __atomic_store_n(&g_prismal_blur_px_bits, bits, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_prismal_opts_initialized, 1, __ATOMIC_RELEASE);
+    for (int s = 0; s < LD_GLASS_SCOPE_COUNT; ++s)
+        ld_prismal_bake_ubo(&g_prismal_published.scope[s], scopes ? &scopes[s] : src, d);
+    __atomic_add_fetch(&g_prismal_generation, UINT64_C(1), __ATOMIC_RELEASE);
 }
 
 static inline void ld_prismal_publish_scoped_opts(const struct ld_prismal_options *global,
@@ -673,35 +674,31 @@ static inline void ld_prismal_publish_scoped_opts(const struct ld_prismal_option
     pthread_mutex_unlock(&g_prismal_conf_lock);
 }
 
-static const struct ld_prismal_options *ld_prismal_read_scope_opts(int scope)
+/* The returned data belongs to this thread until the outermost leave.
+ * Nested binds (including reentrant renders) see the exact material used
+ * for geometry. Unchanged config: no mutex, copying, allocation or refcount. */
+static inline const struct ld_prismal_snapshot *ld_prismal_snapshot_enter(void)
 {
-    if (!__atomic_load_n(&g_prismal_opts_initialized, __ATOMIC_ACQUIRE)) {
-        pthread_mutex_lock(&g_prismal_conf_lock);
-        if (!g_prismal_opts_initialized) {
-            struct ld_prismal_options def;
-            ld_prismal_options_defaults(&def);
-            ld_prismal_publish_opts_locked(&def, NULL);
+    if (g_tls_prismal_depth++ == 0) {
+        uint64_t generation = __atomic_load_n(&g_prismal_generation, __ATOMIC_ACQUIRE);
+        if (!generation || generation != g_tls_prismal_generation) {
+            pthread_mutex_lock(&g_prismal_conf_lock);
+            if (!__atomic_load_n(&g_prismal_generation, __ATOMIC_RELAXED)) {
+                struct ld_prismal_options def;
+                ld_prismal_options_defaults(&def);
+                ld_prismal_publish_opts_locked(&def, NULL);
+            }
+            g_tls_prismal_snapshot = g_prismal_published;
+            g_tls_prismal_generation = __atomic_load_n(&g_prismal_generation, __ATOMIC_RELAXED);
+            pthread_mutex_unlock(&g_prismal_conf_lock);
         }
-        pthread_mutex_unlock(&g_prismal_conf_lock);
     }
-    if (scope < 0 || scope >= LD_GLASS_SCOPE_COUNT) scope = LD_GLASS_SCOPE_GLOBAL;
-    unsigned slot = __atomic_load_n(&g_prismal_opts_slot, __ATOMIC_ACQUIRE) & 1u;
-    return &g_prismal_scope_slots[slot][scope];
+    return &g_tls_prismal_snapshot;
 }
 
-static const struct ld_prismal_baked_ubo *ld_prismal_read_scope_baked(int scope)
+static inline void ld_prismal_snapshot_leave(void)
 {
-    if (!__atomic_load_n(&g_prismal_opts_initialized, __ATOMIC_ACQUIRE)) {
-        (void)ld_prismal_read_scope_opts(scope);
-    }
-    if (scope < 0 || scope >= LD_GLASS_SCOPE_COUNT) scope = LD_GLASS_SCOPE_GLOBAL;
-    unsigned slot = __atomic_load_n(&g_prismal_opts_slot, __ATOMIC_ACQUIRE) & 1u;
-    return &g_prismal_baked_slots[slot][scope];
-}
-
-static inline const struct ld_prismal_options *ld_prismal_read_opts(void)
-{
-    return ld_prismal_read_scope_opts(LD_GLASS_SCOPE_GLOBAL);
+    --g_tls_prismal_depth;
 }
 
 static void ld_prismal_maybe_reload_ns(int64_t now_ns)
@@ -827,9 +824,9 @@ static void ld_prismal_inotify_reload_cb(void)
 static inline float ld_prismal_current_blur_px_for_scope(int scope)
 {
     if (scope < 0 || scope >= LD_GLASS_SCOPE_COUNT) scope = LD_GLASS_SCOPE_GLOBAL;
-    uint32_t bits = __atomic_load_n(&g_prismal_scope_blur_px_bits[scope], __ATOMIC_RELAXED);
-    float v = 0.0f;
-    memcpy(&v, &bits, sizeof v);
+    const struct ld_prismal_snapshot *snapshot = ld_prismal_snapshot_enter();
+    float v = snapshot->scope[scope].blur_px;
+    ld_prismal_snapshot_leave();
     return v;
 }
 
@@ -1027,7 +1024,6 @@ __attribute__((naked)) static void repl_canvas_savelayer(void)
     );
 }
 
-static __thread ld_sp_t g_tls_cached_wp_tex;
 static __thread int g_tls_in_glass_acquire;
 
 __attribute__((used)) static int ld_compose_should_upscale(void)
@@ -1036,24 +1032,8 @@ __attribute__((used)) static int ld_compose_should_upscale(void)
            __atomic_load_n(&g_prismal_no_downsample, __ATOMIC_RELAXED);
 }
 
-__attribute__((used)) static const ld_sp_t *ld_compose_resolve_wp(const ld_sp_t *snap, const ld_sp_t *wp)
-{
-    if (!g_tls_in_glass_acquire) return wp;
-    if (wp && wp->ptr) {
-        if (wp->ptr != g_tls_cached_wp_tex.ptr) {
-            ld_sp_t old = g_tls_cached_wp_tex;
-            g_tls_cached_wp_tex = *wp;
-            ld_sp_add_shared(g_tls_cached_wp_tex.ctrl);
-            ld_sp_release_shared(old.ctrl);
-        }
-        return wp;
-    }
-    if (snap && snap->ptr && g_tls_cached_wp_tex.ptr) {
-        return &g_tls_cached_wp_tex;
-    }
-    return wp;
-}
-
+/* A missing wallpaper is meaningful (e.g. the engine supplied only a
+ * snapshot). Do not resurrect a texture from a previous window or frame. */
 __attribute__((naked)) static void repl_compose_textures(void)
 {
     __asm__ volatile(
@@ -1065,14 +1045,8 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "stp x6, x7, [sp, #0x40]\n"
         "str x8, [sp, #0x50]\n"
         "stp s0, s1, [sp, #0x58]\n"
-        "mov x0, x1\n"
-        "mov x1, x2\n"
-        "bl ld_compose_resolve_wp\n"
-        "mov x9, x0\n"
-        "str x9, [sp, #0x60]\n"
         "bl ld_compose_should_upscale\n"
         "mov w10, w0\n"
-        "ldr x9, [sp, #0x60]\n"
         "ldp x0, x1, [sp, #0x10]\n"
         "ldp x2, x3, [sp, #0x20]\n"
         "ldp x4, x5, [sp, #0x30]\n"
@@ -1080,7 +1054,6 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "ldr x8, [sp, #0x50]\n"
         "ldp s0, s1, [sp, #0x58]\n"
         "ldp x29, x30, [sp], #0x80\n"
-        "mov x2, x9\n"
         "cbz w10, 1f\n"
         "fmov s0, #1.00000000\n"
         "1:\n"
@@ -1162,6 +1135,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_render_kind = 0;
     g_tls_render_kind_known = 0;
 
+    const struct ld_prismal_snapshot *snapshot = NULL;
     int expanded_rect = 0, expanded_alt = 0, expanded_geo = 0;
     float orig_rect[4] = {0, 0, 0, 0};
     float orig_alt[4] = {0, 0, 0, 0};
@@ -1209,7 +1183,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
             g_tls_render_scope = ld_prismal_scope_for_kind(rkind);
         }
 #endif
-        const struct ld_prismal_options *opts = ld_prismal_read_scope_opts(g_tls_render_scope);
+        snapshot = ld_prismal_snapshot_enter();
         if (entity) {
             float m[16];
             memcpy(m, entity, sizeof m);
@@ -1239,15 +1213,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
         } else {
             g_tls_icon_scale = 1.0f;
         }
-        float pad_dp = 0.0f;
-        if (opts->outer_shadow_enabled && opts->outer_shadow_radius > 0.0 && opts->outer_shadow_a > 0.0) {
-            float sh = (float)opts->outer_shadow_radius * 2.0f + fabsf((float)opts->outer_shadow_offset_y) + 2.0f;
-            if (sh > pad_dp) pad_dp = fminf(sh, 36.0f);
-        }
-        if (opts->backlit_enabled && opts->backlit_strength > 0.0 && opts->backlit_width > 0.0) {
-            float st = (float)opts->backlit_width + 2.0f;
-            if (st > pad_dp) pad_dp = fminf(st, 10.0f);
-        }
+        float pad_dp = snapshot->scope[g_tls_render_scope].pad_dp;
         float taskbar_lr_ov_dp = 0.0f;
         float taskbar_b_ov_dp = 0.0f;
         float lf_bg_off_x_dp = 0.0f;
@@ -1470,6 +1436,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_expand_pad_px = prev_pad_px;
     g_tls_bound_sharp_tex = prev_sharp;
     g_tls_glass_contents = prev;
+    if (snapshot) ld_prismal_snapshot_leave();
     return ret;
 }
 
@@ -1529,7 +1496,8 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
                     scope = ld_prismal_scope_for_kind(k);
                 }
 #endif
-                const struct ld_prismal_baked_ubo *baked = ld_prismal_read_scope_baked(scope);
+                const struct ld_prismal_snapshot *snapshot = ld_prismal_snapshot_enter();
+                const struct ld_prismal_baked_ubo *baked = &snapshot->scope[scope];
                 int sharp = g_tls_bound_sharp_tex;
 
                 float orig_ox = 0.0f, orig_oy = 0.0f;
@@ -1540,7 +1508,6 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
 
                 static volatile unsigned logged;
                 if (__atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) == 0) {
-                    const struct ld_prismal_options *opts = ld_prismal_read_scope_opts(scope);
                     float gx = 0.0f, gy = 0.0f, gz = 0.0f, ix = 0.0f, iy = 0.0f, sx = 0.0f, sy = 0.0f;
                     uint32_t um = 0;
                     int32_t cs = 0;
@@ -1549,16 +1516,17 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
                     memcpy(&sx, ubo + 0x88u, 4); memcpy(&sy, ubo + 0x8cu, 4);
                     memcpy(&um, ubo + 0x90u, 4); memcpy(&cs, ubo + 0x160u, 4);
                     ld_blog("prismal BindUBO first: geo=(%.1f,%.1f,%.1f) invRes=(%.6f,%.6f) scale=(%.2f,%.2f) mask=%u cs=%d density=%.2f sharp=%d blur=%.1f",
-                            gx, gy, gz, ix, iy, sx, sy, um, cs, density, sharp, opts->blur);
+                            gx, gy, gz, ix, iy, sx, sy, um, cs, density, sharp, baked->blur_dp);
                 }
 
                 ld_prismal_fill_ubo_baked(ubo, baked, density, sharp, known_kind, has_known_kind, g_tls_is_small_icon);
-                    if (g_fn_devbuf_flush) {
-                        ld_opt_range_t range = { offset, length, 1u, {0} };
-                        g_fn_devbuf_flush(dev_buf, &range);
-                    }
+                ld_prismal_snapshot_leave();
+                if (g_fn_devbuf_flush) {
+                    ld_opt_range_t range = { offset, length, 1u, {0} };
+                    g_fn_devbuf_flush(dev_buf, &range);
                 }
             }
+        }
     } else if (__atomic_load_n(&g_soft_glass_corner_active, __ATOMIC_ACQUIRE) &&
                buffer_view && g_fn_devbuf_get_contents) {
 #ifdef LD_GLASS_SUPERELLIPSE_H

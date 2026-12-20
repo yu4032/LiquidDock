@@ -35,6 +35,13 @@ final class HookScopeRestartShell {
 
     private HookScopeRestartShell() {}
 
+    static Set<String> afterHomePublication(Set<String> requested, boolean published) {
+        if (published || !requested.contains(HOME)) return requested;
+        java.util.HashSet<String> ready = new java.util.HashSet<>(requested);
+        ready.remove(HOME);
+        return Set.copyOf(ready);
+    }
+
     static String buildScript(Set<String> selected) {
         return buildScript(selected, false);
     }

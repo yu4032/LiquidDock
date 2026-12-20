@@ -69,6 +69,8 @@ static struct ld_fsp_strat_cap g_fsp_strats[LD_FSP_MAX_STRATS] __attribute__((us
 static uint64_t g_fsp_lru_seq __attribute__((used));
 
 static volatile int g_fsp_enabled __attribute__((used));
+/* Published once with g_fsp_enabled. Only the touch path may arm an animation. */
+static int g_fsp_anim_ready;
 static int g_fsp_installed __attribute__((used));
 static int g_fsp_core_ok __attribute__((used));
 static int g_fsp_hooks_count __attribute__((used));
@@ -371,6 +373,8 @@ static void ld_fsp_exit_load(struct ld_ws_ctx *c)
     (void)c;
     if (g_fsp_tls_depth > 0) g_fsp_tls_depth--;
     if (g_fsp_tls_depth == 0) {
+        /* A reload may return before animReset. Do not consume the next folder's reset. */
+        g_fsp_anim_in_flip = 0;
         g_fsp_tls_offset = 0;
         g_fsp_tls_total_count = 0;
         g_fsp_tls_folder_idx = -1;
@@ -826,10 +830,12 @@ __attribute__((used)) static void ld_fsp_on_pointer_event(struct ld_dart_context
                     if (next >= 0 && next < f->page_count) {
                         int prev_page = f->current_page;
                         f->current_page = next;
-                        g_fsp_anim_in_flip = 1;
-                        g_fsp_anim_flip_dir = dir;
-                        ld_fsp_arm_clip(fid);
                         if (ld_fsp_route_reload(c, f)) {
+                            if (g_fsp_anim_ready) {
+                                g_fsp_anim_in_flip = 1;
+                                g_fsp_anim_flip_dir = dir;
+                                ld_fsp_arm_clip(fid);
+                            }
                             flipped = 1;
                             ld_blog("folder_swipe_page: folder=%lld flipped page -> %d/%d (dx=%.1f)",
                                     (long long)fid, next + 1, f->page_count, dx);
@@ -839,7 +845,7 @@ __attribute__((used)) static void ld_fsp_on_pointer_event(struct ld_dart_context
                         }
                     }
                 }
-                if (!flipped && g_fn_fsp_anim_normal) {
+                if (!flipped && g_fsp_anim_ready) {
                     /* Swipe cancelled / short drag: smoothly slide back to 0.0 and fade to 1.0. */
                     uintptr_t ctrl = ld_fsp_find_live_ctrl(c, f);
                     if (ctrl) {
@@ -895,7 +901,7 @@ __attribute__((used)) static void ld_fsp_on_pointer_event(struct ld_dart_context
              * never leaking to Workspace PageView). */
             g_fsp_gest.state = LD_FSP_GEST_LOCKED;
             g_fsp_gest.last_x = x;
-            ld_fsp_arm_clip(g_fsp_gest.folder_id);
+            if (g_fsp_anim_ready) ld_fsp_arm_clip(g_fsp_gest.folder_id);
             if (g_fn_fsp_cancel_pointer) {
                 g_fsp_expect_self_cancel_ptr = pointer;
                 c->x[2] = (uint64_t)(pointer << 1);
@@ -909,7 +915,7 @@ __attribute__((used)) static void ld_fsp_on_pointer_event(struct ld_dart_context
 
     if (g_fsp_gest.state == LD_FSP_GEST_LOCKED) {
         c->reserved = (uintptr_t)ld_fsp_return_null;
-        if (g_fn_fsp_anim_normal && fabs(x - g_fsp_gest.last_x) >= 2.0) {
+        if (g_fsp_anim_ready && fabs(x - g_fsp_gest.last_x) >= 2.0) {
             g_fsp_gest.last_x = x;
             int idx = ld_fsp_find_folder(g_fsp_gest.folder_id);
             if (idx >= 0) {
@@ -996,6 +1002,19 @@ static struct {
     uintptr_t anim_a_join;
     uintptr_t clip_rect_site;
 } g_fsp_sites;
+
+/* A callable Dart entry alone does not install the observer which unwinds TLS.
+ * Treat drag, reset, snap/fade, and clipping as a single optional capability. */
+static int ld_fsp_animation_hooks_ready(void)
+{
+    return g_orig_fsp_anim_normal && g_fn_fsp_anim_normal && g_orig_fsp_anim_reset &&
+           g_orig_fsp_anim_target_x && g_orig_fsp_anim_alpha_join &&
+           g_fn_fsp_alpha_alloc && g_fsp_alpha_ctx_fp_off < 0 &&
+           g_orig_fsp_value_to && g_fn_fsp_value_set &&
+           g_orig_fsp_stack_paint && g_orig_fsp_clip_rect &&
+           g_fsp_stack_clip_off && g_fsp_stack_ovf_off && g_fsp_box_size_off &&
+           g_fsp_clip_none_pp_off;
+}
 
 static void ld_folder_swipe_page_install(const struct native_api *api, const ld_lib_info *lib)
 {
@@ -1180,13 +1199,14 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
     g_fsp_hooks_count = ok;
     g_fsp_core_ok = (req_ok == req_total && req_total > 0 && idx_ok > 0) ? 1 : 0;
     if (g_fsp_core_ok) {
+        g_fsp_anim_ready = ld_fsp_animation_hooks_ready();
         g_fsp_installed = 1;
         __atomic_store_n(&g_fsp_enabled, 1, __ATOMIC_RELEASE);
     } else {
         __atomic_store_n(&g_fsp_enabled, 0, __ATOMIC_RELEASE);
     }
-    ld_blog("folder_swipe_page: installed %d/18 hooks (core=%d/%d model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x ws=%#x/%#x rx=%#x/%#x singl=%#x/%#x edit=%#x/%#x/%#x clip=%#x/%#x/%#x/%#x crect=%p anim=%p/%p->%p)",
-            ok, req_ok, req_total, g_fsp_model_off, g_fsp_strat_off, g_fsp_predict_off, g_fsp_pos_off, g_fsp_ptr_off,
+    ld_blog("folder_swipe_page: installed %d/18 hooks (core=%d/%d animation=%d model=%#x strat=%#x pred=%#x pos=%#x ptr=%#x ws=%#x/%#x rx=%#x/%#x singl=%#x/%#x edit=%#x/%#x/%#x clip=%#x/%#x/%#x/%#x crect=%p anim=%p/%p->%p)",
+            ok, req_ok, req_total, g_fsp_anim_ready, g_fsp_model_off, g_fsp_strat_off, g_fsp_predict_off, g_fsp_pos_off, g_fsp_ptr_off,
             g_fsp_ws_list_off, g_fsp_ws_idx_off, g_fsp_rx_list_val_off, g_fsp_rx_int_val_off,
             g_fsp_singl_ft_off, g_fsp_dep_off,
             g_fsp_edit_editing_off, g_fsp_edit_quick_off, g_fsp_edit_menu_off,

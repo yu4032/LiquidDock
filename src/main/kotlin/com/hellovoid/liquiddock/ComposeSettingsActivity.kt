@@ -406,6 +406,7 @@ private fun LiquidDockSettings(
                         masterEnabled,
                         { masterEnabled = it },
                         ::navigateTo,
+                        onRestartLauncher = { activity.restartLauncher() },
                     )
                     Page.LayoutHub -> HubPage(
                         padding,
@@ -598,6 +599,7 @@ private fun HomePage(
     masterEnabled: Boolean,
     onMasterChanged: (Boolean) -> Unit,
     open: (Page) -> Unit,
+    onRestartLauncher: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -624,6 +626,7 @@ private fun HomePage(
                 prefs = prefs,
                 masterEnabled = masterEnabled,
                 onOpenLogs = { open(Page.Logs) },
+                onRestartLauncher = onRestartLauncher,
                 onOpenItem = { item ->
                     val useLiquid = prefs.getBoolean(
                         ConfigSchema.Glass.ENABLED.name(),

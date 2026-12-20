@@ -211,7 +211,6 @@ final class SecurityCenterGlassCoordinator
         this.vendorMaterialBridge = vendorMaterialBridge;
         this.allAppsCornerRadiusResId = allAppsCornerRadiusResId;
         this.gameToolboxCornerRadiusResId = gameToolboxCornerRadiusResId;
-        SecurityCenterGlassRuntimeState.setOwner(this);
     }
 
     /** Keep existing source, sinks and ownership, updating only shader parameters. */
@@ -391,7 +390,7 @@ final class SecurityCenterGlassCoordinator
 
     @Override
     public void releaseAll() {
-        SecurityCenterVendorMaterialBridge.releaseClaim();
+        if (vendorMaterialBridge != null) vendorMaterialBridge.releaseClaim();
         View turbo = turboRef.get();
         if (turbo != null) {
             releasePanel(turbo, "runtime release");

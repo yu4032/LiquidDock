@@ -118,7 +118,7 @@ object Os4WidgetMaterials {
     @Synchronized
     fun publish(context: Context, preferences: SharedPreferences, force: Boolean = false): Boolean {
         val app = context.applicationContext
-        Os4RemoteWidgetCatalog.deployHiddenRules(app, preferences)
+        if (!Os4RemoteWidgetCatalog.deployHiddenRules(app, preferences)) return false
         val state = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val selected = try {
             (preferences.all[WidgetComponentStore.SELECTION_KEY] as? Set<*>)
@@ -136,7 +136,11 @@ object Os4WidgetMaterials {
         val catalog = app.getSharedPreferences(WidgetComponentStore.CATALOG_PREFS, Context.MODE_PRIVATE)
             .getStringSet(WidgetComponentStore.CATALOG_KEY, emptySet()).orEmpty()
         val sourceList = try { decodeSources(sourceState, app.filesDir) }
-            catch (error: Throwable) { Log.e(TAG, "Invalid cached MAML source list", error); return clearMapping() }
+            catch (error: Throwable) {
+                Log.e(TAG, "Invalid cached MAML source list", error)
+                clearMapping() // retire stale overrides, but this is not a published inventory
+                return false
+            }
         val knownSelectors = catalog.mapNotNull(WidgetComponentStore::parseCatalog)
             .filter { it.isExactMamlRender() }.associateBy { it.selectorKey() }
         val selectedPaths = LinkedHashMap<String, MutableSet<String>>()

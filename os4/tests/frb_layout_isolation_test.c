@@ -4,9 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../native/dart_heap.h"
-#undef LD_DART_OBSERVER
-#define LD_DART_OBSERVER(...)
+#include "layout_host_fixture.h"
 
 #define LD_LAYOUT_FILE "/tmp/ld-frb-normal-fixture.bin"
 #define LD_WS_LAYOUT_FILE "/tmp/ld-frb-ws-apps-fixture.bin"
@@ -16,10 +14,11 @@ static int g_grid_cols = 4, g_grid_rows = 8, g_layout_hooks_ready = 1;
 static volatile int g_ws_is_laptop_mode = 0;
 int g_runtime_columns, g_runtime_rows, g_runtime_direction;
 static int g_initial_restore, g_initial_columns, g_initial_rows, g_initial_direction;
-static void ld_blog(const char *fmt, ...) { (void)fmt; }
+void ld_blog(const char *fmt, ...) { (void)fmt; }
 
 #include "../native/layout_load.h"
 #include "../native/layout_save.h"
+static volatile int g_ws_mode_hint_pending,g_ws_mode_hint_value;
 #include "../native/frb_boundary_adapter.h"
 
 struct mock_frb_item {
@@ -141,6 +140,16 @@ int main(void) {
         make_item(11, -100, 2, 6, 2),
     };
     uint64_t norm_vec[3] = {0, (uint64_t)(uintptr_t)norm_items, 2};
+    uint64_t partial[3]={0,(uintptr_t)norm_items,1};
+    ld_frb_plan_vec_items(partial);
+    struct ld_layout_memory observed;
+    assert(!g_load_prepared && !g_initial_restore && !g_initial_restore_mask);
+    assert(ld_layout_load(LD_LAYOUT_FILE,&observed) && !memcmp(&observed,&normal_mem,sizeof observed));
+    norm_items[1].x_tag=9; /* A malformed HOME record must not turn into a missing row. */
+    ld_frb_plan_vec_items(norm_vec);
+    assert(!g_load_prepared && ld_layout_load(LD_LAYOUT_FILE,&observed));
+    assert(!memcmp(&observed,&normal_mem,sizeof observed));
+    norm_items[1].x_tag=1;
     repl_frb_vec_item_encode(norm_vec, NULL);
     assert(g_mock_encode_calls == 1);
     assert(__atomic_load_n(&g_load_prepared, __ATOMIC_ACQUIRE) == 1);
@@ -163,7 +172,18 @@ int main(void) {
         make_item(301, -104, 2, 2, 5),
     };
     uint64_t ws_vec[3] = {0, (uint64_t)(uintptr_t)ws_load_items, 4};
+    uint64_t apps_only[3]={0,(uintptr_t)&ws_load_items[2],2};
+    ld_frb_plan_vec_items(apps_only);
+    assert(!g_load_prepared && !g_initial_restore && !g_initial_restore_mask);
+    assert(ws_load_items[2].x==0 && ws_load_items[2].y==0);
+    assert(ld_layout_load(LD_WS_DESK_LAYOUT_FILE,&observed));
+    assert(!memcmp(&observed,&ws_desk_mem,sizeof observed));
+    /* Sparse but in-bounds database coordinates still need packing. */
+    ws_load_items[2].x=7; ws_load_items[2].y=2;
+    ws_load_items[3].x=6; ws_load_items[3].y=3;
     repl_frb_vec_item_encode(ws_vec, NULL);
+    assert(ws_load_items[2].x==0 && ws_load_items[2].y==0);
+    assert(ws_load_items[3].x==0 && ws_load_items[3].y==0);
     assert(__atomic_load_n(&g_load_prepared, __ATOMIC_ACQUIRE) == 1);
     assert(__atomic_load_n(&g_loaded_ws_known, __ATOMIC_ACQUIRE) == 1);
     assert(__atomic_load_n(&g_loaded_is_ws, __ATOMIC_ACQUIRE) == 1);
@@ -239,6 +259,8 @@ int main(void) {
     assert(ld_layout_load(LD_WS_DESK_LAYOUT_FILE, &ws_desk_mem));
     assert(memcmp(&ws_desk_before, &ws_desk_mem, sizeof ws_desk_before) == 0);
 
+    (void)ld_resolve_launcher_symbol;
+    (void)ld_rust_release_debugdata_cache;
     (void)ld_frb_adapter_ready;
     (void)ld_frb_adapter_init;
     (void)ld_verify_rust_orientation_fn;

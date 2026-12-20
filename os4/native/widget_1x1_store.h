@@ -61,18 +61,24 @@ static volatile uint32_t g_w1x1_stock_title_comp;
 static uint32_t g_w1x1_app_widget_cid = 0x877;
 static volatile uint32_t g_w1x1_maml_cid;
 
-static struct {
+/* Only valid on the calling Dart thread, for the synchronous resize calls. */
+static __thread struct {
     int active;
     uintptr_t widget;
     int64_t cell_x;
     int64_t cell_y;
     int64_t span_x;
     int64_t span_y;
+    uintptr_t frame;
+    uintptr_t frame_rx;
+    uint32_t frame_cid;
+    uint32_t previous_frame[4];
 } g_w1x1_pending;
 
 #define LD_W1X1_MAX_ENLARGED 64
+struct ld_w1x1_pos { int64_t screen, x, y; };
 static struct {
-    uint64_t key;
+    struct ld_w1x1_pos key;
     int32_t orig_x;
     int32_t orig_y;
     int64_t item_id;
@@ -316,33 +322,29 @@ static inline uint32_t ld_dart_cid(uintptr_t obj)
     return (uint32_t)((hdr >> 12) & 0xfffffu);
 }
 
-static inline uint64_t ld_w1x1_pos_key(int64_t screen_id, int64_t x, int64_t y)
+static inline struct ld_w1x1_pos ld_w1x1_pos_key(int64_t screen, int64_t x, int64_t y)
 {
-    uint64_t k = ((uint64_t)(uint32_t)screen_id << 32) |
-                 ((uint64_t)(uint16_t)x << 16) |
-                 (uint16_t)y;
-    return k ? k : 1;
+    return (struct ld_w1x1_pos){ screen, x, y };
 }
 
 static void ld_w1x1_save_enlarged(void)
 {
-    FILE *f = fopen(LD_ENLARGED_WIDGETS_FILE, "w");
-    if (!f) return;
+    /* Never truncate the last usable index if a write is interrupted. */
+    const char *tmp = LD_ENLARGED_WIDGETS_FILE ".tmp";
+    FILE *f = fopen(tmp, "w");
+    if (!f) { ld_blog("widget resize: cannot open temporary index"); return; }
+    int ok = 1;
     for (size_t i = 0; i < g_w1x1_enlarged_count; i++) {
-        if (g_w1x1_enlarged[i].item_id > 0) {
-            fprintf(f, "%llx %d %d %lld\n",
-                    (unsigned long long)g_w1x1_enlarged[i].key,
-                    g_w1x1_enlarged[i].orig_x,
-                    g_w1x1_enlarged[i].orig_y,
-                    (long long)g_w1x1_enlarged[i].item_id);
-        } else {
-            fprintf(f, "%llx %d %d\n",
-                    (unsigned long long)g_w1x1_enlarged[i].key,
-                    g_w1x1_enlarged[i].orig_x,
-                    g_w1x1_enlarged[i].orig_y);
-        }
+        struct ld_w1x1_pos k = g_w1x1_enlarged[i].key;
+        if (fprintf(f, "v2 %lld %lld %lld %d %d %lld\n",
+                    (long long)k.screen, (long long)k.x, (long long)k.y,
+                    g_w1x1_enlarged[i].orig_x, g_w1x1_enlarged[i].orig_y,
+                    (long long)g_w1x1_enlarged[i].item_id) < 0) { ok = 0; break; }
     }
-    fclose(f);
+    if (fclose(f) != 0 || !ok || rename(tmp, LD_ENLARGED_WIDGETS_FILE) != 0) {
+        remove(tmp);
+        ld_blog("widget resize: failed to persist index");
+    }
 }
 
 static inline void ld_w1x1_update_enlarged_gate(void)
@@ -368,93 +370,92 @@ static void ld_w1x1_load_enlarged(void)
         unsigned long long k = 0;
         int ox = 0, oy = 0;
         long long id = 0;
-        int n = sscanf(line, "%llx %d %d %lld", &k, &ox, &oy, &id);
-        if (n >= 3) {
-            g_w1x1_enlarged[g_w1x1_enlarged_count].key = (uint64_t)k;
-            g_w1x1_enlarged[g_w1x1_enlarged_count].orig_x = ox;
-            g_w1x1_enlarged[g_w1x1_enlarged_count].orig_y = oy;
-            g_w1x1_enlarged[g_w1x1_enlarged_count].item_id = (n >= 4 && id > 0) ? (int64_t)id : 0;
-            g_w1x1_enlarged_count++;
+        long long screen, x, y;
+        if (sscanf(line, "v2 %lld %lld %lld %d %d %lld", &screen, &x, &y, &ox, &oy, &id) != 6) {
+            int n = sscanf(line, "%llx %d %d %lld", &k, &ox, &oy, &id);
+            if (n < 3) continue;
+            screen = k >> 32;
+            x = (k >> 16) & 0xffff;
+            y = k & 0xffff;
+            /* v1 encoded (0,0,0) and (0,0,1) as 1. Keep the record for an
+             * exact ID match; never guess which cell owns an ambiguous row. */
+            if (k == 1) y = -1;
+            if (n < 4) id = 0;
         }
+        size_t i = g_w1x1_enlarged_count++;
+        g_w1x1_enlarged[i].key = ld_w1x1_pos_key(screen, x, y);
+        g_w1x1_enlarged[i].orig_x = ox;
+        g_w1x1_enlarged[i].orig_y = oy;
+        g_w1x1_enlarged[i].item_id = id > 0 ? id : 0;
     }
     fclose(f);
     ld_w1x1_update_enlarged_gate();
 }
 
-static int ld_w1x1_find_enlarged(uint64_t key, int64_t item_id, int32_t *ox, int32_t *oy)
+/* An identified record belongs to its ID, even after a move. Only records
+ * without an identity can be matched by position. Exact ID always wins. */
+static size_t ld_w1x1_enlarged_index(struct ld_w1x1_pos key, int64_t id)
 {
     ld_w1x1_load_enlarged();
-    if (item_id > 0) {
-        for (size_t i = 0; i < g_w1x1_enlarged_count; i++) {
-            if (g_w1x1_enlarged[i].item_id == item_id) {
-                if (ox) *ox = g_w1x1_enlarged[i].orig_x;
-                if (oy) *oy = g_w1x1_enlarged[i].orig_y;
-                if (key && g_w1x1_enlarged[i].key != key) {
-                    g_w1x1_enlarged[i].key = key;
-                    ld_w1x1_save_enlarged();
-                }
-                return 1;
-            }
-        }
-    }
-    for (size_t i = 0; i < g_w1x1_enlarged_count; i++) {
-        if (g_w1x1_enlarged[i].key == key &&
-                (g_w1x1_enlarged[i].item_id <= 0 || item_id <= 0)) {
-            if (ox) *ox = g_w1x1_enlarged[i].orig_x;
-            if (oy) *oy = g_w1x1_enlarged[i].orig_y;
-            if (item_id > 0 && g_w1x1_enlarged[i].item_id <= 0) {
-                g_w1x1_enlarged[i].item_id = item_id;
-                ld_w1x1_save_enlarged();
-            }
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static void ld_w1x1_add_enlarged(uint64_t key, int32_t ox, int32_t oy, int64_t item_id)
-{
-    ld_w1x1_load_enlarged();
-    for (size_t i = 0; i < g_w1x1_enlarged_count; i++) {
-        if ((item_id > 0 && g_w1x1_enlarged[i].item_id == item_id) ||
-                g_w1x1_enlarged[i].key == key) {
-            g_w1x1_enlarged[i].key = key;
-            g_w1x1_enlarged[i].orig_x = ox;
-            g_w1x1_enlarged[i].orig_y = oy;
-            if (item_id > 0) g_w1x1_enlarged[i].item_id = item_id;
-            ld_w1x1_save_enlarged();
-            return;
-        }
-    }
-    if (g_w1x1_enlarged_count < LD_W1X1_MAX_ENLARGED) {
-        g_w1x1_enlarged[g_w1x1_enlarged_count].key = key;
-        g_w1x1_enlarged[g_w1x1_enlarged_count].orig_x = ox;
-        g_w1x1_enlarged[g_w1x1_enlarged_count].orig_y = oy;
-        g_w1x1_enlarged[g_w1x1_enlarged_count].item_id = item_id > 0 ? item_id : 0;
-        g_w1x1_enlarged_count++;
-        ld_w1x1_update_enlarged_gate();
-        ld_w1x1_save_enlarged();
-    }
-}
-
-static void ld_w1x1_remove_enlarged(uint64_t key, int64_t item_id)
-{
-    ld_w1x1_load_enlarged();
-    int removed = 0;
-    for (size_t i = 0; i < g_w1x1_enlarged_count; ) {
-        if ((item_id > 0 && g_w1x1_enlarged[i].item_id == item_id) ||
-                g_w1x1_enlarged[i].key == key) {
-            g_w1x1_enlarged[i] = g_w1x1_enlarged[g_w1x1_enlarged_count - 1];
-            g_w1x1_enlarged_count--;
-            removed = 1;
+    size_t fallback = LD_W1X1_MAX_ENLARGED;
+    for (size_t i = 0; i < g_w1x1_enlarged_count; ++i) {
+        int64_t saved_id = g_w1x1_enlarged[i].item_id;
+        if (saved_id > 0) {
+            if (saved_id == id) return i;
             continue;
         }
-        i++;
+        struct ld_w1x1_pos k = g_w1x1_enlarged[i].key;
+        if (k.y >= 0 && k.screen == key.screen && k.x == key.x && k.y == key.y)
+            fallback = i;
     }
-    if (removed) {
-        ld_w1x1_update_enlarged_gate();
+    return fallback;
+}
+
+static int ld_w1x1_find_enlarged(struct ld_w1x1_pos key, int64_t id, int32_t *ox, int32_t *oy)
+{
+    size_t i = ld_w1x1_enlarged_index(key, id);
+    if (i == LD_W1X1_MAX_ENLARGED) return 0;
+    if (ox) *ox = g_w1x1_enlarged[i].orig_x;
+    if (oy) *oy = g_w1x1_enlarged[i].orig_y;
+    return 1;
+}
+
+/* Migrate an unambiguous legacy record when a live, enlarged model supplies
+ * its ID. It then follows the widget rather than the next occupant of its cell.
+ * The resize transaction uses the read-only lookup above while planning. */
+static int ld_w1x1_recognize_enlarged(struct ld_w1x1_pos key, int64_t id)
+{
+    size_t i = ld_w1x1_enlarged_index(key, id);
+    if (i == LD_W1X1_MAX_ENLARGED) return 0;
+    if (id > 0 && g_w1x1_enlarged[i].item_id <= 0) {
+        g_w1x1_enlarged[i].item_id = id;
         ld_w1x1_save_enlarged();
     }
+    return 1;
+}
+
+static void ld_w1x1_add_enlarged(struct ld_w1x1_pos key, int32_t ox, int32_t oy, int64_t id)
+{
+    size_t i = ld_w1x1_enlarged_index(key, id);
+    if (i == LD_W1X1_MAX_ENLARGED) {
+        if (g_w1x1_enlarged_count == LD_W1X1_MAX_ENLARGED) return;
+        i = g_w1x1_enlarged_count++;
+    }
+    g_w1x1_enlarged[i].key = key;
+    g_w1x1_enlarged[i].orig_x = ox;
+    g_w1x1_enlarged[i].orig_y = oy;
+    g_w1x1_enlarged[i].item_id = id > 0 ? id : 0;
+    ld_w1x1_update_enlarged_gate();
+    ld_w1x1_save_enlarged();
+}
+
+static void ld_w1x1_remove_enlarged(struct ld_w1x1_pos key, int64_t id)
+{
+    size_t i = ld_w1x1_enlarged_index(key, id);
+    if (i == LD_W1X1_MAX_ENLARGED) return;
+    g_w1x1_enlarged[i] = g_w1x1_enlarged[--g_w1x1_enlarged_count];
+    ld_w1x1_update_enlarged_gate();
+    ld_w1x1_save_enlarged();
 }
 
 enum {
@@ -488,7 +489,7 @@ static inline int ld_w1x1_is_enlarged_item(struct ld_dart_context *c, uintptr_t 
     int64_t cx = ld_heap_i64(widget, g_ld_off.item_cell_x);
     int64_t cy = ld_heap_i64(widget, g_ld_off.item_cell_y);
     int64_t id = ld_heap_i64(widget, g_ld_off.item_id);
-    if (!ld_w1x1_find_enlarged(ld_w1x1_pos_key(sid, cx, cy), id, NULL, NULL)) return 0;
+    if (!ld_w1x1_recognize_enlarged(ld_w1x1_pos_key(sid, cx, cy), id)) return 0;
     if (orig_sx_out) *orig_sx_out = osx;
     if (orig_sy_out) *orig_sy_out = osy;
     return 1;
@@ -508,7 +509,7 @@ static inline int ld_w1x1_is_toggle_target(struct ld_dart_context *c, uintptr_t 
         int64_t cx = ld_heap_i64(widget, g_ld_off.item_cell_x);
         int64_t cy = ld_heap_i64(widget, g_ld_off.item_cell_y);
         int64_t id = ld_heap_i64(widget, g_ld_off.item_id);
-        if (ld_w1x1_find_enlarged(ld_w1x1_pos_key(sid, cx, cy), id, NULL, NULL)) {
+        if (ld_w1x1_recognize_enlarged(ld_w1x1_pos_key(sid, cx, cy), id)) {
             if (mode_out) *mode_out = LD_WRESIZE_2X2_TO_1X1;
             return 1;
         }
@@ -525,7 +526,7 @@ static inline int ld_w1x1_is_toggle_target(struct ld_dart_context *c, uintptr_t 
         int64_t id = ld_heap_i64(widget, g_ld_off.item_id);
         int64_t min_sx = ld_heap_i64(widget, g_ld_off.item_min_span_x);
         int64_t min_sy = ld_heap_i64(widget, g_ld_off.item_min_span_y);
-        if (ld_w1x1_find_enlarged(ld_w1x1_pos_key(sid, cx, cy), id, NULL, NULL)
+        if (ld_w1x1_recognize_enlarged(ld_w1x1_pos_key(sid, cx, cy), id)
                 || (min_sx >= 1 && min_sx <= 2 && min_sy == 1)) {
             if (mode_out) *mode_out = LD_WRESIZE_4X2_TO_2X1;
             return 1;
@@ -537,7 +538,7 @@ static inline int ld_w1x1_is_toggle_target(struct ld_dart_context *c, uintptr_t 
         int64_t cx = ld_heap_i64(widget, g_ld_off.item_cell_x);
         int64_t cy = ld_heap_i64(widget, g_ld_off.item_cell_y);
         int64_t id = ld_heap_i64(widget, g_ld_off.item_id);
-        if (ld_w1x1_find_enlarged(ld_w1x1_pos_key(sid, cx, cy), id, NULL, NULL)) {
+        if (ld_w1x1_recognize_enlarged(ld_w1x1_pos_key(sid, cx, cy), id)) {
             if (mode_out) *mode_out = LD_WRESIZE_4X4_TO_2X2;
             return 1;
         }

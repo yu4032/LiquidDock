@@ -1,18 +1,15 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../native/dart_heap.h"
-#undef LD_DART_OBSERVER
-#define LD_DART_OBSERVER(...)
+#include "layout_host_fixture.h"
 #define LD_LAYOUT_FILE "/tmp/ld-runtime-batch-fixture.bin"
 #define LD_WS_LAYOUT_FILE "/tmp/ld-runtime-ws-apps-fixture.bin"
 #define LD_WS_DESK_LAYOUT_FILE "/tmp/ld-runtime-ws-desk-fixture.bin"
 static int g_grid_cols=4,g_grid_rows=8;
-static int g_diag_logging=0;
 static volatile int g_ws_is_laptop_mode=0;
 static void *g_orig_orientation;
-static void ld_blog(const char *format,...) { (void)format; }
+void ld_blog(const char *format,...) { (void)format; }
 #include "../native/layout_runtime.h"
-static uint64_t heap[70][64];
+static uint64_t (*heap)[64];
 static uintptr_t object(int i) { heap[i][0]=0x5c<<12; return (uintptr_t)&heap[i][0]+1; }
 static void word(uintptr_t p,size_t o,uint32_t n) { memcpy((void *)(p+o),&n,4); }
 static void integer(uintptr_t p,size_t o,int64_t n) { memcpy((void *)(p+o),&n,8); }
@@ -44,6 +41,7 @@ static void verify_page_fields(void)
 }
 
 int main(void) {
+ heap=calloc(70,sizeof *heap); assert(heap); LD_REGISTER_FIXTURE(heap,70*sizeof *heap);
  verify_page_fields();
  const struct ld_layout_item mixed[]={{1,3,3,2,1,1},{2,3,1,1,2,2},{3,4,0,3,1,1}};
  struct ld_layout_item compact[3];
@@ -231,6 +229,22 @@ int main(void) {
  integer(object(18+2*7),0x37,0);
  ld_observe_process(&c); assert(!g_restore_ready);
 
+ /* A gap fits live bounds, but cannot be retained. Test startup (stale 4-column
+  * source) and steady-state independently, with a mismatched model as a control. */
+ for(int steady=0;steady<=1;steady++) {
+  integer(obj[0],7,steady?8:4); integer(obj[0],15,steady?4:8);
+  for(int i=0;i<12;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   int slot=i+(i>=3);
+   integer(cell,0xb,slot%8); integer(cell,0x13,slot/8);
+   integer(model,0x37,slot%8); integer(model,0x3f,slot/8);
+  }
+  ld_observe_process(&c); assert(g_restore_ready);
+  for(int i=0;i<12;i++) {
+   assert(ld_heap_i64(object(19+2*i),0xb)==i%8 && ld_heap_i64(object(19+2*i),0x13)==i/8);
+   assert(ld_heap_i64(object(18+2*i),0x37)==i%8 && ld_heap_i64(object(18+2*i),0x3f)==i/8);
+  }
+ }
  /* Regression: stale stock 4x6 oldcols with 4x8 source items (y=0..7) moving to 8x4
   * must reflow all items on the same page instead of letting stock process_mid evict y>=4. */
  {
@@ -268,5 +282,6 @@ int main(void) {
  }
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  (void)g_orig_orientation; (void)g_layout_mid_ready;
+ free(heap);
  puts("PASS all pages and model coordinates mapped in one batch before vendor continuation");
 }
