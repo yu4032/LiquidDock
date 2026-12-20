@@ -910,6 +910,7 @@ static void install_grid_hook(const struct native_api *api) {
             || g_home_options.ws_allapps_blur_percent != 100
             || g_home_options.folder_blur_percent != 100
             || g_home_options.shortcut_blur_percent != 100
+            || g_home_options.shortcut_popup_dark_mode
             || ld_hm_has_any_offsets()))
         install_grid_hook_unlocked(api);
     if (app_loaded) ld_write_hook_status();

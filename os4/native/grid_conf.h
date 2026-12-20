@@ -173,10 +173,14 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                     if (!ld_grid_parse_bool01(val, &c.shortcut_popup_glass)) {
                         bad=1; break;
                     }
+                } else if (strcmp(key, "shortcut_popup_dark_mode") == 0) {
+                    if (!ld_grid_parse_bool01(val, &c.shortcut_popup_dark_mode)) {
+                        bad=1; break;
+                    }
                 } else if (strcmp(key, "shortcut_blur_targets") == 0) {
                     size_t n = 1;
                     for (const char *p = val; *p; ++p) if (*p == ',') n++;
-                    if (n > 3) { bad=1; break; }
+                    if (n > 4) { bad=1; break; }
                     if (ld_grid_parse_aot_targets(val, c.shortcut_blur_vaddr, c.shortcut_blur_size, n)) {
                         c.shortcut_blur_target_count=n;
                     }

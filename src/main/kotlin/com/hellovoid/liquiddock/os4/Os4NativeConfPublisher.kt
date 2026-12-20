@@ -158,6 +158,7 @@ object Os4NativeConfPublisher {
             }
             if (anyGlass && options.glassWidgets) append("glass_widgets=1\n")
             if (options.glassEnabled && options.shortcutPopupGlass) append("shortcut_popup_glass=1\n")
+            if (options.shortcutPopupDarkMode) append("shortcut_popup_dark_mode=1\n")
             if (options.widgetForceDarkMode) append("widget_force_dark_mode=1\n")
             if (options.useDragMaterial) append("use_drag_material=1\n")
             if (anyGlass) {

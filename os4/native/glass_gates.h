@@ -32,8 +32,10 @@ static volatile uint32_t g_os4_folder_blur_percent __attribute__((used)) = 100;
 static void *g_orig_folder_blur_radius __attribute__((used));
 static volatile uint32_t g_os4_shortcut_blur_percent __attribute__((used)) = 100;
 static volatile uint32_t g_os4_shortcut_popup_glass_enabled __attribute__((used)) = 0;
+static volatile uint32_t g_os4_shortcut_popup_dark_mode __attribute__((used)) = 0;
 static void *g_orig_shortcut_blur_params __attribute__((used));
 static void *g_orig_shortcut_blur_radius __attribute__((used));
+static void *g_orig_shortcut_is_dark __attribute__((used));
 static void *g_orig_widget_enforced_radius __attribute__((used));
 static volatile double g_widget_enforced_radius_override __attribute__((used));
 
@@ -293,6 +295,26 @@ __attribute__((used,naked)) static void repl_os4_shortcut_blur_radius(void)
         "fmul d0, d0, d1\n"
         "2: mov x15, x29\n"
         "ldp x29, x30, [x15], #0x10\n"
+        "ret\n"
+    );
+}
+
+/* ShortcutMenuUtils.isDark returns Dart bool (x22+0x20 = true, x22+0x30 = false). */
+__attribute__((used,naked)) static void repl_os4_shortcut_is_dark(void)
+{
+    __asm__ volatile(
+        "adrp x9, g_os4_shortcut_popup_dark_mode\n"
+        "add x9, x9, :lo12:g_os4_shortcut_popup_dark_mode\n"
+        "ldar w9, [x9]\n"
+        "cbz w9, 1f\n"
+        "add x0, x22, #0x20\n"
+        "ret\n"
+        "1: adrp x16, g_orig_shortcut_is_dark\n"
+        "add x16, x16, :lo12:g_orig_shortcut_is_dark\n"
+        "ldr x16, [x16]\n"
+        "cbz x16, 2f\n"
+        "br x16\n"
+        "2: add x0, x22, #0x30\n"
         "ret\n"
     );
 }

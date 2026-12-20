@@ -141,6 +141,7 @@ data class Os4MainScreenOptions(
     val glassIcons: Boolean = false,
     val glassWidgets: Boolean = false,
     val shortcutPopupGlass: Boolean = false,
+    val shortcutPopupDarkMode: Boolean = false,
     val widgetForceDarkMode: Boolean = false,
     val useDragMaterial: Boolean = false,
     val glassLargeFolder: Boolean = true,
@@ -339,6 +340,7 @@ data class Os4MainScreenOptions(
             add(ConfigSchema.Glass.ICON_GLASS.name())
             add(ConfigSchema.Glass.WIDGET_GLASS.name())
             add(ConfigSchema.Glass.SHORTCUT_POPUP_GLASS.name())
+            add(ConfigSchema.Glass.SHORTCUT_POPUP_DARK_MODE.name())
             add(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE.name())
             add(ConfigSchema.Glass.USE_DRAG_MATERIAL.name())
             add(ConfigSchema.Glass.LARGE_FOLDER_GLASS.name())
@@ -532,6 +534,7 @@ data class Os4MainScreenOptions(
                 val glassIcons = anyGlass && boolean(ConfigSchema.Glass.ICON_GLASS)
                 val glassWidgets = anyGlass && boolean(ConfigSchema.Glass.WIDGET_GLASS)
                 val shortcutPopupGlass = glassEnabled && boolean(ConfigSchema.Glass.SHORTCUT_POPUP_GLASS)
+                val shortcutPopupDarkMode = boolean(ConfigSchema.Glass.SHORTCUT_POPUP_DARK_MODE)
                 val glassLargeFolder = !anyGlass || boolean(ConfigSchema.Glass.LARGE_FOLDER_GLASS)
                 val glassLargeFolderNativeOutline = boolean(ConfigSchema.Glass.LARGE_FOLDER_NATIVE_OUTLINE)
                 val widgetOverrides = selectedOs4MamlWidget(values[WidgetComponentStore.SELECTION_KEY]) ||
@@ -571,7 +574,7 @@ data class Os4MainScreenOptions(
                 val wsAllAppsBlurPercent = integer(ConfigSchema.Workstation.WS_ALL_APPS_BLUR_PERCENT)
                 val workstationEnabled = boolean(ConfigSchema.Workstation.DOCK_CUSTOMIZATION)
                 if (!grid && !icons && !bigFolder && !folderGrid && !dockEnabled && !dividerEnabled && !anyGlass &&
-                    !widgetOverrides && !hideMirrorShortcut && !preventWidgetStretch && recentsBlurPercent == 100 &&
+                    !shortcutPopupDarkMode && !widgetOverrides && !hideMirrorShortcut && !preventWidgetStretch && recentsBlurPercent == 100 &&
                     folderBlurPercent == 100 && shortcutBlurPercent == 100 &&
                     allAppsBlurPercent == 100 && wsAllAppsBlurPercent == 100 && !workstationEnabled) ""
                 else {
@@ -636,6 +639,7 @@ data class Os4MainScreenOptions(
                             glassIcons = glassIcons,
                             glassWidgets = glassWidgets,
                             shortcutPopupGlass = shortcutPopupGlass,
+                            shortcutPopupDarkMode = shortcutPopupDarkMode,
                             widgetForceDarkMode = boolean(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE),
                             useDragMaterial = boolean(ConfigSchema.Glass.USE_DRAG_MATERIAL),
                             glassLargeFolder = glassLargeFolder,

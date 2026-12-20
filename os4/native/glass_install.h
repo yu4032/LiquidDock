@@ -69,6 +69,8 @@ static void ld_install_os4_recents_blur(const struct native_api *api, const ld_l
     __atomic_store_n(&g_os4_shortcut_blur_percent, (uint32_t)s_pct, __ATOMIC_RELEASE);
     __atomic_store_n(&g_os4_shortcut_popup_glass_enabled,
             g_home_options.shortcut_popup_glass ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_os4_shortcut_popup_dark_mode,
+            g_home_options.shortcut_popup_dark_mode ? 1u : 0u, __ATOMIC_RELEASE);
     if (g_home_options.recents_blur_target_present && g_home_options.recents_blur_target_count > 0) {
         ld_install_os4_recents_blur_one(api, lib,
                 g_home_options.recents_blur_vaddr[0], g_home_options.recents_blur_size[0],
@@ -166,6 +168,11 @@ static void ld_install_os4_recents_blur(const struct native_api *api, const ld_l
                 }
             }
         }
+    }
+    if (g_home_options.shortcut_blur_target_count >= 4) {
+        ld_install_os4_recents_blur_one(api, lib,
+                g_home_options.shortcut_blur_vaddr[3], g_home_options.shortcut_blur_size[3],
+                (void *)repl_os4_shortcut_is_dark, &g_orig_shortcut_is_dark, "shortcut dark mode gate");
     }
 }
 

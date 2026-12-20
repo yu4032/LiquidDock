@@ -55,8 +55,10 @@ class Os4GlassConfigTest {
             ConfigSchema.Glass.ENABLED.name() to true,
             ConfigSchema.Dock.ENABLED.name() to false,
             ConfigSchema.Glass.SHORTCUT_POPUP_GLASS.name() to false,
+            ConfigSchema.Glass.SHORTCUT_POPUP_DARK_MODE.name() to true,
         ))
         assertTrue(off != null && !off.contains("shortcut_popup_glass=1\n"))
+        assertTrue(off != null && off.contains("shortcut_popup_dark_mode=1\n"))
     }
 
     @Test fun widgetGlassCanTurnOffWithoutDiscardingIndependentHideSelections() {

@@ -335,6 +335,9 @@ public final class ConfigSchema {
         public static final ConfigKey<Boolean> SHORTCUT_POPUP_GLASS = bool(
                 "liquid_shortcut_popup_glass", true, true, true,
                 ConfigKey.ExportMode.ALWAYS);
+        public static final ConfigKey<Boolean> SHORTCUT_POPUP_DARK_MODE = bool(
+                "liquid_shortcut_popup_dark_mode", false, false, false,
+                ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> SHORTCUT_POPUP_DARK_TEXT = bool(
                 "liquid_shortcut_popup_dark_text", false, false, false,
                 ConfigKey.ExportMode.ALWAYS);
@@ -1037,7 +1040,7 @@ public final class ConfigSchema {
                 Glass.WALLPAPER_FLICKER_FIX,
                 Glass.SECURITY_CENTER_GLASS, Glass.SECURITY_CENTER_EXTRA_PANELS_GLASS,
                 Glass.SYSTEMUI_HANDLE_MENU_GLASS,
-                Glass.SHORTCUT_POPUP_GLASS, Glass.SHORTCUT_POPUP_DARK_TEXT,
+                Glass.SHORTCUT_POPUP_GLASS, Glass.SHORTCUT_POPUP_DARK_MODE, Glass.SHORTCUT_POPUP_DARK_TEXT,
                 Glass.UNINSTALL_DIALOG_GLASS, Glass.DIALOG_CORNER_RADIUS,
                 Glass.SHORTCUT_POPUP_CORNER_RADIUS, Glass.HANDLE_MENU_CORNER_RADIUS,
                 Glass.DIALOG_DISABLE_DIMMING,

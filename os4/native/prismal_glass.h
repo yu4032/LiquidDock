@@ -808,6 +808,8 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
                     __ATOMIC_RELEASE);
             __atomic_store_n(&g_os4_shortcut_popup_glass_enabled,
                     conf.shortcut_popup_glass ? 1u : 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_os4_shortcut_popup_dark_mode,
+                    conf.shortcut_popup_dark_mode ? 1u : 0u, __ATOMIC_RELEASE);
 #endif
             last_mtime = st.st_mtime;
             last_mtimensec = st.st_mtim.tv_nsec;

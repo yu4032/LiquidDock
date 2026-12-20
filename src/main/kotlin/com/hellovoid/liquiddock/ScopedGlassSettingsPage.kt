@@ -100,6 +100,14 @@ internal fun ScopedGlassSettingsPage(
                         summary = "将桌面长按弹出菜单背景替换为 LiquidDock 液态玻璃（重启桌面生效）",
                         enabled = scopeToggleEnabled,
                     ) { popupGlassEnabled = it }
+                    ModernListDivider()
+                    BooleanSetting(
+                        prefs = prefs,
+                        config = ConfigSchema.Glass.SHORTCUT_POPUP_DARK_MODE,
+                        title = "弹出菜单深色模式",
+                        summary = "单独强制桌面长按弹出菜单使用深色主题（浅色文字与图标）",
+                        enabled = masterEnabled,
+                    )
                 }
             }
         }
