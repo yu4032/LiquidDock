@@ -150,4 +150,23 @@ public class ScopedGlassOpticsTest {
         assertEquals(1.3f, search.lensRefraction, 0.0001f);
         assertEquals(1.3f, dialog.lensRefraction, 0.0001f);
     }
+
+    @Test public void softGlassToggleDoesNotHijackLiquidGlassOrScopedOverrides() {
+        Map<String, Object> values = new HashMap<>();
+        values.put(ConfigSchema.Glass.ENABLED.name(), true);
+        values.put(ConfigSchema.Glass.SOFT_GLASS_ENABLED.name(), true);
+        values.put(ConfigSchema.SoftGlass.KEY_PREFIX + ConfigSchema.Glass.THICKNESS.name(), 100);
+        values.put(ConfigSchema.SoftGlass.KEY_PREFIX + ConfigSchema.Glass.OS4_EDGE_WIDTH_PX.name(), 36);
+        values.put(ConfigSchema.Glass.OS4_EDGE_WIDTH_PX.name(), 6);
+        values.put(ScopedGlassOptics.key(ScopedGlassOptics.HANDLE_MENU,
+                ConfigSchema.Glass.THICKNESS) + "_tenths", 70);
+        ConfigReader reader = new ConfigReader(values);
+        LiquidDockConfig.Glass global = LiquidDockConfig.from(reader).glass;
+        LiquidDockConfig.Glass handleMenu = ScopedGlassOptics.resolve(
+                reader, global, ScopedGlassOptics.HANDLE_MENU);
+        assertFalse(global.softGlassMode);
+        assertFalse(handleMenu.softGlassMode);
+        assertEquals(6f, handleMenu.os4EdgeWidthPx, 0.0001f);
+        assertEquals(7.0f, handleMenu.thickness, 0.0001f);
+    }
 }

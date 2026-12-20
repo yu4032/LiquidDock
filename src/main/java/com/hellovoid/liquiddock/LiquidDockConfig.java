@@ -276,7 +276,10 @@ final class LiquidDockConfig {
                     ConfigSchema.Glass.CONTINUOUS_CORNERS.runtimeFallback());
             enabled = c.b(ConfigSchema.Glass.ENABLED.name(),
                     ConfigSchema.Glass.ENABLED.runtimeFallback());
-            softGlassMode = c.b(ConfigSchema.Glass.SOFT_GLASS_ENABLED.name(),
+            // Soft glass is decoupled from Prismal liquid glass (OS4 native launcher only);
+            // never let liquid_soft_glass_enabled hijack Prismal parameters or wipe out
+            // ScopedGlassOptics overrides while liquid glass is active.
+            softGlassMode = !enabled && c.b(ConfigSchema.Glass.SOFT_GLASS_ENABLED.name(),
                     ConfigSchema.Glass.SOFT_GLASS_ENABLED.runtimeFallback());
             if (softGlassMode) c = withSoftGlassProfile(c);
             os4Darker = softGlassMode
