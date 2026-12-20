@@ -248,7 +248,10 @@ internal object Os4GlassSymbols {
         "ShortcutsAdapter.getItem" to 32L,
         "GestureBinding._handlePointerEventImmediately" to 256L,
         "GestureBinding.cancelPointer" to 64L,
-        "PointerEvent.position|PointerEvent.dyn:get:position" to 8L,
+        // [VERSION-COMPAT] 8.01.03.1032+ / 1036: Dart AOT instruction dedup merges
+        // PointerEvent.dyn:get:position into PointerEvent.<otherGetter>:get:position
+        // (same 40B getter body, field offset 0x2f). Clean up if Dart stops renaming.
+        "PointerEvent.position|PointerEvent.dyn:get:position|PointerEvent.*:get:position" to 8L,
         "_TransformedPointerEvent.pointer" to 16L,
         "WorkspaceGetxController.getCurrentScreenId" to 64L,
         "LaptopWorkspaceGetxController.getCurrentScreenId" to 64L,
