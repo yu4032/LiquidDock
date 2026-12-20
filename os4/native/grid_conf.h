@@ -180,7 +180,7 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                 } else if (strcmp(key, "shortcut_blur_targets") == 0) {
                     size_t n = 1;
                     for (const char *p = val; *p; ++p) if (*p == ',') n++;
-                    if (n > 6) { bad=1; break; }
+                    if (n > 8) { bad=1; break; }
                     if (ld_grid_parse_aot_targets_max(val, c.shortcut_blur_vaddr, c.shortcut_blur_size, n, 65536)) {
                         c.shortcut_blur_target_count=n;
                     }

@@ -39,6 +39,8 @@ static void *g_orig_shortcut_blur_radius __attribute__((used));
 static void *g_orig_shortcut_is_dark __attribute__((used));
 static void *g_orig_shortcut_show_overlay __attribute__((used));
 static void *g_orig_shortcut_hide_overlay __attribute__((used));
+static void *g_orig_shortcut_divider_stacked __attribute__((used));
+static void *g_orig_shortcut_divider_mirror __attribute__((used));
 static void *g_orig_widget_enforced_radius __attribute__((used));
 static volatile double g_widget_enforced_radius_override __attribute__((used));
 
@@ -350,6 +352,38 @@ __attribute__((used,naked)) static void repl_os4_shortcut_hide_overlay(void)
         "cbz x16, 1f\n"
         "br x16\n"
         "1: ret\n"
+    );
+}
+
+/* Mid-function hooks at `cmp w0, w16; b.ne` in ShortcutMenuStackedWidget/_Mirror._buildDivider:
+ * x0 = ThemeData.brightness, x16 = Brightness.dark. Keep x16 intact; use x17 to branch to orig. */
+__attribute__((used,naked)) static void repl_os4_shortcut_divider_stacked(void)
+{
+    __asm__ volatile(
+        "adrp x9, g_os4_shortcut_popup_dark_mode\n"
+        "add x9, x9, :lo12:g_os4_shortcut_popup_dark_mode\n"
+        "ldar w9, [x9]\n"
+        "cbz w9, 1f\n"
+        "mov x0, x16\n"
+        "1: adrp x17, g_orig_shortcut_divider_stacked\n"
+        "add x17, x17, :lo12:g_orig_shortcut_divider_stacked\n"
+        "ldr x17, [x17]\n"
+        "br x17\n"
+    );
+}
+
+__attribute__((used,naked)) static void repl_os4_shortcut_divider_mirror(void)
+{
+    __asm__ volatile(
+        "adrp x9, g_os4_shortcut_popup_dark_mode\n"
+        "add x9, x9, :lo12:g_os4_shortcut_popup_dark_mode\n"
+        "ldar w9, [x9]\n"
+        "cbz w9, 1f\n"
+        "mov x0, x16\n"
+        "1: adrp x17, g_orig_shortcut_divider_mirror\n"
+        "add x17, x17, :lo12:g_orig_shortcut_divider_mirror\n"
+        "ldr x17, [x17]\n"
+        "br x17\n"
     );
 }
 static void *g_orig_recents_home_hold __attribute__((used));

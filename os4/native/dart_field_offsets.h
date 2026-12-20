@@ -187,6 +187,30 @@ static void ld_dart_offsets_decode(const ld_lib_info *lib,
                     }
                 }
             }
+            /* [VERSION-COMPAT] 8.01.03.1032+: GridController.hotSeatsHeight calls
+             * GridController.currentConfig via BL instead of inlining the global load. */
+            if (!g_ld_off.grid_ctrl_global_off) {
+                for (size_t i = 0; i < n && !g_ld_off.grid_ctrl_global_off; i++) {
+                    if ((w[i] & 0xfc000000u) != 0x94000000u) continue;
+                    int32_t imm26 = (int32_t)(w[i] & 0x03ffffffu);
+                    if (imm26 & (1 << 25)) imm26 |= ~0x03ffffff;
+                    uintptr_t callee = fn + i * 4u + (uintptr_t)((int64_t)imm26 << 2);
+                    if (!executable_range(callee, 0x80u)) continue;
+                    const uint32_t *cw = (const uint32_t *)callee;
+                    for (size_t j = 0; j + 1 < 0x20u; j++) {
+                        if ((cw[j] & 0xffffffe0u) == 0xf9403f40u) {
+                            uint32_t r = cw[j] & 31u;
+                            if ((cw[j + 1] & 0xffc003e0u) == (0xf9400000u | (r << 5))) {
+                                uintptr_t goff = (uintptr_t)(((cw[j + 1] >> 10) & 0xfffu) << 3);
+                                if (goff >= 0x100u && goff < 0x8000u) {
+                                    g_ld_off.grid_ctrl_global_off = goff;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             for (size_t i = n; i > 0; i--) {
                 uint32_t rt = 0, rn = 0;
                 size_t imm = 0;

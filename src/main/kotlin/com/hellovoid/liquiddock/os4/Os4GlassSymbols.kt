@@ -280,6 +280,8 @@ internal object Os4GlassSymbols {
         "ShortcutMenuUtils.isDark",
         "ShortcutMenuHelper._showOverlay",
         "ShortcutMenuHelper.hideOverlay",
+        "ShortcutMenuStackedWidget._buildDivider",
+        "ShortcutMenuMirror._buildDivider",
     )
     private val wsAllAppsBlurSymbolNames = listOf(
         "LaptopAllAppsBlurBackground.build",

@@ -184,6 +184,32 @@ static void ld_install_os4_recents_blur(const struct native_api *api, const ld_l
                 g_home_options.shortcut_blur_vaddr[5], g_home_options.shortcut_blur_size[5],
                 (void *)repl_os4_shortcut_hide_overlay, &g_orig_shortcut_hide_overlay, "shortcut hide overlay");
     }
+    for (size_t di = 0; di < 2; di++) {
+        size_t idx = 6 + di;
+        void **orig_slot = (di == 0) ? &g_orig_shortcut_divider_stacked : &g_orig_shortcut_divider_mirror;
+        void *repl_fn = (di == 0) ? (void *)repl_os4_shortcut_divider_stacked : (void *)repl_os4_shortcut_divider_mirror;
+        if (*orig_slot || g_home_options.shortcut_blur_target_count <= idx) continue;
+        uintptr_t fn_rt = 0;
+        size_t fn_sz = g_home_options.shortcut_blur_size[idx];
+        if (!g_home_options.shortcut_blur_vaddr[idx] || fn_sz < 0x40u ||
+            !ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.shortcut_blur_vaddr[idx], &fn_rt) ||
+            !executable_range(fn_rt, fn_sz)) {
+            continue;
+        }
+        const uint32_t *w = (const uint32_t *)fn_rt;
+        size_t nw = fn_sz / 4u;
+        for (size_t i = 0; i + 1 < nw; i++) {
+            if (w[i] == 0x6b10001fu && (w[i + 1] & 0xff00001fu) == 0x54000001u) {
+                uintptr_t site = fn_rt + i * 4u;
+                if (api->hook((void *)site, repl_fn, orig_slot) == 0 && *orig_slot) {
+                    ld_pin_code_pages_soft(site, 16u);
+                    ld_blog("OS4 shortcut divider dark gate[%zu] installed at %p (+0x%zx)",
+                            di, (void *)site, i * 4u);
+                }
+                break;
+            }
+        }
+    }
     __atomic_store_n(&g_ld_conf_inotify_cb, ld_prismal_inotify_reload_cb, __ATOMIC_RELEASE);
 }
 
