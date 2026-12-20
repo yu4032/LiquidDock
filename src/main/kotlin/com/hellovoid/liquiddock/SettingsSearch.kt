@@ -83,6 +83,7 @@ internal fun customGlassSearchRows(page: Page): List<CustomGlassSearchRow> {
         Page.IconGlassAll -> ScopedGlassOptics.ICON
         Page.WidgetGlassAll -> ScopedGlassOptics.WIDGET
         Page.LargeFolderGlassAll -> ScopedGlassOptics.LARGE_FOLDER
+        Page.PopupGlassAll -> ScopedGlassOptics.POPUP
         Page.HandleMenuAll -> ScopedGlassOptics.HANDLE_MENU
         Page.GboardAll -> ScopedGlassOptics.GBOARD
         else -> null

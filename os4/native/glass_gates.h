@@ -31,6 +31,7 @@ static void *g_orig_ws_fast_blur __attribute__((used));
 static volatile uint32_t g_os4_folder_blur_percent __attribute__((used)) = 100;
 static void *g_orig_folder_blur_radius __attribute__((used));
 static volatile uint32_t g_os4_shortcut_blur_percent __attribute__((used)) = 100;
+static volatile uint32_t g_os4_shortcut_popup_glass_enabled __attribute__((used)) = 0;
 static void *g_orig_shortcut_blur_params __attribute__((used));
 static void *g_orig_shortcut_blur_radius __attribute__((used));
 static void *g_orig_widget_enforced_radius __attribute__((used));
@@ -248,7 +249,11 @@ __attribute__((used,naked)) static void repl_os4_shortcut_blur_params(void)
     );
 }
 
-/* BlurUtilities.getShortcutMenuBlurRadiusPx returns double blurRadius in d0. */
+/* BlurUtilities.getShortcutMenuBlurRadiusPx returns double blurRadius in d0.
+ * When shortcut_popup_glass is enabled and Prismal is active, encode an exact
+ * IEEE-754 fractional marker (+95/256 = 0.37109375, hex 0x3fd7c00000000000)
+ * onto floor(d0) so _ImageFilter.__initBlurV2 recognizes the popup menu's
+ * BackdropFilter and swaps it to a dedicated LD_GLASS_SCOPE_POPUP glass filter. */
 __attribute__((used,naked)) static void repl_os4_shortcut_blur_radius(void)
 {
     __asm__ volatile(
@@ -259,7 +264,24 @@ __attribute__((used,naked)) static void repl_os4_shortcut_blur_radius(void)
         "ldr x16, [x16]\n"
         "cbz x16, 1f\n"
         "blr x16\n"
-        "1: adrp x9, g_os4_shortcut_blur_percent\n"
+        "1: adrp x9, g_os4_shortcut_popup_glass_enabled\n"
+        "add x9, x9, :lo12:g_os4_shortcut_popup_glass_enabled\n"
+        "ldar w9, [x9]\n"
+        "cbz w9, 3f\n"
+        "adrp x10, g_prismal_glass_active\n"
+        "add x10, x10, :lo12:g_prismal_glass_active\n"
+        "ldar w10, [x10]\n"
+        "cbz w10, 3f\n"
+        "frintm d1, d0\n"
+        "fmov d2, #1.0\n"
+        "fcmp d1, d2\n"
+        "fcsel d1, d1, d2, ge\n"
+        "movz x11, #0x3fd7, lsl #48\n"
+        "movk x11, #0xc000, lsl #32\n"
+        "fmov d2, x11\n"
+        "fadd d0, d1, d2\n"
+        "b 2f\n"
+        "3: adrp x9, g_os4_shortcut_blur_percent\n"
         "add x9, x9, :lo12:g_os4_shortcut_blur_percent\n"
         "ldar w9, [x9]\n"
         "cmp w9, #100\n"

@@ -84,6 +84,63 @@ static int ld_native_glass_write(const uintptr_t *addresses,const float *values,
     for(size_t i=0;i<count;i++){local[i]=(struct iovec){(void *)(values+i),4};remote[i]=(struct iovec){(void *)addresses[i],4};}
     return syscall(SYS_process_vm_writev,getpid(),local,count,remote,count,0)==(ssize_t)(count*4);
 }
+struct ld_cpp_shared_ptr {
+    void *ptr;
+    void *ctrl;
+};
+static void *g_ld_glass_template_ptr;
+static void *g_ld_glass_template_ctrl;
+static void *g_orig_popup_blur_v2 __attribute__((used));
+static int g_popup_blur_v2_off_d0;
+static int g_popup_blur_v2_off_d1;
+static int g_popup_blur_v2_off_holder;
+static int g_popup_blur_v2_decoded;
+
+static inline struct ld_cpp_shared_ptr ld_glass_clone_shared(void *src_glass)
+{
+    struct ld_cpp_shared_ptr out = {0, 0};
+#if defined(__aarch64__)
+    if (!src_glass) return out;
+    uintptr_t vt = 0;
+    if (!ld_read_heap((uintptr_t)src_glass, &vt, sizeof(vt)) || vt < 4096u) return out;
+    uintptr_t shared_fn = 0;
+    if (!ld_read_heap(vt + 0x10u, &shared_fn, sizeof(shared_fn)) || shared_fn < 4096u) return out;
+    register void *x0_arg __asm__("x0") = src_glass;
+    register void *x8_ret __asm__("x8") = &out;
+    register uintptr_t x16_fn __asm__("x16") = shared_fn;
+    __asm__ volatile(
+        "blr x16\n"
+        : "+r"(x0_arg), "+r"(x8_ret), "+r"(x16_fn)
+        :
+        : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11",
+          "x12", "x13", "x14", "x15", "x17", "x30",
+          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+          "cc", "memory"
+    );
+#else
+    (void)src_glass;
+#endif
+    return out;
+}
+
+static inline void ld_cpp_shared_ctrl_release(void *ctrl)
+{
+    if (!ctrl) return;
+    long *shared_owners = (long *)((uint8_t *)ctrl + 0x08u);
+    if (__atomic_fetch_add(shared_owners, -1L, __ATOMIC_ACQ_REL) == 0L) {
+        void **vt = *(void ***)ctrl;
+        typedef void (*vfn_t)(void *);
+        ((vfn_t)vt[2])(ctrl);
+        long *weak_owners = (long *)((uint8_t *)ctrl + 0x10u);
+        if (__atomic_load_n(weak_owners, __ATOMIC_ACQUIRE) == 0L ||
+            __atomic_fetch_add(weak_owners, -1L, __ATOMIC_ACQ_REL) == 0L) {
+            ((vfn_t)vt[4])(ctrl);
+        }
+    }
+}
+
 static struct ld_native_glass_options g_unified_widget_base;
 static int g_unified_widget_base_state; /* 0=none, 1=fallback, 2=icon */
 static uintptr_t g_early_widget_filters[16];
@@ -132,6 +189,19 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
     if(!dladdr((void *)vt,&info) || !info.dli_fbase || vt<(uintptr_t)info.dli_fbase) return;
     if(strict && (!info.dli_fname || !strstr(info.dli_fname,"libhyper_os_flutter.so"))) return;
     ld_glass_filter_scope_put(filter, scope);
+    if (!__atomic_load_n(&g_ld_glass_template_ptr, __ATOMIC_ACQUIRE)) {
+        struct ld_cpp_shared_ptr tmpl = ld_glass_clone_shared((void *)filter);
+        if (tmpl.ptr && tmpl.ctrl) {
+            void *expected = NULL;
+            if (__atomic_compare_exchange_n(&g_ld_glass_template_ptr, &expected, tmpl.ptr,
+                    0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+                g_ld_glass_template_ctrl = tmpl.ctrl;
+                ld_blog("popup glass: captured owned DlGlassImageFilter template=%p", tmpl.ptr);
+            } else {
+                ld_cpp_shared_ctrl_release(tmpl.ctrl);
+            }
+        }
+    }
     static uintptr_t verified_base;
     uintptr_t base=(uintptr_t)info.dli_fbase;
     if(strict && __atomic_load_n(&verified_base,__ATOMIC_ACQUIRE)!=base) {
@@ -191,7 +261,46 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
     if(__atomic_fetch_add(&reported,1u,__ATOMIC_RELAXED)<12)
         ld_blog("native glass configured scope=%d fields=%d unified_base=%d",scope,result,base_applied);
 }
+__attribute__((used)) static void ld_observe_popup_blur_v2(struct ld_dart_context *c)
+{
+    if (!__atomic_load_n(&g_os4_shortcut_popup_glass_enabled, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
+        !g_popup_blur_v2_decoded) return;
+    void *tmpl = __atomic_load_n(&g_ld_glass_template_ptr, __ATOMIC_ACQUIRE);
+    if (!tmpl) return;
+    double sx = 0.0, sy = 0.0;
+    if (!ld_read_heap((uintptr_t)((intptr_t)c->x[29] + g_popup_blur_v2_off_d0), &sx, sizeof(sx)) ||
+        !ld_read_heap((uintptr_t)((intptr_t)c->x[29] + g_popup_blur_v2_off_d1), &sy, sizeof(sy))) {
+        return;
+    }
+    if (!isfinite(sx) || sx != sy) return;
+    double frac = sx - floor(sx);
+    if (fabs(frac - 0.37109375) > 1e-6) return;
+    uintptr_t holder = 0;
+    if (!ld_read_heap((uintptr_t)((intptr_t)c->x[29] + g_popup_blur_v2_off_holder), &holder, sizeof(holder)) ||
+        holder < 4096u) return;
+    struct ld_cpp_shared_ptr next = ld_glass_clone_shared(tmpl);
+    if (!next.ptr || !next.ctrl) return;
+    /* Disable passWindowBlur (+0x38) and clear backdrop group id (+0x12c) so
+     * Canvas::DrawHyperMaterial samples the actual live Flutter scene backdrop
+     * (widgets, icons, folders behind the popup) instead of the wallpaper pass-blur. */
+    *((uint8_t *)next.ptr + 0x38u) = 0u;
+    int32_t zero_gid = 0;
+    memcpy((uint8_t *)next.ptr + 0x12cu, &zero_gid, sizeof(zero_gid));
+    ld_glass_filter_scope_put((uintptr_t)next.ptr, LD_GLASS_SCOPE_POPUP);
+    void *old_ctrl = NULL;
+    memcpy(&old_ctrl, (void *)(holder + 0x38u), sizeof(old_ctrl));
+    memcpy((void *)(holder + 0x30u), &next.ptr, sizeof(next.ptr));
+    memcpy((void *)(holder + 0x38u), &next.ctrl, sizeof(next.ctrl));
+    if (old_ctrl) ld_cpp_shared_ctrl_release(old_ctrl);
+    static unsigned swapped;
+    if (__atomic_fetch_add(&swapped, 1u, __ATOMIC_RELAXED) < 12u) {
+        ld_blog("popup glass: swapped __initBlurV2 holder=%p -> DlGlassImageFilter=%p (sx=%.6f)",
+                (void *)holder, next.ptr, sx);
+    }
+}
 #ifndef LD_GLASS_FILTER_NO_BRIDGE
 LD_DART_OBSERVER(repl_glass_filter,ld_observe_native_glass,g_orig_glass_filter)
+LD_DART_OBSERVER(repl_os4_popup_blur_v2,ld_observe_popup_blur_v2,g_orig_popup_blur_v2)
 #endif
 #endif

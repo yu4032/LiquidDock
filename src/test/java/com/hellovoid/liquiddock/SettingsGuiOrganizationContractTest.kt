@@ -26,7 +26,7 @@ class SettingsGuiOrganizationContractTest {
         Page.SoftGlassDock, Page.SoftGlassIcons, Page.SoftGlassWidgets, Page.SoftGlassLargeFolder,
         Page.Liquid, Page.SidebarEdge,
         Page.GlassComponents, Page.GlassIcons, Page.GlassWidgets, Page.GlassFolders,
-        Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
+        Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll, Page.PopupGlassAll,
         Page.HandleMenuCustomization, Page.HandleMenuAll,
         Page.ThirdPartyApps, Page.Gboard, Page.GboardAll, Page.WidgetComponents,
         Page.Data, Page.Logs, Page.About,
@@ -46,7 +46,7 @@ class SettingsGuiOrganizationContractTest {
     @Test fun allStaticCustomGlassRowsAreIndexedWithoutPhantomPreferences() {
         val customSearchPages = setOf(
             Page.GlassIcons, Page.GlassWidgets, Page.GlassFolders,
-            Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
+            Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll, Page.PopupGlassAll,
             Page.HandleMenuAll, Page.GboardAll,
             Page.HandleMenuCustomization, Page.Gboard, Page.IconSize, Page.GridBasics,
             Page.Divider,
@@ -61,7 +61,7 @@ class SettingsGuiOrganizationContractTest {
             rows.forEach { row ->
                 val ownerExists = when (page) {
                     Page.GlassFolders -> folderGlassFocusCell.containsKey(row.key)
-                    Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll,
+                    Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll, Page.PopupGlassAll,
                     Page.HandleMenuAll, Page.GboardAll ->
                         row.key in customGlassSearchRows(page).map { it.key }
                     else -> customDenseFocusIndex(page, row.key) != null

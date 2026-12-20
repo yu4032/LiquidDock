@@ -17,6 +17,7 @@ class Os4GlassConfigTest {
         ))
         assertEquals(
             "hook_safety_enabled=0\nicon_size_enabled=0\nglass_enabled=1\n" +
+                "shortcut_popup_glass=1\n" +
                 "large_folder_glass=1\nlarge_folder_corner=0.0\nlarge_folder_2x1_corner=0.0\nlarge_folder_native_outline=1\n" +
                 "icon_size_percent=100\nend=1\n",
             result,
@@ -29,11 +30,33 @@ class Os4GlassConfigTest {
         ))
         assertEquals(
             "hook_safety_enabled=0\nicon_size_enabled=0\nglass_enabled=1\nglass_icons=1\n" +
-                "glass_icon_size=0.0\nglass_icon_corner=0.0\nglass_widgets=1\n" +
+                "glass_icon_size=0.0\nglass_icon_corner=0.0\nglass_widgets=1\nshortcut_popup_glass=1\n" +
                 "large_folder_glass=1\nlarge_folder_corner=0.0\nlarge_folder_2x1_corner=0.0\nlarge_folder_native_outline=1\n" +
                 "icon_size_percent=100\nend=1\n",
             result,
         )
+    }
+
+    @Test fun popupGlassToggleAndScopedPrismalParamsPublish() {
+        val blurKey = com.hellovoid.liquiddock.ScopedGlassOptics.key(
+            com.hellovoid.liquiddock.ScopedGlassOptics.POPUP,
+            ConfigSchema.Glass.BLUR,
+        )
+        val on = Os4MainScreenOptions.fromPreferences(mapOf(
+            ConfigSchema.Glass.ENABLED.name() to true,
+            ConfigSchema.Dock.ENABLED.name() to false,
+            ConfigSchema.Glass.SHORTCUT_POPUP_GLASS.name() to true,
+            blurKey to 24,
+        ))
+        assertTrue(on != null && on.contains("shortcut_popup_glass=1\n"))
+        assertTrue("conf=$on", on != null && on.contains("prismal_scope_popup_blur=24"))
+
+        val off = Os4MainScreenOptions.fromPreferences(mapOf(
+            ConfigSchema.Glass.ENABLED.name() to true,
+            ConfigSchema.Dock.ENABLED.name() to false,
+            ConfigSchema.Glass.SHORTCUT_POPUP_GLASS.name() to false,
+        ))
+        assertTrue(off != null && !off.contains("shortcut_popup_glass=1\n"))
     }
 
     @Test fun widgetGlassCanTurnOffWithoutDiscardingIndependentHideSelections() {

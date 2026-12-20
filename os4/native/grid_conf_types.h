@@ -248,9 +248,10 @@ struct ld_grid_conf {
     uint64_t folder_blur_vaddr;
     size_t folder_blur_size;
     int shortcut_blur_percent;
+    int shortcut_popup_glass;
     size_t shortcut_blur_target_count;
-    uint64_t shortcut_blur_vaddr[2];
-    size_t shortcut_blur_size[2];
+    uint64_t shortcut_blur_vaddr[3];
+    size_t shortcut_blur_size[3];
     int layout_targets_present;
     uint64_t layout_vaddr[2];
     size_t layout_size[2];

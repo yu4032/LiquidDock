@@ -67,6 +67,8 @@ static void ld_install_os4_recents_blur(const struct native_api *api, const ld_l
     __atomic_store_n(&g_os4_ws_allapps_blur_percent, (uint32_t)wa_pct, __ATOMIC_RELEASE);
     __atomic_store_n(&g_os4_folder_blur_percent, (uint32_t)f_pct, __ATOMIC_RELEASE);
     __atomic_store_n(&g_os4_shortcut_blur_percent, (uint32_t)s_pct, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_os4_shortcut_popup_glass_enabled,
+            g_home_options.shortcut_popup_glass ? 1u : 0u, __ATOMIC_RELEASE);
     if (g_home_options.recents_blur_target_present && g_home_options.recents_blur_target_count > 0) {
         ld_install_os4_recents_blur_one(api, lib,
                 g_home_options.recents_blur_vaddr[0], g_home_options.recents_blur_size[0],
@@ -111,6 +113,59 @@ static void ld_install_os4_recents_blur(const struct native_api *api, const ld_l
         ld_install_os4_recents_blur_one(api, lib,
                 g_home_options.shortcut_blur_vaddr[1], g_home_options.shortcut_blur_size[1],
                 (void *)repl_os4_shortcut_blur_radius, &g_orig_shortcut_blur_radius, "shortcut radius blur gate");
+    }
+    if (g_home_options.shortcut_blur_target_count >= 3 && !g_orig_popup_blur_v2) {
+        uintptr_t fn = 0;
+        size_t sz = g_home_options.shortcut_blur_size[2];
+        if (ld_vaddr_to_runtime(lib, g_home_options.shortcut_blur_vaddr[2], &fn) &&
+            fn && sz >= 0x80u && sz <= 0x1000u && executable_range(fn, sz)) {
+            uint32_t words[512];
+            size_t n = sz / 4u;
+            if (n > 512u) n = 512u;
+            if (ld_read_heap(fn, words, n * 4u)) {
+                int off_d0 = 0, off_d1 = 0, off_holder = 0, ep_idx = -1;
+                for (size_t i = 0; i < n; i++) {
+                    uint32_t w = words[i];
+                    if (!off_d0 && (w & 0xffe00fffu) == 0xfc0003a0u) {
+                        int v = (int)((w >> 12) & 0x1ffu);
+                        off_d0 = (v >= 256) ? (v - 512) : v;
+                    }
+                    if (!off_d1 && (w & 0xffe00fffu) == 0xfc0003a1u) {
+                        int v = (int)((w >> 12) & 0x1ffu);
+                        off_d1 = (v >= 256) ? (v - 512) : v;
+                    }
+                    if (!off_holder && i + 1u < n && w == 0xf84072e8u &&
+                        (words[i + 1u] & 0xffe00fffu) == 0xf80003a8u) {
+                        int v = (int)((words[i + 1u] >> 12) & 0x1ffu);
+                        off_holder = (v >= 256) ? (v - 512) : v;
+                    }
+                    if (ep_idx < 0 && i + 3u < n &&
+                        words[i] == 0xaa1603e0u && words[i + 1u] == 0xaa1d03efu &&
+                        words[i + 2u] == 0xa8c179fdu && words[i + 3u] == 0xd65f03c0u) {
+                        ep_idx = (int)i;
+                    }
+                }
+                if (off_d0 < 0 && off_d1 < 0 && off_holder < 0 && ep_idx > 0) {
+                    uintptr_t ep_addr = fn + (uintptr_t)ep_idx * 4u;
+                    g_popup_blur_v2_off_d0 = off_d0;
+                    g_popup_blur_v2_off_d1 = off_d1;
+                    g_popup_blur_v2_off_holder = off_holder;
+                    g_popup_blur_v2_decoded = 1;
+                    if (ld_hook_site_safe(ep_addr, "popup_blur_v2")) {
+                        int rc = api->hook((void *)ep_addr, (void *)repl_os4_popup_blur_v2, &g_orig_popup_blur_v2);
+                        if (rc == 0 && g_orig_popup_blur_v2 && ld_pin_code_pages_soft(ep_addr, 16)) {
+                            ld_blog("OS4 popup glass hook installed: ep=0x%lx d0=%d d1=%d holder=%d",
+                                    (unsigned long)(ep_addr - lib->elf_base), off_d0, off_d1, off_holder);
+                        } else {
+                            ld_blog("OS4 popup glass hook install failed rc=%d", rc);
+                        }
+                    }
+                } else {
+                    ld_blog("OS4 popup glass decode incomplete: d0=%d d1=%d holder=%d ep=%d",
+                            off_d0, off_d1, off_holder, ep_idx);
+                }
+            }
+        }
     }
 }
 

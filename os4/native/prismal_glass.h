@@ -806,6 +806,8 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
             __atomic_store_n(&g_os4_shortcut_blur_percent,
                     (uint32_t)(conf.shortcut_blur_percent >= 0 && conf.shortcut_blur_percent <= 100 ? conf.shortcut_blur_percent : 100),
                     __ATOMIC_RELEASE);
+            __atomic_store_n(&g_os4_shortcut_popup_glass_enabled,
+                    conf.shortcut_popup_glass ? 1u : 0u, __ATOMIC_RELEASE);
 #endif
             last_mtime = st.st_mtime;
             last_mtimensec = st.st_mtim.tv_nsec;
@@ -843,6 +845,8 @@ static inline int ld_prismal_scope_for_kind(enum ld_glass_kind kind)
     case LD_GLASS_KIND_WIDGET:
     case LD_GLASS_KIND_CIRCULAR:
         return LD_GLASS_SCOPE_WIDGET;
+    case LD_GLASS_KIND_POPUP:
+        return LD_GLASS_SCOPE_POPUP;
     default:
         return LD_GLASS_SCOPE_GLOBAL;
     }

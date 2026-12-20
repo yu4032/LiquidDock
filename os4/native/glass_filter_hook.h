@@ -47,7 +47,12 @@ static void ld_glass_apply_obj(void *obj, int from_unwrap)
     if (vt != expect) return;
     int prismal_active = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
     int scope = ld_glass_filter_scope_lookup((uintptr_t)obj);
-    if (scope == LD_GLASS_SCOPE_GLOBAL) {
+    if (scope == LD_GLASS_SCOPE_POPUP) {
+#ifdef LD_GLASS_SUPERELLIPSE_H
+        g_ld_gse_tls_kind = LD_GLASS_KIND_POPUP;
+        g_ld_gse_tls_kind_known = 1;
+#endif
+    } else if (scope == LD_GLASS_SCOPE_GLOBAL) {
 #ifdef LD_GLASS_SUPERELLIPSE_H
         scope = ld_prismal_scope_for_kind(g_ld_gse_tls_kind);
 #endif

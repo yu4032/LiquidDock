@@ -498,6 +498,11 @@ private fun LiquidDockSettings(
                         searchFocus = searchFocusKey?.takeIf { searchFocusPage == Page.LargeFolderGlassAll.name }
                             ?.let { SettingsFocusRequest(Page.LargeFolderGlassAll, it, searchFocusSequence) },
                     )
+                    Page.PopupGlassAll -> ScopedGlassSettingsPage(
+                        padding, prefs, masterEnabled, ScopedGlassOptics.POPUP, "弹出菜单",
+                        searchFocus = searchFocusKey?.takeIf { searchFocusPage == Page.PopupGlassAll.name }
+                            ?.let { SettingsFocusRequest(Page.PopupGlassAll, it, searchFocusSequence) },
+                    )
                     Page.GlassIcons -> GlassIconsPage(padding, prefs, masterEnabled, ::navigateTo,
                         searchFocusKey?.takeIf { searchFocusPage == Page.GlassIcons.name }
                             ?.let { SettingsFocusRequest(Page.GlassIcons, it, searchFocusSequence) })

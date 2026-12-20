@@ -34,7 +34,16 @@ internal fun ScopedGlassSettingsPage(
     val liquidEnabled = prefs.getBoolean(
         ConfigSchema.Glass.ENABLED.name(), ConfigSchema.Glass.ENABLED.uiDefault(),
     )
-    val enabled = masterEnabled && liquidEnabled
+    var popupGlassEnabled by remember(scope) {
+        mutableStateOf(
+            scope != ScopedGlassOptics.POPUP || prefs.getBoolean(
+                ConfigSchema.Glass.SHORTCUT_POPUP_GLASS.name(),
+                ConfigSchema.Glass.SHORTCUT_POPUP_GLASS.uiDefault(),
+            ),
+        )
+    }
+    val scopeToggleEnabled = masterEnabled && liquidEnabled
+    val enabled = scopeToggleEnabled && popupGlassEnabled
     var resetGeneration by remember(scope) { mutableIntStateOf(0) }
     val basics = remember(scope) { basicScopeSpecs(scope) }
     val optics = scopedOpticalDescriptors
@@ -42,7 +51,9 @@ internal fun ScopedGlassSettingsPage(
     val focus = searchFocus?.takeIf { it.key in customGlassSearchRows(it.page).map(CustomGlassSearchRow::key) }
     // This is the same ordered sequence the LazyColumn below emits; only rows are focus targets.
     val focusKeys = buildList {
-        add("scope-header"); add("scope-reset"); add("basic-blur-heading")
+        add("scope-header")
+        if (scope == ScopedGlassOptics.POPUP) add("scope-popup-toggle")
+        add("scope-reset"); add("basic-blur-heading")
         basics.take(1).forEach { add(it.key) }
         add("basic-color-heading")
         basics.drop(1).forEach { add(it.key) }
@@ -78,6 +89,19 @@ internal fun ScopedGlassSettingsPage(
                 "全部参数",
                 "$ownerName 的参数独立保存；未手动设置的参数实时继承全局液态玻璃。修改不会覆盖其他应用或主界面玻璃。",
             )
+        }
+        if (scope == ScopedGlassOptics.POPUP) {
+            item(key = "scope-popup-toggle") {
+                SettingsCard {
+                    BooleanSetting(
+                        prefs = prefs,
+                        config = ConfigSchema.Glass.SHORTCUT_POPUP_GLASS,
+                        title = "弹出菜单液态玻璃",
+                        summary = "将桌面长按弹出菜单背景替换为 LiquidDock 液态玻璃（重启桌面生效）",
+                        enabled = scopeToggleEnabled,
+                    ) { popupGlassEnabled = it }
+                }
+            }
         }
         item(key = "scope-reset") {
             SettingsCard {

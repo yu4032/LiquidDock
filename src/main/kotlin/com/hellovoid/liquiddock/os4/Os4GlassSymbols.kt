@@ -276,6 +276,7 @@ internal object Os4GlassSymbols {
     private val shortcutBlurSymbolNames = listOf(
         "BlurLayerParams.getShortcutShowParams",
         "BlurUtilities.getShortcutMenuBlurRadiusPx",
+        "_ImageFilter.__initBlurV2\$Method\$FfiNative",
     )
     private val wsAllAppsBlurSymbolNames = listOf(
         "LaptopAllAppsBlurBackground.build",

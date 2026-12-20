@@ -140,6 +140,7 @@ data class Os4MainScreenOptions(
     val glassLargeFolderOverrides: Map<String, Double> = emptyMap(),
     val glassIcons: Boolean = false,
     val glassWidgets: Boolean = false,
+    val shortcutPopupGlass: Boolean = false,
     val widgetForceDarkMode: Boolean = false,
     val useDragMaterial: Boolean = false,
     val glassLargeFolder: Boolean = true,
@@ -303,6 +304,7 @@ data class Os4MainScreenOptions(
                 com.hellovoid.liquiddock.ScopedGlassOptics.ICON,
                 com.hellovoid.liquiddock.ScopedGlassOptics.WIDGET,
                 com.hellovoid.liquiddock.ScopedGlassOptics.LARGE_FOLDER,
+                com.hellovoid.liquiddock.ScopedGlassOptics.POPUP,
             ).forEach { scope ->
                 com.hellovoid.liquiddock.ScopedGlassOptics.keysForScope(scope).forEach { key ->
                     val k = com.hellovoid.liquiddock.ScopedGlassOptics.key(scope, key)
@@ -317,6 +319,7 @@ data class Os4MainScreenOptions(
                 GlassEdgeEffects.DOCK,
                 GlassEdgeEffects.WIDGET,
                 GlassEdgeEffects.FOLDER,
+                GlassEdgeEffects.POPUP,
             ).forEach { edgeScope ->
                 GlassEdgeEffects.KEYS.forEach { key ->
                     val k = GlassEdgeEffects.key(edgeScope, key)
@@ -335,6 +338,7 @@ data class Os4MainScreenOptions(
             add(ConfigSchema.Glass.OS4_LARGE_FOLDER_GLASS_OVERRIDES.name())
             add(ConfigSchema.Glass.ICON_GLASS.name())
             add(ConfigSchema.Glass.WIDGET_GLASS.name())
+            add(ConfigSchema.Glass.SHORTCUT_POPUP_GLASS.name())
             add(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE.name())
             add(ConfigSchema.Glass.USE_DRAG_MATERIAL.name())
             add(ConfigSchema.Glass.LARGE_FOLDER_GLASS.name())
@@ -447,6 +451,7 @@ data class Os4MainScreenOptions(
                     com.hellovoid.liquiddock.ScopedGlassOptics.DOCK -> GlassEdgeEffects.DOCK
                     com.hellovoid.liquiddock.ScopedGlassOptics.WIDGET -> GlassEdgeEffects.WIDGET
                     com.hellovoid.liquiddock.ScopedGlassOptics.LARGE_FOLDER -> GlassEdgeEffects.FOLDER
+                    com.hellovoid.liquiddock.ScopedGlassOptics.POPUP -> GlassEdgeEffects.POPUP
                     else -> null
                 }
                 fun collectPrismalMap(scope: String?): Map<String, Double> = buildMap {
@@ -520,11 +525,13 @@ data class Os4MainScreenOptions(
                         com.hellovoid.liquiddock.ScopedGlassOptics.ICON,
                         com.hellovoid.liquiddock.ScopedGlassOptics.WIDGET,
                         com.hellovoid.liquiddock.ScopedGlassOptics.LARGE_FOLDER,
+                        com.hellovoid.liquiddock.ScopedGlassOptics.POPUP,
                     ).associateWith { collectPrismalMap(it) }.filterValues { it.isNotEmpty() }
                 } else emptyMap()
                 val anyGlass = glassEnabled || softGlassEnabled
                 val glassIcons = anyGlass && boolean(ConfigSchema.Glass.ICON_GLASS)
                 val glassWidgets = anyGlass && boolean(ConfigSchema.Glass.WIDGET_GLASS)
+                val shortcutPopupGlass = glassEnabled && boolean(ConfigSchema.Glass.SHORTCUT_POPUP_GLASS)
                 val glassLargeFolder = !anyGlass || boolean(ConfigSchema.Glass.LARGE_FOLDER_GLASS)
                 val glassLargeFolderNativeOutline = boolean(ConfigSchema.Glass.LARGE_FOLDER_NATIVE_OUTLINE)
                 val widgetOverrides = selectedOs4MamlWidget(values[WidgetComponentStore.SELECTION_KEY]) ||
@@ -628,6 +635,7 @@ data class Os4MainScreenOptions(
                             glassLargeFolderOverrides = largeFolderGlassOverrides,
                             glassIcons = glassIcons,
                             glassWidgets = glassWidgets,
+                            shortcutPopupGlass = shortcutPopupGlass,
                             widgetForceDarkMode = boolean(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE),
                             useDragMaterial = boolean(ConfigSchema.Glass.USE_DRAG_MATERIAL),
                             glassLargeFolder = glassLargeFolder,

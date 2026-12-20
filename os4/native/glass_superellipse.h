@@ -105,6 +105,7 @@ enum ld_glass_kind {
     LD_GLASS_KIND_LARGE_FOLDER_2X1,
     LD_GLASS_KIND_LARGE_FOLDER,
     LD_GLASS_KIND_WIDGET,
+    LD_GLASS_KIND_POPUP,
 };
 static __thread enum ld_glass_kind g_ld_gse_tls_kind;
 

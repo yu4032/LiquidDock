@@ -169,8 +169,14 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                         bad=1; break;
                     }
                     c.shortcut_blur_percent=value;
+                } else if (strcmp(key, "shortcut_popup_glass") == 0) {
+                    if (!ld_grid_parse_bool01(val, &c.shortcut_popup_glass)) {
+                        bad=1; break;
+                    }
                 } else if (strcmp(key, "shortcut_blur_targets") == 0) {
-                    size_t n = strchr(val, ',') ? 2 : 1;
+                    size_t n = 1;
+                    for (const char *p = val; *p; ++p) if (*p == ',') n++;
+                    if (n > 3) { bad=1; break; }
                     if (ld_grid_parse_aot_targets(val, c.shortcut_blur_vaddr, c.shortcut_blur_size, n)) {
                         c.shortcut_blur_target_count=n;
                     }
@@ -568,6 +574,8 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                             dst = &c.scoped_glass[LD_GLASS_SCOPE_WIDGET]; sub += 7;
                         } else if (strncmp(sub, "large_folder_", 13) == 0) {
                             dst = &c.scoped_glass[LD_GLASS_SCOPE_LARGE_FOLDER]; sub += 13;
+                        } else if (strncmp(sub, "popup_", 6) == 0) {
+                            dst = &c.scoped_glass[LD_GLASS_SCOPE_POPUP]; sub += 6;
                         }
                         unsigned index=0;
                         while(index<LD_NATIVE_GLASS_COUNT && strcmp(sub,ld_native_glass_fields[index].name)) index++;
@@ -591,6 +599,7 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                         else if (strncmp(sub, "icon_", 5) == 0) { scope = LD_GLASS_SCOPE_ICON; sub += 5; }
                         else if (strncmp(sub, "widget_", 7) == 0) { scope = LD_GLASS_SCOPE_WIDGET; sub += 7; }
                         else if (strncmp(sub, "large_folder_", 13) == 0) { scope = LD_GLASS_SCOPE_LARGE_FOLDER; sub += 13; }
+                        else if (strncmp(sub, "popup_", 6) == 0) { scope = LD_GLASS_SCOPE_POPUP; sub += 6; }
                         if (scope < 0 || ld_prismal_conf_kv_suffix(sub, val, &c.prismal_scopes[scope], prismal_scope_seen[scope]) <= 0) {
                             bad = 1; break;
                         }

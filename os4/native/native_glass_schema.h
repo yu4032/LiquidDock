@@ -55,6 +55,7 @@ enum ld_glass_scope {
     LD_GLASS_SCOPE_WIDGET = 3,
     LD_GLASS_SCOPE_ICON = 4,
     LD_GLASS_SCOPE_RECENTS = 5,
-    LD_GLASS_SCOPE_COUNT = 6,
+    LD_GLASS_SCOPE_POPUP = 6,
+    LD_GLASS_SCOPE_COUNT = 7,
 };
 #endif

@@ -58,6 +58,7 @@ internal enum class Page(val titleRes: Int) {
     IconGlassAll(R.string.page_glass_icons),
     WidgetGlassAll(R.string.page_glass_widgets),
     LargeFolderGlassAll(R.string.page_glass_folders),
+    PopupGlassAll(R.string.page_popup_glass),
     GlassIcons(R.string.page_glass_icons),
     GlassWidgets(R.string.page_glass_widgets),
     GlassFolders(R.string.page_glass_folders),
@@ -165,6 +166,7 @@ internal val componentEntries = listOf(
     HubEntry(Page.GlassIcons, R.string.page_glass_icons, "桌面与 Dock 图标玻璃、独立材质、下采样、尺寸与圆角"),
     HubEntry(Page.GlassWidgets, R.string.page_glass_widgets, "小组件玻璃、独立材质、圆角与内部节点隐藏"),
     HubEntry(Page.GlassFolders, R.string.page_glass_folders, "大文件夹玻璃开关、独立材质与圆角"),
+    HubEntry(Page.PopupGlassAll, R.string.page_popup_glass, "长按弹出菜单液态玻璃开关与独立材质参数；未设置参数继承全局"),
     HubEntry(Page.GlassMenus, R.string.page_glass_menus, "系统顶部菜单、快捷菜单与对话弹窗"),
     HubEntry(Page.SidebarEdge, R.string.page_sidebar_glass, "模糊、颜色、透明度、圆角与玻璃高光"),
 )
