@@ -155,6 +155,7 @@ static __thread double g_fsp_anim_alpha = -1.0;
 static __thread int g_fsp_anim_in_flip;
 static __thread int g_fsp_anim_enter_slide;
 static __thread int g_fsp_anim_flip_dir;
+static uintptr_t g_fsp_anim_pass2_ctrl __attribute__((used));
 static int64_t g_fsp_expect_self_cancel_ptr = -1;
 
 /* Active touch gesture state (Dart UI thread only). */
@@ -452,6 +453,7 @@ __attribute__((used)) static void ld_fsp_post_update_items_count(struct ld_ws_ct
     }
 }
 
+static uintptr_t ld_fsp_find_live_ctrl(const struct ld_dart_context *c, struct ld_fsp_folder *f);
 #include "folder_swipe_anim.h"
 
 __attribute__((used)) static void ld_fsp_pre_get_item(struct ld_dart_context *c)
@@ -952,7 +954,26 @@ LD_WS_POST_OBSERVER_GC_SAFE(repl_fsp_get_count, ld_fsp_post_get_count, g_orig_fs
 LD_WS_POST_OBSERVER_GC_SAFE(repl_fsp_update_items_count, ld_fsp_post_update_items_count, g_orig_fsp_update_items_count)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_fsp_ws_screen_id, ld_fsp_post_ws_screen_id, g_orig_fsp_ws_screen_id)
 LD_WS_POST_OBSERVER_GC_SAFE(repl_fsp_lws_screen_id, ld_fsp_post_lws_screen_id, g_orig_fsp_lws_screen_id)
-LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fsp_anim_normal, ld_fsp_pre_anim_normal, ld_fsp_post_anim_normal, g_orig_fsp_anim_normal)
+/* GC-safe pre/post observer for _animToNormalState with optional Pass 2 tail-call
+ * (when Pass 1 instant-snap sets g_fsp_anim_pass2_ctrl, tail-call g_fn_fsp_anim_normal
+ * directly on the restored Dart frame with x1 = ctrl). */
+LD_WS_SHADOW_OBSERVER_EX(
+    repl_fsp_anim_normal,
+    "adrp x1, ld_fsp_pre_anim_normal\nadd x1, x1, :lo12:ld_fsp_pre_anim_normal\n",
+    ld_fsp_post_anim_normal,
+    g_orig_fsp_anim_normal,
+    LD_WS_GC_PUSH_BRIDGE,
+    LD_WS_GC_POP_BRIDGE,
+    "adrp x16, g_fsp_anim_pass2_ctrl\n"
+    "add x16, x16, :lo12:g_fsp_anim_pass2_ctrl\n"
+    "ldr x17, [x16]\n"
+    "cbz x17, 1f\n"
+    "str xzr, [x16]\n"
+    "mov x1, x17\n"
+    "adrp x16, g_fn_fsp_anim_normal\n"
+    "ldr x16, [x16, :lo12:g_fn_fsp_anim_normal]\n"
+    "br x16\n"
+    "1:\n")
 LD_DART_OBSERVER(repl_fsp_get_item, ld_fsp_pre_get_item, g_orig_fsp_get_item)
 LD_DART_OBSERVER(repl_fsp_direct_idx, ld_fsp_pre_direct_idx, g_orig_fsp_direct_idx)
 LD_DART_OBSERVER(repl_fsp_inline_idx, ld_fsp_pre_inline_idx, g_orig_fsp_inline_idx)

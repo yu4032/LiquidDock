@@ -201,26 +201,42 @@ __attribute__((used)) static void ld_fsp_pre_anim_normal(struct ld_ws_ctx *c)
 
 __attribute__((used)) static void ld_fsp_post_anim_normal(struct ld_ws_ctx *c)
 {
-    (void)c;
     if (g_fsp_anim_depth > 0) g_fsp_anim_depth--;
+    if (g_fsp_anim_enter_slide && g_fsp_anim_depth == 0) {
+        g_fsp_anim_enter_slide = 0;
+        uintptr_t ctrl = 0;
+        int idx = ld_fsp_find_folder(__atomic_load_n(&g_fsp_clip_folder_id, __ATOMIC_RELAXED));
+        if (idx >= 0 && c) {
+            struct ld_dart_context dctx = {0};
+            dctx.x[22] = c->x[22];
+            dctx.x[26] = c->x[26];
+            dctx.x[27] = c->x[27];
+            dctx.x[28] = c->x[28];
+            ctrl = ld_fsp_find_live_ctrl(&dctx, &g_fsp_folders[idx]);
+        }
+        if (ctrl && g_fn_fsp_anim_normal) {
+            /* Pass 1 instant-snap to opposite edge (+dir * 38dp, alpha=0.15) finished;
+             * arm Pass 2 tail-call to smoothly slide and fade in to (0.0, 1.0). */
+            g_fsp_anim_instant = 0;
+            g_fsp_anim_alpha_done = 0;
+            g_fsp_anim_dx = 0.0;
+            g_fsp_anim_alpha = 1.0;
+            g_fsp_anim_in_scope = 1;
+            g_fsp_anim_pass2_ctrl = ctrl;
+            return;
+        }
+    }
     if (g_fsp_anim_depth == 0) {
         g_fsp_anim_in_scope = 0;
         g_fsp_anim_instant = 0;
         g_fsp_anim_alpha_done = 0;
         g_fsp_anim_dx = 0.0;
         g_fsp_anim_alpha = -1.0;
-    } else {
-        /* Nested instant-teleport pass finished; restore normal animated target (0.0, 1.0)
-         * for the outer _animToNormalState pass that immediately follows. */
-        g_fsp_anim_instant = 0;
-        g_fsp_anim_alpha_done = 0;
-        g_fsp_anim_dx = 0.0;
-        g_fsp_anim_alpha = 1.0;
     }
 }
 
 /* Routed observer on Value.to: when g_fsp_anim_instant is set (pre-enter teleport to
- * opposite incoming edge at alpha=0), route directly to Value.set for instant apply. */
+ * opposite incoming edge at alpha=0.15), route directly to Value.set for instant apply. */
 __attribute__((used)) static void ld_fsp_on_value_to(struct ld_dart_context *c)
 {
     c->reserved = (uintptr_t)g_orig_fsp_value_to;
@@ -228,36 +244,19 @@ __attribute__((used)) static void ld_fsp_on_value_to(struct ld_dart_context *c)
     c->reserved = g_fn_fsp_value_set;
 }
 
-/* Routed observer on FolderIconGetxController._hasEmptySlotWithZeroAlpha (first BL inside
- * _animToNormalState): when g_fsp_anim_enter_slide is armed, run a nested instant-teleport
- * _animToNormalState pass that snaps all icons to (+dir * 38dp, alpha = 0.0) on the opposite
- * incoming edge; when it returns, the outer _animToNormalState immediately animates them
- * smoothly in the exact swipe direction from (+dir * 38dp, 0.0) -> (0.0, 1.0). */
-__attribute__((used)) static void ld_fsp_on_has_empty_slot(struct ld_dart_context *c)
-{
-    c->reserved = (uintptr_t)g_orig_fsp_has_empty_slot;
-    if (!c || !g_fsp_anim_enter_slide || !g_fn_fsp_anim_normal) return;
-    g_fsp_anim_enter_slide = 0;
-    g_fsp_anim_instant = 1;
-    g_fsp_anim_dx = (double)g_fsp_anim_flip_dir * 38.0;
-    g_fsp_anim_alpha = 0.15;
-    g_fsp_anim_in_scope = 1;
-    c->reserved = g_fn_fsp_anim_normal;
-}
-
 /* Routed observer on FolderIconGetxController.animReset (called inside runLoadAction
- * RIGHT AFTER RxList.assignAll swaps icons): arm g_fsp_anim_enter_slide and tail-call
- * _animToNormalState(ctrl) so icons enter from the opposite edge at alpha=0 and smoothly
- * slide + fade in to (0.0, 1.0). */
+ * RIGHT AFTER RxList.assignAll swaps icons): run Pass 1 instant-snap to the opposite
+ * incoming edge (+dir * 38dp, alpha=0.15); repl_fsp_anim_normal then tail-calls Pass 2
+ * to smoothly slide and fade in to (0.0, 1.0). */
 __attribute__((used)) static void ld_fsp_on_anim_reset(struct ld_dart_context *c)
 {
     c->reserved = (uintptr_t)g_orig_fsp_anim_reset;
     if (!c || !g_fsp_anim_in_flip || !g_fn_fsp_anim_normal) return;
     g_fsp_anim_in_flip = 0;
     g_fsp_anim_enter_slide = 1;
-    g_fsp_anim_instant = 0;
-    g_fsp_anim_dx = 0.0;
-    g_fsp_anim_alpha = 1.0;
+    g_fsp_anim_instant = 1;
+    g_fsp_anim_dx = (double)g_fsp_anim_flip_dir * 38.0;
+    g_fsp_anim_alpha = 0.15;
     g_fsp_anim_in_scope = 1;
     c->reserved = g_fn_fsp_anim_normal;
 }

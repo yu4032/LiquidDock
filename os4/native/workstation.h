@@ -94,7 +94,7 @@ ld_ws_frame_pop_and_post(struct ld_ws_ret_frame *rf, ld_ws_cb_t post_cb)
     rf->saved_csp = slot->saved_csp;
 }
 
-#define LD_WS_SHADOW_OBSERVER_EX(name, pre_cb_sym, post_cb_sym, original, push_bridge, pop_bridge) \
+#define LD_WS_SHADOW_OBSERVER_EX(name, pre_cb_sym, post_cb_sym, original, push_bridge, pop_bridge, epilogue) \
 __attribute__((naked, used)) static void name(void) { \
     __asm__ volatile( \
         "stp x16, x17, [x15, #-16]\n" \
@@ -169,6 +169,7 @@ __attribute__((naked, used)) static void name(void) { \
         "ldr x30, [sp, #24]\n" \
         "ldr x16, [sp, #32]\n" \
         "mov sp, x16\n" \
+        epilogue \
         "ret\n"); \
 }
 
@@ -180,23 +181,23 @@ __attribute__((naked, used)) static void name(void) { \
     "ldp x29, x30, [x15], #16\n"
 
 #define LD_WS_SHADOW_OBSERVER(name, pre_cb_sym, post_cb_sym, original) \
-    LD_WS_SHADOW_OBSERVER_EX(name, pre_cb_sym, post_cb_sym, original, "", "")
+    LD_WS_SHADOW_OBSERVER_EX(name, pre_cb_sym, post_cb_sym, original, "", "", "")
 
 #define LD_WS_POST_OBSERVER(name, callback, original) \
-    LD_WS_SHADOW_OBSERVER_EX(name, "mov x1, #0\n", callback, original, "", "")
+    LD_WS_SHADOW_OBSERVER_EX(name, "mov x1, #0\n", callback, original, "", "", "")
 
 #define LD_WS_PRE_POST_OBSERVER(name, pre_cb, post_cb, original) \
-    LD_WS_SHADOW_OBSERVER_EX(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original, "", "")
+    LD_WS_SHADOW_OBSERVER_EX(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original, "", "", "")
 
 /* GC-safe post-observers for register-only Dart functions (no stack args at [x29+#0x10])
  * that may trigger Dart Scavenger GC inside the callee. Pushes an empty 0-slot bridge
  * frame [Caller_fp, real_ret_pc] on x15 so StackFrame::VisitObjectPointers sees
  * real_ret_pc (in libapp.so) for Caller_fp. */
 #define LD_WS_POST_OBSERVER_GC_SAFE(name, callback, original) \
-    LD_WS_SHADOW_OBSERVER_EX(name, "mov x1, #0\n", callback, original, LD_WS_GC_PUSH_BRIDGE, LD_WS_GC_POP_BRIDGE)
+    LD_WS_SHADOW_OBSERVER_EX(name, "mov x1, #0\n", callback, original, LD_WS_GC_PUSH_BRIDGE, LD_WS_GC_POP_BRIDGE, "")
 
 #define LD_WS_PRE_POST_OBSERVER_GC_SAFE(name, pre_cb, post_cb, original) \
-    LD_WS_SHADOW_OBSERVER_EX(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original, LD_WS_GC_PUSH_BRIDGE, LD_WS_GC_POP_BRIDGE)
+    LD_WS_SHADOW_OBSERVER_EX(name, "adrp x1, " #pre_cb "\nadd x1, x1, :lo12:" #pre_cb "\n", post_cb, original, LD_WS_GC_PUSH_BRIDGE, LD_WS_GC_POP_BRIDGE, "")
 
 static volatile uint64_t g_ws_device_width_bits __attribute__((used));
 
