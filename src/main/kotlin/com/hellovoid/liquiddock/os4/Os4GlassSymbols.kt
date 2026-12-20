@@ -278,6 +278,8 @@ internal object Os4GlassSymbols {
         "BlurUtilities.getShortcutMenuBlurRadiusPx",
         "_ImageFilter.__initBlurV2\$Method\$FfiNative",
         "ShortcutMenuUtils.isDark",
+        "ShortcutMenuHelper._showOverlay",
+        "ShortcutMenuHelper.hideOverlay",
     )
     private val wsAllAppsBlurSymbolNames = listOf(
         "LaptopAllAppsBlurBackground.build",

@@ -819,6 +819,11 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
     pthread_mutex_unlock(&reload_lock);
 }
 
+static void ld_prismal_inotify_reload_cb(void)
+{
+    ld_prismal_maybe_reload_ns(0);
+}
+
 static inline float ld_prismal_current_blur_px_for_scope(int scope)
 {
     if (scope < 0 || scope >= LD_GLASS_SCOPE_COUNT) scope = LD_GLASS_SCOPE_GLOBAL;

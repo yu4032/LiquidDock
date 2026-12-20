@@ -174,6 +174,17 @@ static void ld_install_os4_recents_blur(const struct native_api *api, const ld_l
                 g_home_options.shortcut_blur_vaddr[3], g_home_options.shortcut_blur_size[3],
                 (void *)repl_os4_shortcut_is_dark, &g_orig_shortcut_is_dark, "shortcut dark mode gate");
     }
+    if (g_home_options.shortcut_blur_target_count >= 5) {
+        ld_install_os4_recents_blur_one(api, lib,
+                g_home_options.shortcut_blur_vaddr[4], g_home_options.shortcut_blur_size[4],
+                (void *)repl_os4_shortcut_show_overlay, &g_orig_shortcut_show_overlay, "shortcut show overlay");
+    }
+    if (g_home_options.shortcut_blur_target_count >= 6) {
+        ld_install_os4_recents_blur_one(api, lib,
+                g_home_options.shortcut_blur_vaddr[5], g_home_options.shortcut_blur_size[5],
+                (void *)repl_os4_shortcut_hide_overlay, &g_orig_shortcut_hide_overlay, "shortcut hide overlay");
+    }
+    __atomic_store_n(&g_ld_conf_inotify_cb, ld_prismal_inotify_reload_cb, __ATOMIC_RELEASE);
 }
 
 /* Direct Dart AOT gates, resolved by name from the installed Launcher ELF. */

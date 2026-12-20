@@ -33,9 +33,12 @@ static void *g_orig_folder_blur_radius __attribute__((used));
 static volatile uint32_t g_os4_shortcut_blur_percent __attribute__((used)) = 100;
 static volatile uint32_t g_os4_shortcut_popup_glass_enabled __attribute__((used)) = 0;
 static volatile uint32_t g_os4_shortcut_popup_dark_mode __attribute__((used)) = 0;
+static volatile uint32_t g_ld_shortcut_menu_open __attribute__((used)) = 0;
 static void *g_orig_shortcut_blur_params __attribute__((used));
 static void *g_orig_shortcut_blur_radius __attribute__((used));
 static void *g_orig_shortcut_is_dark __attribute__((used));
+static void *g_orig_shortcut_show_overlay __attribute__((used));
+static void *g_orig_shortcut_hide_overlay __attribute__((used));
 static void *g_orig_widget_enforced_radius __attribute__((used));
 static volatile double g_widget_enforced_radius_override __attribute__((used));
 
@@ -316,6 +319,37 @@ __attribute__((used,naked)) static void repl_os4_shortcut_is_dark(void)
         "br x16\n"
         "2: add x0, x22, #0x30\n"
         "ret\n"
+    );
+}
+
+__attribute__((used,naked)) static void repl_os4_shortcut_show_overlay(void)
+{
+    __asm__ volatile(
+        "adrp x9, g_ld_shortcut_menu_open\n"
+        "add x9, x9, :lo12:g_ld_shortcut_menu_open\n"
+        "mov w10, #1\n"
+        "stlr w10, [x9]\n"
+        "adrp x16, g_orig_shortcut_show_overlay\n"
+        "add x16, x16, :lo12:g_orig_shortcut_show_overlay\n"
+        "ldr x16, [x16]\n"
+        "cbz x16, 1f\n"
+        "br x16\n"
+        "1: ret\n"
+    );
+}
+
+__attribute__((used,naked)) static void repl_os4_shortcut_hide_overlay(void)
+{
+    __asm__ volatile(
+        "adrp x9, g_ld_shortcut_menu_open\n"
+        "add x9, x9, :lo12:g_ld_shortcut_menu_open\n"
+        "stlr wzr, [x9]\n"
+        "adrp x16, g_orig_shortcut_hide_overlay\n"
+        "add x16, x16, :lo12:g_orig_shortcut_hide_overlay\n"
+        "ldr x16, [x16]\n"
+        "cbz x16, 1f\n"
+        "br x16\n"
+        "1: ret\n"
     );
 }
 static void *g_orig_recents_home_hold __attribute__((used));

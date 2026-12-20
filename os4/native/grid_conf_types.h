@@ -251,8 +251,8 @@ struct ld_grid_conf {
     int shortcut_popup_glass;
     int shortcut_popup_dark_mode;
     size_t shortcut_blur_target_count;
-    uint64_t shortcut_blur_vaddr[4];
-    size_t shortcut_blur_size[4];
+    uint64_t shortcut_blur_vaddr[6];
+    size_t shortcut_blur_size[6];
     int layout_targets_present;
     uint64_t layout_vaddr[2];
     size_t layout_size[2];

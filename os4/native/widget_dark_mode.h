@@ -88,10 +88,18 @@ static void ld_wdm_refresh_maml_range(void)
     }
 }
 
+static inline int ld_wdm_popup_dark_active(void)
+{
+    return __atomic_load_n(&g_os4_shortcut_popup_dark_mode, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&g_ld_shortcut_menu_open, __ATOMIC_ACQUIRE);
+}
+
 static int repl_wdm_configuration_get_ui_mode(void *cfg)
 {
     int ret = g_orig_wdm_cfg_get_ui_mode ? g_orig_wdm_cfg_get_ui_mode(cfg) : 0;
-    if (__atomic_load_n(&g_wdm_enabled, __ATOMIC_ACQUIRE)) {
+    int wdm_on = __atomic_load_n(&g_wdm_enabled, __ATOMIC_ACQUIRE);
+    int popup_on = ld_wdm_popup_dark_active();
+    if (wdm_on || popup_on) {
         uintptr_t ra = (uintptr_t)__builtin_return_address(0);
         uintptr_t ms = __atomic_load_n(&g_wdm_maml_start, __ATOMIC_ACQUIRE);
         uintptr_t me = __atomic_load_n(&g_wdm_maml_end, __ATOMIC_ACQUIRE);
@@ -104,7 +112,7 @@ static int repl_wdm_configuration_get_ui_mode(void *cfg)
             rs = __atomic_load_n(&g_wdm_res_start, __ATOMIC_ACQUIRE);
             re = __atomic_load_n(&g_wdm_res_end, __ATOMIC_ACQUIRE);
         }
-        if ((ms && ra >= ms && ra < me) || (rs && ra >= rs && ra < re)) {
+        if ((wdm_on && ms && ra >= ms && ra < me) || (rs && ra >= rs && ra < re)) {
             return (ret & ~0x30) | 0x20; /* UI_MODE_NIGHT_YES */
         }
     }
@@ -114,7 +122,16 @@ static int repl_wdm_configuration_get_ui_mode(void *cfg)
 __attribute__((used)) static void ld_wdm_maybe_force_cfg_dark(void *cfg, uintptr_t ra)
 {
     if (!cfg || !g_orig_wdm_cfg_get_ui_mode || !g_wdm_cfg_set_ui_mode) return;
-    if (!__atomic_load_n(&g_wdm_enabled, __ATOMIC_ACQUIRE)) return;
+    int popup_on = ld_wdm_popup_dark_active();
+    int wdm_on = __atomic_load_n(&g_wdm_enabled, __ATOMIC_ACQUIRE);
+    if (!wdm_on && !popup_on) return;
+    if (popup_on) {
+        int cur = g_orig_wdm_cfg_get_ui_mode(cfg);
+        if ((cur & 0x30) != 0x20) {
+            g_wdm_cfg_set_ui_mode(cfg, (cur & ~0x30) | 0x20);
+        }
+        return;
+    }
     uintptr_t rs = __atomic_load_n(&g_wdm_res_start, __ATOMIC_ACQUIRE);
     uintptr_t re = __atomic_load_n(&g_wdm_res_end, __ATOMIC_ACQUIRE);
     if (!rs) {
@@ -437,7 +454,9 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
 {
     if (!api || !api->hook || !opt) return;
     ld_wdm_set_enabled(opt->widget_force_dark_mode);
-    if (!opt->widget_force_dark_mode) return;
+    int need_popup_res = (opt->shortcut_popup_dark_mode || opt->shortcut_popup_glass ||
+                          opt->shortcut_blur_target_count >= 4) ? 1 : 0;
+    if (!opt->widget_force_dark_mode && !need_popup_res) return;
 
     /* 1. MAML SDK + AppWidget Resources Configuration_get/set_ui_mode hooks (idempotent via g_orig_wdm_*). */
     ld_wdm_refresh_maml_range();
@@ -475,6 +494,7 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
             }
         }
     }
+    if (!opt->widget_force_dark_mode) return;
 
     /* 2, 3, 4. Dart AppWidget, RemoteCompose, and Widget Glass Material hooks (idempotent). */
     int rv_ok = (g_orig_wdm_resolve_brightness != NULL) ? 1 : 0;
