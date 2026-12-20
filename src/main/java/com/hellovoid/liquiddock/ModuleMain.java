@@ -55,11 +55,18 @@ public final class ModuleMain extends XposedModule {
             boolean wallpaperFlickerFixEnabled = config.b(
                     ConfigSchema.Glass.WALLPAPER_FLICKER_FIX.name(),
                     ConfigSchema.Glass.WALLPAPER_FLICKER_FIX.runtimeFallback());
+            android.content.SharedPreferences remotePrefs =
+                    Api101Bridge.remotePreferences(ConfigReader.REMOTE_GROUP);
             WallpaperClientCompositionHook.initialize(
-                    Api101Bridge.remotePreferences(ConfigReader.REMOTE_GROUP),
+                    remotePrefs,
                     enabled && liquidGlassEnabled && wallpaperFlickerFixEnabled);
+            try {
+                LauncherMemlockHook.initialize(param.getClassLoader(), remotePrefs, enabled);
+            } catch (Throwable error) {
+                Api101Bridge.log("[DC][LauncherMemlock] init failed", error);
+            }
         } catch (Throwable error) {
-            Api101Bridge.log("[DC][WallpaperClientComposition] config gate failed", error);
+            Api101Bridge.log("[DC][SystemServer] config gate failed", error);
         }
     }
 

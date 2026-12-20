@@ -113,6 +113,7 @@ static int ld_guarded_hook(void *target, void *replace, void **original)
     int rc = g_real_hook(target, replace, original);
     if (rc == 0 && target) {
         ld_record_hook_site((uintptr_t)target);
+        ld_pin_code_pages_soft((uintptr_t)target, 16u);
     }
     return rc;
 }
