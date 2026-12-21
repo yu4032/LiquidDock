@@ -64,6 +64,7 @@ static void ld_sm_handle_requests(void)
 static volatile uint32_t g_ld_conf_inotify_active;
 static volatile uint32_t g_ld_conf_inotify_gen = 1u;
 static void (*g_ld_conf_inotify_cb)(void);
+static void (*g_ld_conf_status_cb)(void);
 
 /* 常驻看门狗线程：优先使用 inotify 监听请求目录与配置目录（CE/DE），并以目录 mtime 低频兜底
  * （避免 FUSE 跨进程写入漏通知），大幅降低 /sdcard FUSE access 唤醒次数；
@@ -144,6 +145,10 @@ static void *ld_sm_watchdog(void *arg)
                 }
                 if (conf_hit) {
                     __atomic_fetch_add(&g_ld_conf_inotify_gen, 1u, __ATOMIC_RELEASE);
+                    if (ld_repin_unpinned_hook_sites() > 0u) {
+                        void (*scb)(void) = __atomic_load_n(&g_ld_conf_status_cb, __ATOMIC_ACQUIRE);
+                        if (scb) scb();
+                    }
                     void (*cb)(void) = __atomic_load_n(&g_ld_conf_inotify_cb, __ATOMIC_ACQUIRE);
                     if (cb) cb();
                 }

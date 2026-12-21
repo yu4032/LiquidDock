@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.hellovoid.liquiddock.os4.Os4ConfigSync
+import com.hellovoid.liquiddock.os4.Os4RootConfWriter
 import java.util.concurrent.Executors
 
 class LauncherPackageReceiver : BroadcastReceiver() {
@@ -19,6 +20,7 @@ class LauncherPackageReceiver : BroadcastReceiver() {
             val pending = goAsync()
             executor.execute {
                 try {
+                    Os4RootConfWriter.ensureLauncherMemlock()
                     Os4ConfigSync.syncIfLauncherChangedBlocking(appContext)
                 } finally {
                     pending.finish()

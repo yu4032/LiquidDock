@@ -135,4 +135,35 @@ static inline void ld_verify_hook_sites(unsigned *out_total, unsigned *out_intac
     if (out_total) *out_total = total;
     if (out_intact) *out_intact = intact;
 }
+
+/* Re-attempt mlock() on all recorded hook sites after RLIMIT_MEMLOCK has been raised
+ * externally (e.g. via root ulimit on BOOT_COMPLETED / config sync). Purely kernel
+ * mlock(); never modifies code bytes. Returns number of sites now locked if any
+ * previous ENOMEM cleared, else 0. */
+static inline unsigned ld_repin_unpinned_hook_sites(void) {
+    if (__atomic_load_n(&g_pin_enomem_count, __ATOMIC_ACQUIRE) == 0u) return 0u;
+    unsigned locked = 0u, enomem = 0u, failed = 0u;
+    pthread_mutex_lock(&g_pin_sites_lock);
+    unsigned cnt = g_pin_site_count;
+    for (unsigned i = 0; i < cnt; ++i) {
+        uintptr_t s = g_pin_sites[i].site;
+        size_t sz = (size_t)g_pin_sites[i].n_words * 4u;
+        if (!s || !sz) continue;
+        if (ld_pin_code_pages(s, sz)) {
+            ++locked;
+        } else if (errno == ENOMEM) {
+            ++enomem;
+        } else {
+            ++failed;
+        }
+    }
+    pthread_mutex_unlock(&g_pin_sites_lock);
+    if (enomem < __atomic_load_n(&g_pin_enomem_count, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&g_pin_locked_count, locked, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_pin_enomem_count, enomem, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_pin_failed_count, failed, __ATOMIC_RELEASE);
+        return locked;
+    }
+    return 0u;
+}
 #endif

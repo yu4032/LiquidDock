@@ -1046,6 +1046,7 @@ on_library_loaded_t native_init(struct native_api *api)
 {
     if (!os4_is_launcher_process()) return NULL;
     ld_blog("native_init enter pid=%d", (int)getpid());
+    __atomic_store_n(&g_ld_conf_status_cb, ld_write_hook_status, __ATOMIC_RELEASE);
     ld_sm_start_watchdog();
     if (!api || api->version != 2 || !api->hook) {
         LOGE("unknown native injection ABI");

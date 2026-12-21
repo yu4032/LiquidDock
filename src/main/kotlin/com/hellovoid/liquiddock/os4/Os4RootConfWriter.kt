@@ -11,6 +11,40 @@ import android.util.Log
 internal object Os4RootConfWriter {
     private const val TAG = "LiquidDock-OS4Conf"
     const val PRIMARY = "/data/user/0/com.miui.home/files/liquiddock-native.conf"
+    private const val TARGET_MEMLOCK_BYTES = 4 * 1024 * 1024
+
+    // Raise RLIMIT_MEMLOCK on com.miui.home and its hyos_spawner parent so all native
+    // inline hook pages can be mlock()'d and future restarts inherit the raised limit.
+    private val RAISE_MEMLOCK_SNIPPET = """
+        PP="${'$'}(awk '{print ${'$'}4}' "/proc/${'$'}P/stat" 2>/dev/null || true)"
+        if [ -n "${'$'}PP" ] && [ "${'$'}(readlink "/proc/${'$'}PP/exe" 2>/dev/null || true)" = "/system_ext/bin/hyos_spawner" ]; then
+            toybox ulimit -P "${'$'}PP" -Hl $TARGET_MEMLOCK_BYTES 2>/dev/null && toybox ulimit -P "${'$'}PP" -Sl $TARGET_MEMLOCK_BYTES 2>/dev/null || true
+        fi
+        toybox ulimit -P "${'$'}P" -Hl $TARGET_MEMLOCK_BYTES 2>/dev/null && toybox ulimit -P "${'$'}P" -Sl $TARGET_MEMLOCK_BYTES 2>/dev/null || true
+    """.trimIndent()
+
+    fun ensureLauncherMemlock(): Boolean {
+        return try {
+            val command = """
+                set -eu
+                P="${'$'}(pidof -s com.miui.home || true)"
+                case "${'$'}P" in ""|*[!0-9]*) exit 20 ;; esac
+                $RAISE_MEMLOCK_SNIPPET
+                nsenter -t "${'$'}P" -m -- sh -c '
+                    [ -f "$PRIMARY" ] && : >> "$PRIMARY" || true
+                ' 2>/dev/null || true
+                echo RESULT_OK
+            """.trimIndent()
+            val process = ProcessBuilder("su", "-c", command)
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().readText().trim()
+            process.waitFor() == 0 && output.lineSequence().any { it.trim() == "RESULT_OK" }
+        } catch (error: Throwable) {
+            Log.w(TAG, "Raise launcher memlock failed", error)
+            false
+        }
+    }
 
     fun write(@Suppress("UNUSED_PARAMETER") context: Context, conf: String): Boolean {
         return try {
@@ -19,6 +53,7 @@ internal object Os4RootConfWriter {
                 set -eu
                 P="${'$'}(pidof -s com.miui.home || true)"
                 case "${'$'}P" in ""|*[!0-9]*) exit 20 ;; esac
+                $RAISE_MEMLOCK_SNIPPET
                 nsenter -t "${'$'}P" -m -- sh -eu -c '
                     CE=/data/user/0/com.miui.home/files
                     DE=/data/user_de/0/com.miui.home/files
