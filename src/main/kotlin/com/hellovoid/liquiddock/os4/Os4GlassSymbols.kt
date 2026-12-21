@@ -150,6 +150,7 @@ internal object Os4GlassSymbols {
         "_GlassWidgetState.build" to 1024L,
         "_ImageFilter.__initGlassV7\$Method\$FfiNative" to 16L,
         "FolderBlurUtils.buildFolderGlass" to 16L,
+        "_GlassImageFilter.nativeFilter" to 16L,
     )
     private val widgetCornerSymbolNames = listOf(
         "RoundedCornerEnforcementUtils.computeEnforcedRadius",

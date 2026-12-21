@@ -218,7 +218,14 @@ int main(void)
         puts("FAIL: 1-entry widget_corner_target rejected or misparsed"); return 1;
     }
 
-    /* glass_scope_targets accepts 6 entries (including buildFolderGlass) or legacy 5 entries */
+    /* glass_scope_targets accepts 7 entries (+ _toNativeImageFilter), 6 (+ buildFolderGlass), or legacy 5 */
+    const char *gs7 =
+        "glass_scope_targets=0x10000:956,0x11000:232,0x12000:2036,0x13000:1712,0x14000:1216,0x15000:680,0x16000:60\nend=1\n";
+    if (!ld_grid_conf_parse(gs7, strlen(gs7), &glass) ||
+        !glass.glass_scope_targets_present || glass.glass_scope_target_count != 7 ||
+        glass.glass_scope_vaddr[6] != 0x16000 || glass.glass_scope_size[6] != 60) {
+        puts("FAIL: 7-entry glass_scope_targets rejected or misparsed"); return 1;
+    }
     const char *gs6 =
         "glass_scope_targets=0x10000:956,0x11000:232,0x12000:2036,0x13000:1712,0x14000:1216,0x15000:680\nend=1\n";
     if (!ld_grid_conf_parse(gs6, strlen(gs6), &glass) ||

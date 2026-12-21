@@ -316,8 +316,8 @@ struct ld_grid_conf {
     size_t getstream_add_size;
     int glass_scope_targets_present;
     size_t glass_scope_target_count;
-    uint64_t glass_scope_vaddr[6];
-    size_t glass_scope_size[6];
+    uint64_t glass_scope_vaddr[7];
+    size_t glass_scope_size[7];
     int widget_glass_targets_present;
     uint64_t widget_glass_vaddr[3];
     size_t widget_glass_size[3];

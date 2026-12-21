@@ -84,7 +84,9 @@ static inline int ld_grid_conf_parse_ext_targets(
         if ((*seen) & (1ull << 49)) {
             return -1;
         }
-        if (ld_grid_parse_aot_targets_max(val, c->glass_scope_vaddr, c->glass_scope_size, 6, 65536)) {
+        if (ld_grid_parse_aot_targets_max(val, c->glass_scope_vaddr, c->glass_scope_size, 7, 65536)) {
+            c->glass_scope_target_count=7;
+        } else if (ld_grid_parse_aot_targets_max(val, c->glass_scope_vaddr, c->glass_scope_size, 6, 65536)) {
             c->glass_scope_target_count=6;
         } else if (ld_grid_parse_aot_targets_max(val, c->glass_scope_vaddr, c->glass_scope_size, 5, 65536)) {
             c->glass_scope_target_count=5;

@@ -147,6 +147,11 @@ static void test_semantic_corner_decoupling(void) {
                                        LD_GLASS_SCOPE_WIDGET) == LD_GLASS_KIND_CIRCULAR);
     assert(ld_gse_classify_rect_scoped(200.0f, 44.0f, 22.0f, 22.0f, 0, 24.0f,
                                        LD_GLASS_SCOPE_WIDGET) == LD_GLASS_KIND_NONE);
+    /* Fallback (scope=0): Pad 4x8 2x2 large folder with scaled radius <= 15.2dp stays LARGE_FOLDER. */
+    ld_gse_record_large_folder_dim(2, 2, 0, 166.0f);
+    ld_gse_record_large_folder_dim(2, 2, 1, 166.0f);
+    assert(ld_gse_classify_rect_scoped(166.0f, 166.0f, 14.0f, 14.0f, 0, 2.0f,
+                                       LD_GLASS_SCOPE_GLOBAL) == LD_GLASS_KIND_LARGE_FOLDER);
 
     /* End-to-end DrawHyperMaterial uses unwrapped filter scope. */
     _Alignas(16) uint8_t rec[LD_GSE_REC_SIZE] = {0};

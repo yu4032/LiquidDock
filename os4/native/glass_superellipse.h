@@ -292,11 +292,11 @@ static inline enum ld_glass_kind ld_gse_classify_rect_scoped(float w, float h, f
     int lf_n = __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE);
     int matches_lf_exact = ld_gse_matches_recorded_large_folder_exact_n(w, h, lf_n);
     int matches_lf = matches_lf_exact || ld_gse_matches_recorded_large_folder_n(w, h, lf_n);
-    if (min_dim >= 68.0f && aspect <= 3.2f &&
-        (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f && !matches_lf_exact))) {
+    if (min_dim >= 68.0f && aspect <= 3.2f && !matches_lf_exact &&
+        (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f))) {
         return LD_GLASS_KIND_WIDGET;
     }
-    if (max_dim >= 120.0f && rx > 15.2f) {
+    if (max_dim >= 120.0f && (rx > 15.2f || matches_lf_exact)) {
         if (min_dim < 120.0f) {
             /* Only classify elongated rx>15.2 rects as 2x1/1x2 large folders when they
              * match a recorded large-folder dimension from folder_size.h (or during an
