@@ -5,14 +5,20 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,7 +30,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,9 +45,13 @@ import com.hellovoid.liquiddock.os4.Os4LayoutSnapshotStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -181,38 +194,34 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
         onDismissRequest = { showIntervalDialog = false },
     ) {
         val parsed = intervalInput.trim().toIntOrNull()
+        val isValid = parsed != null && parsed in Os4LayoutSnapshotStore.MIN_INTERVAL_HOURS..Os4LayoutSnapshotStore.MAX_INTERVAL_HOURS
+        val neutralFieldBg = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 "选择常用周期或输入自定义小时数（${Os4LayoutSnapshotStore.MIN_INTERVAL_HOURS}–${Os4LayoutSnapshotStore.MAX_INTERVAL_HOURS} 小时）：",
                 fontSize = 13.sp,
-                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.68f),
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(6, 12, 24, 48).forEach { preset ->
-                    Button(
-                        onClick = {
-                            intervalHours = preset
-                            intervalInput = preset.toString()
-                            Os4LayoutSnapshotStore.setIntervalHours(activity, prefs, preset)
-                            showIntervalDialog = false
-                        },
+                    DialogPresetChip(
+                        label = "${preset}h",
+                        selected = parsed == preset,
+                        onClick = { intervalInput = preset.toString() },
                         modifier = Modifier.weight(1f),
-                        minHeight = 38.dp,
-                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    ) {
-                        Text("${preset}h")
-                    }
+                    )
                 }
             }
             TextField(
                 value = intervalInput,
                 onValueChange = { intervalInput = it },
+                colors = TextFieldDefaults.textFieldColors(backgroundColor = neutralFieldBg),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -222,31 +231,26 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(
+                TextButton(
+                    text = "取消",
                     onClick = { showIntervalDialog = false },
                     modifier = Modifier.weight(1f),
-                    minHeight = 42.dp,
-                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                ) {
-                    Text("取消")
-                }
-                Button(
+                    colors = ButtonDefaults.textButtonColors(),
+                )
+                TextButton(
+                    text = "确定",
+                    enabled = isValid,
                     onClick = {
                         val next = parsed?.takeIf { it in Os4LayoutSnapshotStore.MIN_INTERVAL_HOURS..Os4LayoutSnapshotStore.MAX_INTERVAL_HOURS }
                         if (next != null) {
                             intervalHours = next
                             Os4LayoutSnapshotStore.setIntervalHours(activity, prefs, next)
                             showIntervalDialog = false
-                        } else {
-                            Toast.makeText(activity, "请输入 ${Os4LayoutSnapshotStore.MIN_INTERVAL_HOURS}–${Os4LayoutSnapshotStore.MAX_INTERVAL_HOURS} 之间的整数", Toast.LENGTH_SHORT).show()
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    minHeight = 42.dp,
-                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                ) {
-                    Text("保存")
-                }
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
             }
         }
     }
@@ -256,44 +260,34 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
         onDismissRequest = { showMaxCountDialog = false },
     ) {
         val parsed = maxCountInput.trim().toIntOrNull()
+        val isValid = parsed != null && parsed in Os4LayoutSnapshotStore.MIN_MAX_COUNT..Os4LayoutSnapshotStore.MAX_MAX_COUNT
+        val neutralFieldBg = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 "超出数量后会自动清理最早的快照（${Os4LayoutSnapshotStore.MIN_MAX_COUNT}–${Os4LayoutSnapshotStore.MAX_MAX_COUNT} 份）：",
                 fontSize = 13.sp,
-                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.68f),
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(5, 10, 20).forEach { preset ->
-                    Button(
-                        onClick = {
-                            maxCount = preset
-                            maxCountInput = preset.toString()
-                            Thread {
-                                Os4LayoutSnapshotStore.setMaxCount(activity, prefs, preset)
-                                val updated = Os4LayoutSnapshotStore.listSnapshots(activity)
-                                activity.runOnUiThread {
-                                    snapshots = updated
-                                    showMaxCountDialog = false
-                                }
-                            }.start()
-                        },
+                    DialogPresetChip(
+                        label = "$preset 份",
+                        selected = parsed == preset,
+                        onClick = { maxCountInput = preset.toString() },
                         modifier = Modifier.weight(1f),
-                        minHeight = 38.dp,
-                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    ) {
-                        Text("$preset 份")
-                    }
+                    )
                 }
             }
             TextField(
                 value = maxCountInput,
                 onValueChange = { maxCountInput = it },
+                colors = TextFieldDefaults.textFieldColors(backgroundColor = neutralFieldBg),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -303,15 +297,15 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(
+                TextButton(
+                    text = "取消",
                     onClick = { showMaxCountDialog = false },
                     modifier = Modifier.weight(1f),
-                    minHeight = 42.dp,
-                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                ) {
-                    Text("取消")
-                }
-                Button(
+                    colors = ButtonDefaults.textButtonColors(),
+                )
+                TextButton(
+                    text = "确定",
+                    enabled = isValid,
                     onClick = {
                         val next = parsed?.takeIf { it in Os4LayoutSnapshotStore.MIN_MAX_COUNT..Os4LayoutSnapshotStore.MAX_MAX_COUNT }
                         if (next != null) {
@@ -324,16 +318,11 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                                     showMaxCountDialog = false
                                 }
                             }.start()
-                        } else {
-                            Toast.makeText(activity, "请输入 ${Os4LayoutSnapshotStore.MIN_MAX_COUNT}–${Os4LayoutSnapshotStore.MAX_MAX_COUNT} 之间的整数", Toast.LENGTH_SHORT).show()
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    minHeight = 42.dp,
-                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                ) {
-                    Text("保存")
-                }
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
             }
         }
     }
@@ -345,80 +334,90 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
     ) {
         if (activeSnapshot != null) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     "${dateFormat.format(Date(activeSnapshot.timestampMs))}（${Os4LayoutSnapshotStore.reasonLabel(activeSnapshot.reason)}）\n${activeSnapshot.gridSummary} · ${activeSnapshot.fileCount} 个文件 · ${formatSnapshotBytes(activeSnapshot.sizeBytes)}",
                     fontSize = 13.sp,
-                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.68f),
                 )
-                Button(
-                    onClick = {
-                        val target = activeSnapshot
-                        selectedSnapshot = null
-                        Thread {
-                            try {
-                                val summary = Os4DesktopLayoutBackup.importLayoutFromFile(activity, prefs, target.file)
-                                LiquidDockApp.syncToRemote(prefs)
-                                activity.runOnUiThread {
-                                    val msg = if (summary.gridRestored) {
-                                        "已恢复快照（${summary.fileCount} 个文件）及自定义网格设置，请手动重启桌面生效"
-                                    } else {
-                                        "已恢复快照（${summary.fileCount} 个文件），请手动重启桌面生效"
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.04f)),
+                ) {
+                    BasicComponent(
+                        title = "恢复此快照",
+                        summary = "还原布局数据库与自定义网格设置",
+                        onClick = {
+                            val target = activeSnapshot
+                            selectedSnapshot = null
+                            Thread {
+                                try {
+                                    val summary = Os4DesktopLayoutBackup.importLayoutFromFile(activity, prefs, target.file)
+                                    LiquidDockApp.syncToRemote(prefs)
+                                    activity.runOnUiThread {
+                                        val msg = if (summary.gridRestored) {
+                                            "已恢复快照（${summary.fileCount} 个文件）及自定义网格设置，请手动重启桌面生效"
+                                        } else {
+                                            "已恢复快照（${summary.fileCount} 个文件），请手动重启桌面生效"
+                                        }
+                                        Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                                        activity.recreate()
                                     }
-                                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
-                                    activity.recreate()
+                                } catch (e: Throwable) {
+                                    activity.runOnUiThread {
+                                        Toast.makeText(activity, "恢复快照失败：${e.message}", Toast.LENGTH_LONG).show()
+                                    }
                                 }
-                            } catch (e: Throwable) {
-                                activity.runOnUiThread {
-                                    Toast.makeText(activity, "恢复快照失败：${e.message}", Toast.LENGTH_LONG).show()
-                                }
+                            }.start()
+                        },
+                    )
+                    ModernListDivider()
+                    BasicComponent(
+                        title = "导出为 ZIP",
+                        summary = "保存为独立备份文件",
+                        onClick = {
+                            val target = activeSnapshot
+                            selectedSnapshot = null
+                            activity.launchSnapshotExport(target.file)
+                        },
+                    )
+                    ModernListDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val target = activeSnapshot
+                                selectedSnapshot = null
+                                Thread {
+                                    Os4LayoutSnapshotStore.deleteSnapshot(target.file)
+                                    val updated = Os4LayoutSnapshotStore.listSnapshots(activity)
+                                    activity.runOnUiThread {
+                                        snapshots = updated
+                                        Toast.makeText(activity, "已删除快照", Toast.LENGTH_SHORT).show()
+                                    }
+                                }.start()
                             }
-                        }.start()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    minHeight = 42.dp,
-                ) {
-                    Text("恢复此快照")
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "删除快照",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFD73333),
+                        )
+                    }
                 }
-                Button(
-                    onClick = {
-                        val target = activeSnapshot
-                        selectedSnapshot = null
-                        activity.launchSnapshotExport(target.file)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    minHeight = 42.dp,
-                ) {
-                    Text("导出为 ZIP")
-                }
-                Button(
-                    onClick = {
-                        val target = activeSnapshot
-                        selectedSnapshot = null
-                        Thread {
-                            Os4LayoutSnapshotStore.deleteSnapshot(target.file)
-                            val updated = Os4LayoutSnapshotStore.listSnapshots(activity)
-                            activity.runOnUiThread {
-                                snapshots = updated
-                                Toast.makeText(activity, "已删除快照", Toast.LENGTH_SHORT).show()
-                            }
-                        }.start()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    minHeight = 42.dp,
-                    destructive = true,
-                ) {
-                    Text("删除快照", color = androidx.compose.ui.graphics.Color.White)
-                }
-                Button(
+                TextButton(
+                    text = "取消",
                     onClick = { selectedSnapshot = null },
                     modifier = Modifier.fillMaxWidth(),
-                    minHeight = 40.dp,
-                ) {
-                    Text("取消")
-                }
+                    colors = ButtonDefaults.textButtonColors(),
+                )
             }
         }
     }
@@ -496,6 +495,45 @@ internal fun AboutPage(
                 ArrowPreference("第三方开源声明", summary = "依赖版本、用途与许可证文本链接", onClick = { openUrl(activity, "https://github.com/yu4032/LiquidDock/blob/main/THIRD_PARTY_NOTICES.md") })
             }
         }
+    }
+}
+
+@Composable
+private fun DialogPresetChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val bgColor = if (selected) {
+        MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+    } else {
+        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    }
+    val textColor = if (selected) {
+        MiuixTheme.colorScheme.primary
+    } else {
+        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.80f)
+    }
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clip(shape)
+            .background(bgColor, shape)
+            .then(
+                if (selected) Modifier.border(1.dp, MiuixTheme.colorScheme.primary, shape)
+                else Modifier
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = textColor,
+        )
     }
 }
 
