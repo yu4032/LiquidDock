@@ -235,6 +235,7 @@ static bool ld_fof_decode_all(const struct ld_fof_sym syms[6], struct ld_fof_sta
                 break;
             }
         }
+        int32_t w_off = -1;
         for (size_t i = n; i > 0; i--) {
             uintptr_t tgt = 0;
             if (ld_fof_decode_bl(syms[0].rt + (i - 1) * 4u, c[i - 1], &tgt) && executable_range(tgt, 0x70u)) {
@@ -242,14 +243,27 @@ static bool ld_fof_decode_all(const struct ld_fof_sym syms[6], struct ld_fof_sta
                 break;
             }
         }
-        if (!st->globals_gc_off || !gc_cell_w_fn) return false;
-        const uint32_t *g = (const uint32_t *)gc_cell_w_fn;
-        int32_t w_off = -1;
-        for (size_t i = 0; i < 0x70u / 4u; i++) {
-            int32_t imm = 0;
-            if (ld_fof_decode_ldur_d(g[i], 0, 1, &imm) && imm > 0) w_off = imm;
+        if (gc_cell_w_fn) {
+            /* [LEGACY-COMPAT] <= 8.01.03.1036: GridController.folderCellWidth not inlined. */
+            const uint32_t *g = (const uint32_t *)gc_cell_w_fn;
+            for (size_t i = 0; i < 0x70u / 4u; i++) {
+                int32_t imm = 0;
+                if (ld_fof_decode_ldur_d(g[i], 0, 1, &imm) && imm > 0) w_off = imm;
+            }
         }
-        if (w_off <= 0) return false;
+        if (w_off <= 0) {
+            /* [OS4 >= 8.01.03.1383] folderCellWidth inlined directly in sym[0] body:
+             *   bl currentConfigHelper; ldur w1, [x0, #cfg]; add x1, x1, x28, lsl #32; ldur d0, [x1, #w_off]. */
+            for (size_t i = 0; i < n; i++) {
+                int32_t imm = 0;
+                if (ld_fof_decode_ldur_d(c[i], 0, 1, &imm) && imm > 0) w_off = imm;
+            }
+        }
+        if (!st->globals_gc_off || w_off <= 0) {
+            ld_blog("OS4 folder_open_fix sym[0] decode failed: gc_off=0x%x w_off=%d",
+                    st->globals_gc_off, w_off);
+            return false;
+        }
         st->cfg_w_off = (uint32_t)w_off;
         st->site_fgvc_cell_w = syms[0].rt;
     }
@@ -258,6 +272,7 @@ static bool ld_fof_decode_all(const struct ld_fof_sym syms[6], struct ld_fof_sta
     {
         const uint32_t *c = (const uint32_t *)syms[1].rt;
         size_t n = syms[1].sz / 4u;
+        int32_t h_off = -1;
         for (size_t i = n; i > 0; i--) {
             uintptr_t tgt = 0;
             if (ld_fof_decode_bl(syms[1].rt + (i - 1) * 4u, c[i - 1], &tgt) && executable_range(tgt, 0x70u)) {
@@ -265,14 +280,25 @@ static bool ld_fof_decode_all(const struct ld_fof_sym syms[6], struct ld_fof_sta
                 break;
             }
         }
-        if (!gc_cell_h_fn) return false;
-        const uint32_t *g = (const uint32_t *)gc_cell_h_fn;
-        int32_t h_off = -1;
-        for (size_t i = 0; i < 0x70u / 4u; i++) {
-            int32_t imm = 0;
-            if (ld_fof_decode_ldur_d(g[i], 0, 1, &imm) && imm > 0) h_off = imm;
+        if (gc_cell_h_fn) {
+            /* [LEGACY-COMPAT] <= 8.01.03.1036: GridController.folderCellHeight not inlined. */
+            const uint32_t *g = (const uint32_t *)gc_cell_h_fn;
+            for (size_t i = 0; i < 0x70u / 4u; i++) {
+                int32_t imm = 0;
+                if (ld_fof_decode_ldur_d(g[i], 0, 1, &imm) && imm > 0) h_off = imm;
+            }
         }
-        if (h_off <= 0) return false;
+        if (h_off <= 0) {
+            /* [OS4 >= 8.01.03.1383] folderCellHeight inlined directly in sym[1] body. */
+            for (size_t i = 0; i < n; i++) {
+                int32_t imm = 0;
+                if (ld_fof_decode_ldur_d(c[i], 0, 1, &imm) && imm > 0) h_off = imm;
+            }
+        }
+        if (h_off <= 0) {
+            ld_blog("OS4 folder_open_fix sym[1] decode failed: h_off=%d", h_off);
+            return false;
+        }
         st->cfg_h_off = (uint32_t)h_off;
         st->site_fgvc_cell_h = syms[1].rt;
     }
@@ -353,6 +379,40 @@ static bool ld_fof_decode_all(const struct ld_fof_sym syms[6], struct ld_fof_sta
                     st->rx_val_off = (uint32_t)val_off;
                     st->rx_cfg_off = (uint32_t)cfg_off;
                     got_rx = true;
+                }
+            } else if (!got_rx && i + 3 < n &&
+                /* [OS4 >= 8.01.03.1383] currentConfig.value factored into helper:
+                 *   bl helper_fn; ldur w1, [x0, #cfg_off]; add x1, x1, x28, lsl #32; ldur d0, [x1, #cfg_w_off]. */
+                ld_fof_decode_bl(syms[4].rt + i * 4u, c[i], &rx_fn) &&
+                ld_fof_decode_ldur_w(c[i + 1], 1, 0, &cfg_off) && cfg_off > 0 &&
+                c[i + 2] == 0x8b1c8021u &&
+                ld_fof_decode_ldur_d(c[i + 3], 0, 1, &w_chk) && (uint32_t)w_chk == st->cfg_w_off &&
+                executable_range(rx_fn, 0x80u)) {
+                uintptr_t helper_fn = rx_fn;
+                const uint32_t *hf = (const uint32_t *)helper_fn;
+                for (size_t h = 0; h + 2 < 0x80u / 4u && !got_rx; h++) {
+                    int32_t h_rx_off = 0;
+                    uintptr_t inner_rx_fn = 0;
+                    if (ld_fof_decode_ldur_w(hf[h], 1, 0, &h_rx_off) && h_rx_off > 0 &&
+                        hf[h + 1] == 0x8b1c8021u &&
+                        ld_fof_decode_bl(helper_fn + (h + 2) * 4u, hf[h + 2], &inner_rx_fn) &&
+                        executable_range(inner_rx_fn, 0x60u)) {
+                        const uint32_t *rxf = (const uint32_t *)inner_rx_fn;
+                        int32_t val_off = -1;
+                        for (size_t k = 0; k + 2 < 0x60u / 4u; k++) {
+                            int32_t vo = 0;
+                            if (ld_fof_decode_ldur_w(rxf[k], 0, 1, &vo) && vo > 0 &&
+                                rxf[k + 1] == 0x8b1c8000u) {
+                                val_off = vo;
+                            }
+                        }
+                        if (val_off > 0) {
+                            st->gc_rx_off = (uint32_t)h_rx_off;
+                            st->rx_val_off = (uint32_t)val_off;
+                            st->rx_cfg_off = (uint32_t)cfg_off;
+                            got_rx = true;
+                        }
+                    }
                 }
             }
             int32_t cs_off = 0;
@@ -907,14 +967,20 @@ static void ld_fof_decode_gc_screen_dims(const ld_lib_info *lib, struct ld_fof_s
     for (size_t i = 0; i < cal_n; i++) {
         uintptr_t tgt = 0;
         if (!ld_fof_decode_bl(cal_rt + i * 4u, cal[i], &tgt)) continue;
-        if (!executable_range(tgt, 0x70u)) continue;
+        if (!executable_range(tgt, 0x80u)) continue;
         const uint32_t *tw = (const uint32_t *)tgt;
-        for (size_t k = 0; k + 3u < 0x70u / 4u; k++) {
+        for (size_t k = 0; k + 2u < 0x80u / 4u; k++) {
             if (tw[k] == expect_ldur_rx &&
                 tw[k + 1u] == 0x8b1c8021u &&
-                (tw[k + 2u] & 0xfc000000u) == 0x94000000u &&
-                (tw[k + 3u] & 0xffe00fffu) == 0xfc400000u) {
-                uint32_t h_off = (tw[k + 3u] >> 12) & 0x1ffu;
+                (tw[k + 2u] & 0xfc000000u) == 0x94000000u) {
+                uint32_t h_off = 0;
+                if (k + 3u < 0x80u / 4u && (tw[k + 3u] & 0xffe00fffu) == 0xfc400000u) {
+                    /* [LEGACY-COMPAT] <= 8.01.03.1036: h_off loaded inside callee. */
+                    h_off = (tw[k + 3u] >> 12) & 0x1ffu;
+                } else if (i + 1u < cal_n && (cal[i + 1u] & 0xffe00fffu) == 0xfc400000u) {
+                    /* [OS4 >= 8.01.03.1383] h_off loaded in calGridHeight right after bl currentConfigHelper. */
+                    h_off = (cal[i + 1u] >> 12) & 0x1ffu;
+                }
                 if (h_off >= 0x0fu && h_off <= 0x40u) {
                     st->gc_screen_h_off = h_off;
                     st->gc_screen_w_off = h_off - 8u;

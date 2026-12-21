@@ -1036,7 +1036,8 @@ __attribute__((used)) static int ld_compose_should_upscale(void)
 
 /* Supply the cached wallpaper only for the SAME ContentContext (window) when
  * a live-scene glass pass (e.g. Normal Desktop popup with passWindowBlur=0)
- * passes snap != NULL and wp == NULL. Never resurrect across different windows. */
+ * passes snap != NULL and wp == NULL. Never resurrect across different windows.
+ * Note: in ComposeTextures, x0 is stack-allocated sret; x7 is ContentContext*. */
 __attribute__((used)) static const ld_sp_t *ld_compose_resolve_wp(void *ctx, const ld_sp_t *snap, const ld_sp_t *wp)
 {
     if (!g_tls_in_glass_acquire) return wp;
@@ -1067,6 +1068,7 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "stp x6, x7, [sp, #0x40]\n"
         "str x8, [sp, #0x50]\n"
         "stp s0, s1, [sp, #0x58]\n"
+        "mov x0, x7\n"
         "bl ld_compose_resolve_wp\n"
         "mov x9, x0\n"
         "str x9, [sp, #0x60]\n"
