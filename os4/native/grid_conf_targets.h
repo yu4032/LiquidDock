@@ -19,17 +19,9 @@ static inline int ld_grid_conf_parse_ext_targets(
             c->blur_better_down_vaddr=va; c->blur_better_down_size=sz;
         }
     } else if (strcmp(key, "widget_corner_target") == 0) {
-        uint64_t va[4]={0}; size_t sz[4]={0};
-        if (ld_grid_parse_aot_targets_max(val, va, sz, 4, 65536)) {
-            c->widget_corner_vaddr=va[0]; c->widget_corner_size=sz[0];
-            c->widget_corner_caller_count=3;
-            for (size_t i=0; i<3; i++) {
-                c->widget_corner_caller_vaddr[i]=va[i+1];
-                c->widget_corner_caller_size[i]=sz[i+1];
-            }
-        } else if (ld_grid_parse_aot_targets(val, &va[0], &sz[0], 1)) {
-            c->widget_corner_vaddr=va[0]; c->widget_corner_size=sz[0];
-            c->widget_corner_caller_count=0;
+        uint64_t va=0; size_t sz=0;
+        if (ld_grid_parse_aot_targets(val, &va, &sz, 1)) {
+            c->widget_corner_vaddr=va; c->widget_corner_size=sz;
         }
     } else if (strcmp(key, "widget_geometry_targets") == 0) {
         if (ld_grid_parse_aot_targets_max(val, c->widget_geometry_vaddr,
@@ -81,16 +73,8 @@ static inline int ld_grid_conf_parse_ext_targets(
         c->getstream_add_target_present=1;
         (*seen) |= 1ull << 48;
     } else if (strcmp(key, "glass_scope_targets") == 0) {
-        if ((*seen) & (1ull << 49)) {
-            return -1;
-        }
-        if (ld_grid_parse_aot_targets_max(val, c->glass_scope_vaddr, c->glass_scope_size, 7, 65536)) {
-            c->glass_scope_target_count=7;
-        } else if (ld_grid_parse_aot_targets_max(val, c->glass_scope_vaddr, c->glass_scope_size, 6, 65536)) {
-            c->glass_scope_target_count=6;
-        } else if (ld_grid_parse_aot_targets_max(val, c->glass_scope_vaddr, c->glass_scope_size, 5, 65536)) {
-            c->glass_scope_target_count=5;
-        } else {
+        if (((*seen) & (1ull << 49)) ||
+            !ld_grid_parse_aot_targets_max(val, c->glass_scope_vaddr, c->glass_scope_size, 5, 65536)) {
             return -1;
         }
         c->glass_scope_targets_present=1;

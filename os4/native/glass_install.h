@@ -556,35 +556,18 @@ static void ld_install_os4_glass(const struct native_api *api,const ld_lib_info 
     {
         static bool g_widget_corner_hook_installed = false;
         if (!g_widget_corner_hook_installed && g_home_options.widget_corner_vaddr) {
-            uint32_t allow_n = 0;
-            for (size_t i = 0; i < g_home_options.widget_corner_caller_count && i < 3u; i++) {
-                uintptr_t caller_rt = 0;
-                size_t caller_sz = g_home_options.widget_corner_caller_size[i];
-                if (g_home_options.widget_corner_caller_vaddr[i] && caller_sz > 0 &&
-                    ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_corner_caller_vaddr[i], &caller_rt)) {
-                    g_widget_corner_allow_ranges[allow_n][0] = caller_rt;
-                    g_widget_corner_allow_ranges[allow_n][1] = caller_rt + caller_sz;
-                    allow_n++;
+            uintptr_t wc_rt = 0;
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_corner_vaddr, &wc_rt) &&
+                executable_range(wc_rt, 16) && *(const uint32_t *)wc_rt == 0xa9bf79fdu) {
+                void *bak = NULL;
+                if (api->hook((void *)wc_rt, (void *)repl_widget_enforced_radius, &bak) == 0 && bak) {
+                    g_orig_widget_enforced_radius = bak;
+                    ld_pin_code_pages_soft(wc_rt, 16);
+                    ld_blog("OS4 widget enforced radius hook installed at %p (override=%.1f)",
+                            (void *)wc_rt, g_widget_enforced_radius_override);
                 }
             }
-            if (allow_n > 0u) {
-                __atomic_store_n(&g_widget_corner_allow_count, allow_n, __ATOMIC_RELEASE);
-                uintptr_t wc_rt = 0;
-                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.widget_corner_vaddr, &wc_rt) &&
-                    executable_range(wc_rt, 16) && *(const uint32_t *)wc_rt == 0xa9bf79fdu) {
-                    void *bak = NULL;
-                    if (api->hook((void *)wc_rt, (void *)repl_widget_enforced_radius, &bak) == 0 && bak) {
-                        g_orig_widget_enforced_radius = bak;
-                        ld_pin_code_pages_soft(wc_rt, 16);
-                        ld_blog("OS4 widget enforced radius hook installed at %p (override=%.1f callers=%u)",
-                                (void *)wc_rt, g_widget_enforced_radius_override, (unsigned)allow_n);
-                    }
-                }
-                g_widget_corner_hook_installed = true;
-            } else {
-                ld_blog("OS4 widget enforced radius hook deferred: no widget caller allowlist (count=%zu)",
-                        g_home_options.widget_corner_caller_count);
-            }
+            g_widget_corner_hook_installed = true;
         }
     }
     const char *label[3]={"Dock.light","Dock.dark","ImageFilter.glass"};

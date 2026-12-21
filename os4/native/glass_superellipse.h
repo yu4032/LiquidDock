@@ -108,8 +108,6 @@ enum ld_glass_kind {
     LD_GLASS_KIND_POPUP,
 };
 static __thread enum ld_glass_kind g_ld_gse_tls_kind;
-typedef int (*ld_gse_resolve_filter_scope_fn)(void *a1);
-static ld_gse_resolve_filter_scope_fn g_ld_gse_resolve_filter_scope;
 
 /* Observed large-folder (span_x, span_y) -> (w, h) in dp, populated by folder_size.h.
  * Used to distinguish large folders (2x1, 1x2, 2x2, 4x2, ...) from widgets when
@@ -250,35 +248,14 @@ static inline int ld_gse_match_large_folder_span(float w, float h, int *out_sx, 
 }
 
 /* Single source of truth for classifying glass rects across glass_superellipse.h,
- * prismal_glass.h, and glass_filter_hook.h (all dimensions in dp).
- * When filter_scope (from native_glass_schema.h enum ld_glass_scope) is non-zero,
- * authoritative Dart provenance takes strict precedence over geometric heuristics. */
-static inline enum ld_glass_kind ld_gse_classify_rect_scoped(float w, float h, float rx, float ry,
-                                                             int dock, float wg_c, int filter_scope)
+ * prismal_glass.h, and glass_filter_hook.h (all dimensions in dp). */
+static inline enum ld_glass_kind ld_gse_classify_rect(float w, float h, float rx, float ry,
+                                                      int dock, float wg_c)
 {
-    if (filter_scope == 6) return LD_GLASS_KIND_POPUP;
-    if (dock || filter_scope == 1) return LD_GLASS_KIND_DOCK;
-    if (filter_scope == 5) return LD_GLASS_KIND_NONE;
+    if (dock) return LD_GLASS_KIND_DOCK;
     float min_dim = fminf(w, h);
     float max_dim = fmaxf(w, h);
     if (max_dim <= 1.0f) return LD_GLASS_KIND_NONE;
-    if (filter_scope == 4) return LD_GLASS_KIND_SMALL_ICON;
-    if (filter_scope == 2) {
-        if (max_dim < 115.0f) return LD_GLASS_KIND_SMALL_ICON;
-        if (min_dim < 120.0f) return LD_GLASS_KIND_LARGE_FOLDER_2X1;
-        return LD_GLASS_KIND_LARGE_FOLDER;
-    }
-    if (filter_scope == 3) {
-        if (max_dim >= 115.0f && max_dim <= min_dim * 1.35f &&
-            (rx >= min_dim * 0.45f || ry >= min_dim * 0.45f)) {
-            return LD_GLASS_KIND_CIRCULAR;
-        }
-        float aspect = max_dim / fmaxf(min_dim, 1.0f);
-        if (min_dim >= 68.0f && max_dim >= 115.0f && max_dim <= 800.0f && aspect <= 3.5f) {
-            return LD_GLASS_KIND_WIDGET;
-        }
-        return LD_GLASS_KIND_NONE;
-    }
     if (max_dim < 115.0f) return LD_GLASS_KIND_SMALL_ICON;
     /* Preserve native full-circle widgets (e.g. 2x2 circular clock) while allowing
      * elongated 2x1/1x2 large folders (aspect > 1.35). */
@@ -292,11 +269,11 @@ static inline enum ld_glass_kind ld_gse_classify_rect_scoped(float w, float h, f
     int lf_n = __atomic_load_n(&g_ld_gse_lf_dim_count, __ATOMIC_ACQUIRE);
     int matches_lf_exact = ld_gse_matches_recorded_large_folder_exact_n(w, h, lf_n);
     int matches_lf = matches_lf_exact || ld_gse_matches_recorded_large_folder_n(w, h, lf_n);
-    if (min_dim >= 68.0f && aspect <= 3.2f && !matches_lf_exact &&
-        (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f))) {
+    if (min_dim >= 68.0f && aspect <= 3.2f &&
+        (rx <= 15.2f || (wg_c > 0.0f && fabsf(rx - wg_c) < 0.5f && !matches_lf_exact))) {
         return LD_GLASS_KIND_WIDGET;
     }
-    if (max_dim >= 120.0f && (rx > 15.2f || matches_lf_exact)) {
+    if (max_dim >= 120.0f && rx > 15.2f) {
         if (min_dim < 120.0f) {
             /* Only classify elongated rx>15.2 rects as 2x1/1x2 large folders when they
              * match a recorded large-folder dimension from folder_size.h (or during an
@@ -317,12 +294,6 @@ static inline enum ld_glass_kind ld_gse_classify_rect_scoped(float w, float h, f
         return LD_GLASS_KIND_LARGE_FOLDER;
     }
     return LD_GLASS_KIND_NONE;
-}
-
-static inline enum ld_glass_kind ld_gse_classify_rect(float w, float h, float rx, float ry,
-                                                      int dock, float wg_c)
-{
-    return ld_gse_classify_rect_scoped(w, h, rx, ry, dock, wg_c, 0);
 }
 
 #define LD_GSE_CACHE_SLOTS 16u
@@ -447,20 +418,13 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
             }
         }
 
-        int filter_scope = 0;
-        ld_gse_resolve_filter_scope_fn resolve_scope =
-            __atomic_load_n(&g_ld_gse_resolve_filter_scope, __ATOMIC_ACQUIRE);
-        if (a1 && resolve_scope) {
-            filter_scope = resolve_scope(a1);
-        }
-
         (void)call;
         (void)base_idx;
         (void)count;
         /* 对所有圆角矩形或超椭圆记录（kind==1，半径>0）按组件圆角更新并合成超椭圆参数。 */
         if (rec && kind == 1 && (rad[0] > 0.5f || rad[1] > 0.5f) && g_ld_gse_compute) {
             float wg_c = g_ld_gse_widget_corner;
-            glass_kind = ld_gse_classify_rect_scoped(w, h, rad[0], rad[1], dock, wg_c, filter_scope);
+            glass_kind = ld_gse_classify_rect(w, h, rad[0], rad[1], dock, wg_c);
             kind_known = 1;
             if (!g_ld_gse_logonly) {
                 float min_dim = fminf(w, h);
@@ -514,33 +478,9 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
             }
         }
 
-        if (glass_kind == LD_GLASS_KIND_NONE && (rec != NULL || filter_scope != 0)) {
-            if (filter_scope == 6) {
-                glass_kind = LD_GLASS_KIND_POPUP;
-                kind_known = 1;
-            } else if (dock || filter_scope == 1) {
-                glass_kind = LD_GLASS_KIND_DOCK;
-                if (filter_scope == 1) kind_known = 1;
-            } else if (filter_scope == 4) {
-                glass_kind = LD_GLASS_KIND_SMALL_ICON;
-                kind_known = 1;
-            } else if (filter_scope == 2) {
-                float min_dim = fminf(w, h);
-                float max_dim = fmaxf(w, h);
-                glass_kind = (max_dim < 115.0f && max_dim > 1.0f) ? LD_GLASS_KIND_SMALL_ICON
-                           : (min_dim < 120.0f && min_dim > 1.0f) ? LD_GLASS_KIND_LARGE_FOLDER_2X1
-                           : LD_GLASS_KIND_LARGE_FOLDER;
-                kind_known = 1;
-            } else if (filter_scope == 3) {
-                float min_dim = fminf(w, h);
-                float max_dim = fmaxf(w, h);
-                if (min_dim >= 68.0f && max_dim >= 115.0f) {
-                    glass_kind = LD_GLASS_KIND_WIDGET;
-                }
-                kind_known = 1;
-            } else if (filter_scope == 0 && fmaxf(w, h) > 1.0f && fmaxf(w, h) < 115.0f) {
-                glass_kind = LD_GLASS_KIND_SMALL_ICON;
-            }
+        if (glass_kind == LD_GLASS_KIND_NONE && rec != NULL) {
+            if (dock) glass_kind = LD_GLASS_KIND_DOCK;
+            else if (fmaxf(w, h) > 1.0f && fmaxf(w, h) < 115.0f) glass_kind = LD_GLASS_KIND_SMALL_ICON;
         }
         g_ld_gse_tls_kind = glass_kind;
         g_ld_gse_tls_kind_known = kind_known;

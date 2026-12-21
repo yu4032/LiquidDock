@@ -7,16 +7,6 @@ static bool (*g_orig_acquire_blur)(void *canvas, void *filter, void *a2, void *a
 static uintptr_t g_glass_vt_expect;
 static uintptr_t g_glass_eng_base;
 
-#ifdef LD_GLASS_SUPERELLIPSE_H
-static int ld_glass_resolve_filter_scope_for_dhm(void *a1)
-{
-    if (!a1 || !g_orig_unwrap_glass) return LD_GLASS_SCOPE_GLOBAL;
-    void *res = g_orig_unwrap_glass(a1, 0);
-    if (!res) return LD_GLASS_SCOPE_GLOBAL;
-    return ld_glass_filter_scope_lookup((uintptr_t)res);
-}
-#endif
-
 static int ld_glass_fast_read(uintptr_t addr, void *buf, size_t n)
 {
     if (addr < 4096u) return 0;
@@ -174,10 +164,6 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             void *backup = NULL;
             if (api->hook((void *)target, (void *)ld_unwrap_glass_hook, &backup) == 0 && backup) {
                 g_orig_unwrap_glass = (void *(*)(void *, int))backup;
-#ifdef LD_GLASS_SUPERELLIPSE_H
-                __atomic_store_n(&g_ld_gse_resolve_filter_scope,
-                                 ld_glass_resolve_filter_scope_for_dhm, __ATOMIC_RELEASE);
-#endif
                 unwrap_installed = true;
                 ld_blog("glass Unwrap hook installed at %p", (void *)target);
             } else {

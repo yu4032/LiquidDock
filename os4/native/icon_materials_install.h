@@ -370,9 +370,9 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
     bool bfg_ok = ld_icon_find_closure_bfg(sysb_rt, &bfg_pool_add, &bfg_pool_ldr, &bfg_fn);
     if (sysb_rt && !g_scope_build_folder_glass) {
         g_scope_sysa_start = sysa_rt;
-        g_scope_sysa_end = sysa_rt ? sysa_rt + 0x400u : 0;
+        g_scope_sysa_end = sysa_rt ? sysa_rt + 0x300u : 0;
         g_scope_sysb_start = sysb_rt;
-        g_scope_sysb_end = sysb_rt + 0x400u;
+        g_scope_sysb_end = sysb_rt + 0x300u;
         if (bfg_ok && bfg_fn) {
             g_scope_build_folder_glass = bfg_fn;
         }
@@ -555,9 +555,9 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
         /* Dynamically extracted buildFolderGlass from sysb closure */
         if (bfg_ok && bfg_fn) {
             g_scope_sysa_start = sysa_rt;
-            g_scope_sysa_end = sysa_rt ? sysa_rt + 0x400u : 0;
+            g_scope_sysa_end = sysa_rt ? sysa_rt + 0x300u : 0;
             g_scope_sysb_start = sysb_rt;
-            g_scope_sysb_end = sysb_rt ? sysb_rt + 0x400u : 0;
+            g_scope_sysb_end = sysb_rt ? sysb_rt + 0x300u : 0;
             if (!g_scope_build_folder_glass) g_scope_build_folder_glass = bfg_fn;
 
             struct {

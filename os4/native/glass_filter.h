@@ -36,68 +36,30 @@ static inline int ld_glass_scope_top(void) {
 /* Each entry is one atomic value: raster cannot pair a replaced key with
  * another filter's scope. DlGlassImageFilter contains pointers (>=8-byte
  * alignment on arm64). Keep the full pointer, including any top-byte tag.
- * 128 buckets x 8 ways (= 1024 slots, 1 cache line per bucket) gives O(1)
- * lock-free lookup and prefers evicting transient ICON entries before
- * long-lived LARGE_FOLDER / WIDGET / DOCK / POPUP / RECENTS filters. */
-#define LD_GLASS_FILTER_SCOPE_BUCKETS 128u
-#define LD_GLASS_FILTER_SCOPE_WAYS    8u
+ * Serializing infrequent insertions also prevents duplicate keys. */
+#define LD_GLASS_FILTER_SCOPE_SLOTS 256u
 #define LD_FILTER_SCOPE_MASK ((uintptr_t)7u)
 _Static_assert(LD_GLASS_SCOPE_COUNT <= 8, "scope must fit filter alignment");
-static uintptr_t g_ld_filter_scope[LD_GLASS_FILTER_SCOPE_BUCKETS][LD_GLASS_FILTER_SCOPE_WAYS];
-static unsigned g_ld_filter_scope_rr[LD_GLASS_FILTER_SCOPE_BUCKETS];
+static uintptr_t g_ld_filter_scope[LD_GLASS_FILTER_SCOPE_SLOTS];
+static unsigned g_ld_filter_scope_next;
 static pthread_mutex_t g_ld_filter_scope_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static inline unsigned ld_glass_filter_scope_bucket(uintptr_t filter)
-{
-    return (unsigned)(((filter >> 4) ^ (filter >> 11)) & (LD_GLASS_FILTER_SCOPE_BUCKETS - 1u));
-}
 
 static inline void ld_glass_filter_scope_put(uintptr_t filter, int scope)
 {
     if (!filter || (filter & LD_FILTER_SCOPE_MASK) ||
         scope < LD_GLASS_SCOPE_GLOBAL || scope >= LD_GLASS_SCOPE_COUNT) return;
-    unsigned bucket = ld_glass_filter_scope_bucket(filter);
     pthread_mutex_lock(&g_ld_filter_scope_lock);
-    uintptr_t *row = g_ld_filter_scope[bucket];
-    unsigned slot = LD_GLASS_FILTER_SCOPE_WAYS;
-    unsigned empty = LD_GLASS_FILTER_SCOPE_WAYS;
-    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_WAYS; ++i) {
-        uintptr_t entry = __atomic_load_n(&row[i], __ATOMIC_RELAXED);
-        if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) {
-            slot = i;
-            break;
-        }
-        if (entry == 0 && empty == LD_GLASS_FILTER_SCOPE_WAYS) {
-            empty = i;
-        }
+    unsigned slot;
+    for (slot = 0; slot < LD_GLASS_FILTER_SCOPE_SLOTS; ++slot) {
+        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[slot], __ATOMIC_RELAXED);
+        if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) break;
     }
     /* A new default-scoped object needs no entry, but must clear any
      * previous association at the same address. */
-    if (slot == LD_GLASS_FILTER_SCOPE_WAYS && scope != LD_GLASS_SCOPE_GLOBAL) {
-        if (empty < LD_GLASS_FILTER_SCOPE_WAYS) {
-            slot = empty;
-        } else {
-            unsigned start = g_ld_filter_scope_rr[bucket];
-            unsigned icon_slot = LD_GLASS_FILTER_SCOPE_WAYS;
-            for (unsigned k = 0; k < LD_GLASS_FILTER_SCOPE_WAYS; ++k) {
-                unsigned idx = (start + k) & (LD_GLASS_FILTER_SCOPE_WAYS - 1u);
-                uintptr_t entry = __atomic_load_n(&row[idx], __ATOMIC_RELAXED);
-                if ((int)(entry & LD_FILTER_SCOPE_MASK) == LD_GLASS_SCOPE_ICON) {
-                    icon_slot = idx;
-                    break;
-                }
-            }
-            if (icon_slot < LD_GLASS_FILTER_SCOPE_WAYS) {
-                slot = icon_slot;
-                g_ld_filter_scope_rr[bucket] = (icon_slot + 1u) & (LD_GLASS_FILTER_SCOPE_WAYS - 1u);
-            } else {
-                slot = start & (LD_GLASS_FILTER_SCOPE_WAYS - 1u);
-                g_ld_filter_scope_rr[bucket] = (slot + 1u) & (LD_GLASS_FILTER_SCOPE_WAYS - 1u);
-            }
-        }
-    }
-    if (slot < LD_GLASS_FILTER_SCOPE_WAYS)
-        __atomic_store_n(&row[slot],
+    if (slot == LD_GLASS_FILTER_SCOPE_SLOTS && scope != LD_GLASS_SCOPE_GLOBAL)
+        slot = g_ld_filter_scope_next++ % LD_GLASS_FILTER_SCOPE_SLOTS;
+    if (slot < LD_GLASS_FILTER_SCOPE_SLOTS)
+        __atomic_store_n(&g_ld_filter_scope[slot],
                 scope == LD_GLASS_SCOPE_GLOBAL ? 0 : filter | (uintptr_t)scope, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_ld_filter_scope_lock);
 }
@@ -105,10 +67,8 @@ static inline void ld_glass_filter_scope_put(uintptr_t filter, int scope)
 static inline int ld_glass_filter_scope_lookup(uintptr_t filter)
 {
     if (!filter || (filter & LD_FILTER_SCOPE_MASK)) return LD_GLASS_SCOPE_GLOBAL;
-    unsigned bucket = ld_glass_filter_scope_bucket(filter);
-    const uintptr_t *row = g_ld_filter_scope[bucket];
-    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_WAYS; ++i) {
-        uintptr_t entry = __atomic_load_n(&row[i], __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {
+        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[i], __ATOMIC_ACQUIRE);
         if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) return (int)(entry & LD_FILTER_SCOPE_MASK);
     }
     return LD_GLASS_SCOPE_GLOBAL;

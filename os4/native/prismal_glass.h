@@ -760,9 +760,7 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
             g_ld_gse_large_folder_corner = (float)conf.large_folder_corner;
             g_ld_gse_large_folder_2x1_corner = (float)conf.large_folder_2x1_corner;
             g_ld_gse_widget_corner = (float)conf.prismal.widget_corner;
-            g_ld_gse_small_folder_corner = (float)conf.prismal.small_folder_corner;
 #endif
-            g_home_options.prismal.widget_corner = conf.prismal.widget_corner;
             g_home_options.large_folder_2x1_bg_offset_x = conf.large_folder_2x1_bg_offset_x;
             g_home_options.large_folder_2x1_bg_offset_y = conf.large_folder_2x1_bg_offset_y;
             g_home_options.large_folder_2x2_bg_offset_x = conf.large_folder_2x2_bg_offset_x;

@@ -169,8 +169,6 @@ static void ld_install_os4_glass_filter_and_scope(const struct native_api *api, 
     if ((g_home_options.glass_enabled || g_home_options.soft_glass_enabled) && !g_glass_scope_installed) {
         uintptr_t dock_light_start = 0, dock_light_end = 0;
         uintptr_t dock_dark_start = 0, dock_dark_end = 0;
-        uintptr_t ifc_rt = 0;
-        size_t ifc_sz = 0;
         if (g_home_options.glass_observers_present) {
             if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.glass_obs_vaddr[0], &dock_light_start)) {
                 dock_light_end = dock_light_start + (uintptr_t)g_home_options.glass_obs_size[0];
@@ -178,15 +176,10 @@ static void ld_install_os4_glass_filter_and_scope(const struct native_api *api, 
             if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.glass_obs_vaddr[1], &dock_dark_start)) {
                 dock_dark_end = dock_dark_start + (uintptr_t)g_home_options.glass_obs_size[1];
             }
-            if (g_home_options.glass_obs_vaddr[2] &&
-                ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.glass_obs_vaddr[2], &ifc_rt)) {
-                ifc_sz = g_home_options.glass_obs_size[2];
-            }
         }
         ld_glass_scope_install(api, lib, v7_entry, g_scope_build_folder_glass,
                 g_scope_sysa_start, g_scope_sysb_start,
-                dock_light_start, dock_light_end, dock_dark_start, dock_dark_end,
-                ifc_rt, ifc_sz);
+                dock_light_start, dock_light_end, dock_dark_start, dock_dark_end);
     }
 }
 
