@@ -476,6 +476,7 @@ internal fun Button(
     minHeight: Dp = 36.dp,
     insideMargin: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
     destructive: Boolean = false,
+    primary: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     // Fixed-color fill + pre-baked Prismal highlight atlas; native depth shadow.\n    // No runtime AGSL, specular GraphicsLayer or background capture.
@@ -485,10 +486,12 @@ internal fun Button(
     val fallbackChrome = if (staticChrome) Modifier else {
         val colors = MiuixTheme.colorScheme
         val darkTheme = colors.background.luminance() < 0.5f
-        val fillColor = if (destructive) Color(0xFFD73333) else {
-            lerp(colors.surface, colors.onSurface, if (darkTheme) 0.12f else 0.045f)
+        val fillColor = when {
+            destructive -> Color(0xFFD73333)
+            primary -> colors.primary
+            else -> lerp(colors.surface, colors.onSurface, if (darkTheme) 0.12f else 0.045f)
         }
-        val outlineColor = if (destructive) Color.White.copy(alpha = 0.16f) else {
+        val outlineColor = if (destructive || primary) Color.White.copy(alpha = 0.16f) else {
             colors.onSurface.copy(alpha = if (darkTheme) 0.30f else 0.19f)
         }
         Modifier.background(fillColor, buttonShape)
@@ -510,7 +513,11 @@ internal fun Button(
                 if (staticChrome) {
                     Modifier
                         .background(
-                            if (destructive) presetChrome.dangerFill else presetChrome.pillFill,
+                            when {
+                                destructive -> presetChrome.dangerFill
+                                primary -> MiuixTheme.colorScheme.primary
+                                else -> presetChrome.pillFill
+                            },
                             buttonShape,
                         )
                         .guiBakedPrismalButtonSpecular(presetChrome.buttonSpecularAtlas)
@@ -653,9 +660,7 @@ internal fun NumericSettingInputDialog(
         onDismissRequest = onDismiss,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             LaunchedEffect(Unit) { focusRequester.requestFocus() }
@@ -669,6 +674,9 @@ internal fun NumericSettingInputDialog(
             top.yukonga.miuix.kmp.basic.TextField(
                 value = entered,
                 onValueChange = { entered = it },
+                colors = top.yukonga.miuix.kmp.basic.TextFieldDefaults.textFieldColors(
+                    backgroundColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                ),
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -687,24 +695,26 @@ internal fun NumericSettingInputDialog(
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                top.yukonga.miuix.kmp.basic.Button(
+                Button(
                     onClick = onDismiss,
-                    minWidth = 72.dp,
-                    minHeight = 40.dp,
+                    modifier = Modifier.weight(1f),
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 ) {
                     Text("取消")
                 }
-                Spacer(Modifier.padding(horizontal = 5.dp))
-                top.yukonga.miuix.kmp.basic.Button(
+                Button(
                     onClick = { parsed?.let(onConfirm) },
                     enabled = parsed != null,
-                    minWidth = 72.dp,
-                    minHeight = 40.dp,
+                    modifier = Modifier.weight(1f),
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                    primary = true,
                 ) {
-                    Text("确定")
+                    Text("确定", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

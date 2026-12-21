@@ -1,21 +1,29 @@
 package com.hellovoid.liquiddock
 
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.DpSize
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.styropyr0.prismal.depth.PrismalDepthShadow
-import top.yukonga.miuix.kmp.layout.DialogDefaults
-import top.yukonga.miuix.kmp.window.WindowDialog
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * Use MIUIX's own dialog enter/exit animation and window lifecycle.
- *
- * WindowDialog already animates its dialog surface, retains it until the exit
- * completes, and reserves interior space for controls. Wrapping its children in
- * another fading/scaling graphicsLayer recorded them into a tight intermediate
- * rectangle and cropped the Prismal shadow/edge chrome around those children.
- * Keep just one transition, owned by the window, with no child-level layer.
+ * Shared Prismal modal dialog surface matching RestartScopesDialog so every dialog in
+ * settings uses the same rounded surface, depth shadow, button styling, and palette.
  */
 @Composable
 internal fun AnimatedSettingsWindowDialog(
@@ -24,18 +32,44 @@ internal fun AnimatedSettingsWindowDialog(
     onDismissRequest: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    // MIUIX's squircleSurface clips dialog descendants. Reserve the blur
-    // footprint inside that clip, rather than masking Prismal button shadows.
-    // Keep MIUIX's normal spacing when solid GUI chrome is disabled.
-    val opticalInset = if (LocalStaticGlassChrome.current) {
-        maxOf(DialogDefaults.insideMargin.width, PrismalDepthShadow.Default.radius * 2f)
-    } else DialogDefaults.insideMargin.width
-    WindowDialog(
-        show = show,
-        title = title,
+    if (!show) return
+    val horizontalGutter = if (LocalStaticGlassChrome.current) {
+        PrismalDepthShadow.Default.radius * 2f
+    } else 24.dp
+    Dialog(
         onDismissRequest = onDismissRequest,
-        insideMargin = DpSize(opticalInset, opticalInset),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(content = content)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismissRequest,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            ModernSurface(
+                modifier = Modifier
+                    .padding(horizontal = horizontalGutter, vertical = horizontalGutter)
+                    .widthIn(max = 440.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                contentPadding = PaddingValues(20.dp),
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                content()
+            }
+        }
     }
 }

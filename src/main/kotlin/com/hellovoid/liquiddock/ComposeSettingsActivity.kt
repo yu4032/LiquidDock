@@ -770,7 +770,7 @@ private fun MoreHubPage(
         onDismissRequest = { confirmClearWsAllApps = false },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text("将删除工作台 AllApps 数据库与布局缓存并重启桌面，下次进入工作台时自动重建。普通模式桌面布局不受影响。")
@@ -783,7 +783,7 @@ private fun MoreHubPage(
                     onClick = { confirmClearWsAllApps = false },
                     modifier = Modifier.weight(1f),
                     minHeight = 42.dp,
-                    insideMargin = PaddingValues(horizontal = 26.dp, vertical = 8.dp),
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 ) {
                     Text("取消")
                 }
@@ -807,10 +807,10 @@ private fun MoreHubPage(
                     },
                     modifier = Modifier.weight(1f),
                     minHeight = 42.dp,
-                    insideMargin = PaddingValues(horizontal = 26.dp, vertical = 8.dp),
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                     destructive = true,
                 ) {
-                    Text("确认清空", color = Color.White)
+                    Text("确认清空", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

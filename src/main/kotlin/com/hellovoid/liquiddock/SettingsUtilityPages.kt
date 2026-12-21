@@ -46,10 +46,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -231,14 +229,15 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(
-                    text = "取消",
+                Button(
                     onClick = { showIntervalDialog = false },
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColors(),
-                )
-                TextButton(
-                    text = "确定",
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    Text("取消")
+                }
+                Button(
                     enabled = isValid,
                     onClick = {
                         val next = parsed?.takeIf { it in Os4LayoutSnapshotStore.MIN_INTERVAL_HOURS..Os4LayoutSnapshotStore.MAX_INTERVAL_HOURS }
@@ -249,8 +248,12 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                    primary = true,
+                ) {
+                    Text("确定", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
@@ -297,14 +300,15 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(
-                    text = "取消",
+                Button(
                     onClick = { showMaxCountDialog = false },
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColors(),
-                )
-                TextButton(
-                    text = "确定",
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    Text("取消")
+                }
+                Button(
                     enabled = isValid,
                     onClick = {
                         val next = parsed?.takeIf { it in Os4LayoutSnapshotStore.MIN_MAX_COUNT..Os4LayoutSnapshotStore.MAX_MAX_COUNT }
@@ -321,8 +325,12 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                    primary = true,
+                ) {
+                    Text("确定", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
@@ -412,12 +420,13 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                         )
                     }
                 }
-                TextButton(
-                    text = "取消",
+                Button(
                     onClick = { selectedSnapshot = null },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.textButtonColors(),
-                )
+                    minHeight = 42.dp,
+                ) {
+                    Text("取消")
+                }
             }
         }
     }
@@ -427,7 +436,7 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
         onDismissRequest = { confirmDefaultReset = false },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text("将覆盖当前内置配置与开关并重启桌面。该操作不能直接撤销，建议先导出 JSON 备份。")
@@ -440,7 +449,7 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                     onClick = { confirmDefaultReset = false },
                     modifier = Modifier.weight(1f),
                     minHeight = 42.dp,
-                    insideMargin = PaddingValues(horizontal = 26.dp, vertical = 8.dp),
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 ) {
                     Text("取消")
                 }
@@ -451,10 +460,10 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                     },
                     modifier = Modifier.weight(1f),
                     minHeight = 42.dp,
-                    insideMargin = PaddingValues(horizontal = 26.dp, vertical = 8.dp),
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                     destructive = true,
                 ) {
-                    Text("恢复默认", color = androidx.compose.ui.graphics.Color.White)
+                    Text("恢复默认", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

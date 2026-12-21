@@ -395,22 +395,26 @@ internal fun GridBasicsPage(
         onDismissRequest = { gridWarning = null },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Text(gridWarning.orEmpty(), fontSize = 15.sp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,
             ) {
-                // Same large action height/padding as the Restart Scopes dialog.
                 Button(
                     onClick = { gridWarning = null },
-                    minWidth = 164.dp,
+                    minWidth = 140.dp,
                     minHeight = 42.dp,
                     insideMargin = PaddingValues(horizontal = 26.dp, vertical = 8.dp),
+                    primary = true,
                 ) {
-                    Text("知道了")
+                    Text(
+                        "知道了",
+                        color = androidx.compose.ui.graphics.Color.White,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    )
                 }
             }
         }
