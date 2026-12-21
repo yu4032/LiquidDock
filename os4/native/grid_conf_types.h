@@ -293,6 +293,9 @@ struct ld_grid_conf {
     size_t blur_better_down_size;
     uint64_t widget_corner_vaddr;
     size_t widget_corner_size;
+    size_t widget_corner_caller_count;
+    uint64_t widget_corner_caller_vaddr[3];
+    size_t widget_corner_caller_size[3];
     int widget_prevent_stretch_enabled;
     int widget_geometry_targets_present;
     uint64_t widget_geometry_vaddr[3];
@@ -312,8 +315,9 @@ struct ld_grid_conf {
     uint64_t getstream_add_vaddr;
     size_t getstream_add_size;
     int glass_scope_targets_present;
-    uint64_t glass_scope_vaddr[5];
-    size_t glass_scope_size[5];
+    size_t glass_scope_target_count;
+    uint64_t glass_scope_vaddr[6];
+    size_t glass_scope_size[6];
     int widget_glass_targets_present;
     uint64_t widget_glass_vaddr[3];
     size_t widget_glass_size[3];

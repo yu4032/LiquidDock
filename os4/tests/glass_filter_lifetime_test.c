@@ -114,6 +114,95 @@ static void test_popup(void) {
         assert(popup_reads > 0);
     }
 }
+static void *mock_unwrap_identity(void *filter, int depth) { (void)depth; return filter; }
+static enum ld_glass_kind captured_dhm_kind;
+static void *capture_dhm_kind(void *self, void *a, void *b, void *c, void *d, void *e,
+                              void *f, void *g, float h) {
+    (void)self; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
+    captured_dhm_kind = g_ld_gse_tls_kind;
+    return NULL;
+}
+static void dummy_compute(void *dest, const void *rect, const void *radii) {
+    (void)rect; (void)radii;
+    memset(dest, 0, LD_GSE_PARAMS_SIZE);
+}
+static void test_semantic_corner_decoupling(void) {
+    g_ld_gse_lf_dim_count = 0;
+    ld_gse_record_large_folder_dim(2, 2, 0, 209.0f);
+    ld_gse_record_large_folder_dim(2, 2, 1, 209.0f);
+    ld_gse_record_large_folder_dim(2, 1, 0, 209.0f);
+    ld_gse_record_large_folder_dim(2, 1, 1, 95.0f);
+
+    /* Semantic scope overrides identical geometry & matching corner radius. */
+    assert(ld_gse_classify_rect_scoped(209.0f, 209.0f, 24.0f, 24.0f, 0, 24.0f,
+                                       LD_GLASS_SCOPE_WIDGET) == LD_GLASS_KIND_WIDGET);
+    assert(ld_gse_classify_rect_scoped(209.0f, 209.0f, 12.0f, 12.0f, 0, 12.0f,
+                                       LD_GLASS_SCOPE_LARGE_FOLDER) == LD_GLASS_KIND_LARGE_FOLDER);
+    assert(ld_gse_classify_rect_scoped(209.0f, 95.0f, 24.0f, 24.0f, 0, 24.0f,
+                                       LD_GLASS_SCOPE_LARGE_FOLDER) == LD_GLASS_KIND_LARGE_FOLDER_2X1);
+    assert(ld_gse_classify_rect_scoped(209.0f, 95.0f, 24.0f, 24.0f, 0, 24.0f,
+                                       LD_GLASS_SCOPE_WIDGET) == LD_GLASS_KIND_WIDGET);
+    /* Circular widget guard and small drawer pill exclusion. */
+    assert(ld_gse_classify_rect_scoped(200.0f, 200.0f, 100.0f, 100.0f, 0, 24.0f,
+                                       LD_GLASS_SCOPE_WIDGET) == LD_GLASS_KIND_CIRCULAR);
+    assert(ld_gse_classify_rect_scoped(200.0f, 44.0f, 22.0f, 22.0f, 0, 24.0f,
+                                       LD_GLASS_SCOPE_WIDGET) == LD_GLASS_KIND_NONE);
+
+    /* End-to-end DrawHyperMaterial uses unwrapped filter scope. */
+    _Alignas(16) uint8_t rec[LD_GSE_REC_SIZE] = {0};
+    rec[LD_GSE_OFF_KIND] = 1;
+    float rect[4] = {10.0f, 10.0f, 219.0f, 219.0f};
+    float rad[2] = {24.0f, 24.0f};
+    float quad[4] = {24.0f, 24.0f, 24.0f, 24.0f};
+    memcpy(rec + LD_GSE_OFF_RECT, rect, sizeof rect);
+    memcpy(rec + LD_GSE_OFF_RADII, rad, sizeof rad);
+    memcpy(rec + LD_GSE_OFF_QUAD, quad, sizeof quad);
+    uint64_t page_ptr = (uint64_t)(uintptr_t)rec;
+    uint64_t pages[1] = {(uint64_t)(uintptr_t)&page_ptr};
+    uint8_t canvas[0x160] = {0};
+    uint64_t base_idx = 0, count = 1;
+    memcpy(canvas + 0x120, pages, sizeof pages);
+    memcpy(canvas + 0x138, &base_idx, sizeof base_idx);
+    memcpy(canvas + 0x140, &count, sizeof count);
+
+    _Alignas(8) uintptr_t wg_filter[2] = {0}, lf_filter[2] = {0};
+    ld_glass_filter_scope_put((uintptr_t)wg_filter, LD_GLASS_SCOPE_WIDGET);
+    ld_glass_filter_scope_put((uintptr_t)lf_filter, LD_GLASS_SCOPE_LARGE_FOLDER);
+
+    g_orig_unwrap_glass = mock_unwrap_identity;
+    g_ld_gse_resolve_filter_scope = ld_glass_resolve_filter_scope_for_dhm;
+    g_ld_gse_compute = dummy_compute;
+    g_ld_gse_orig_dhm = capture_dhm_kind;
+    g_ld_gse_logonly = 1;
+    g_ld_gse_widget_corner = 24.0f;
+
+    captured_dhm_kind = LD_GLASS_KIND_NONE;
+    ld_gse_draw_hyper_material(canvas, wg_filter, NULL, NULL, NULL, NULL, NULL, NULL, 0);
+    assert(captured_dhm_kind == LD_GLASS_KIND_WIDGET);
+
+    captured_dhm_kind = LD_GLASS_KIND_NONE;
+    ld_gse_draw_hyper_material(canvas, lf_filter, NULL, NULL, NULL, NULL, NULL, NULL, 0);
+    assert(captured_dhm_kind == LD_GLASS_KIND_LARGE_FOLDER);
+
+    g_ld_gse_logonly = 0;
+    g_ld_gse_resolve_filter_scope = NULL;
+    g_ld_gse_compute = NULL;
+    g_ld_gse_orig_dhm = NULL;
+    g_orig_unwrap_glass = NULL;
+}
+static void test_scope_eviction_prefers_icons(void) {
+    memset(g_ld_filter_scope, 0, sizeof g_ld_filter_scope);
+    memset(g_ld_filter_scope_rr, 0, sizeof g_ld_filter_scope_rr);
+    uintptr_t lf_key = 0x7000000000u;
+    uintptr_t wg_key = 0x7000000008u;
+    ld_glass_filter_scope_put(lf_key, LD_GLASS_SCOPE_LARGE_FOLDER);
+    ld_glass_filter_scope_put(wg_key, LD_GLASS_SCOPE_WIDGET);
+    for (uintptr_t i = 0; i < 1500u; ++i) {
+        ld_glass_filter_scope_put(0x7100000000u + (i << 4), LD_GLASS_SCOPE_ICON);
+    }
+    assert(ld_glass_filter_scope_lookup(lf_key) == LD_GLASS_SCOPE_LARGE_FOLDER);
+    assert(ld_glass_filter_scope_lookup(wg_key) == LD_GLASS_SCOPE_WIDGET);
+}
 int main(int argc, char **argv) {
     (void)ld_glass_filter_hook_install;
     (void)ld_glass_superellipse_install;
@@ -123,5 +212,7 @@ int main(int argc, char **argv) {
     if (argc == 1 || !strcmp(argv[1], "scope")) test_scope();
     if (argc == 1 || !strcmp(argv[1], "draw")) test_draw_scope();
     if (argc == 1 || !strcmp(argv[1], "popup")) test_popup();
+    if (argc == 1 || !strcmp(argv[1], "decouple")) test_semantic_corner_decoupling();
+    if (argc == 1 || !strcmp(argv[1], "evict")) test_scope_eviction_prefers_icons();
     puts("PASS glass_filter_lifetime_test");
 }

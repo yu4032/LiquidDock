@@ -149,6 +149,13 @@ internal object Os4GlassSymbols {
         "_GlassWidgetState._buildGlassFilter" to 16L,
         "_GlassWidgetState.build" to 1024L,
         "_ImageFilter.__initGlassV7\$Method\$FfiNative" to 16L,
+        "FolderBlurUtils.buildFolderGlass" to 16L,
+    )
+    private val widgetCornerSymbolNames = listOf(
+        "RoundedCornerEnforcementUtils.computeEnforcedRadius",
+        "MiuiWidgetGetxController.computeRoundedCornersRadius",
+        "_WidgetStackContainerState._buildWithPreStackEffect",
+        "_MediumServiceDeliveryWidgetState._outerRadius",
     )
     private val widgetGlassSymbolNames = listOf(
         "MiuiAppWidgetInfoModel.initMiuiAttribute",
@@ -356,6 +363,7 @@ internal object Os4GlassSymbols {
         folderCornerHandleSymbolNames.forEach(::registerSpec)
         folderTitleAnimSymbolNames.forEach(::registerSpec)
         glassScopeSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
+        widgetCornerSymbolNames.forEach(::registerSpec)
         widgetGlassSymbolNames.forEach(::registerSpec)
         iconGlassSymbolNames.forEach(::registerSpec)
         dividerSymbolNames.forEach(::registerSpec)
@@ -546,7 +554,7 @@ internal object Os4GlassSymbols {
         val folderOpenFixTargets = fromIndexedSymbolSpecs(idx, folderOpenFixSymbolSpecs)
         val dockIconSizeTarget = fromIndexedDockIconTargets(idx)
         val folderPreviewDimTargets = fromIndexedSymbolSpecs(idx, folderPreviewDimSymbolSpecs)
-        val widgetCornerTarget = fromIndexedSingle(idx, "RoundedCornerEnforcementUtils.computeEnforcedRadius")
+        val widgetCornerTarget = fromIndexedSymbolList(idx, widgetCornerSymbolNames)
         val folderBlurTarget = fromIndexedSingle(idx, "FolderClingBlurController._setFolderClingBlur")
         val shortcutBlurTargets = fromIndexedSymbolList(idx, shortcutBlurSymbolNames)
         val wsAllAppsBlurTarget = fromIndexedSymbolList(idx, wsAllAppsBlurSymbolNames)

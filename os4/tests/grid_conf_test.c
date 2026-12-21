@@ -200,6 +200,40 @@ int main(void)
         puts("FAIL: workstation_targets with >2048B method rejected"); return 1;
     }
 
+    /* widget_corner_target accepts 4 entries (enforce + 3 widget callers) or legacy 1 entry */
+    const char *wc4 =
+        "widget_corner_target=0x10000:660,0x11000:152,0x12000:620,0x13000:176\nend=1\n";
+    if (!ld_grid_conf_parse(wc4, strlen(wc4), &glass) ||
+        glass.widget_corner_vaddr != 0x10000 || glass.widget_corner_size != 660 ||
+        glass.widget_corner_caller_count != 3 ||
+        glass.widget_corner_caller_vaddr[0] != 0x11000 ||
+        glass.widget_corner_caller_vaddr[2] != 0x13000 ||
+        glass.widget_corner_caller_size[2] != 176) {
+        puts("FAIL: 4-entry widget_corner_target rejected or misparsed"); return 1;
+    }
+    const char *wc1 = "widget_corner_target=0x20000:660\nend=1\n";
+    if (!ld_grid_conf_parse(wc1, strlen(wc1), &glass) ||
+        glass.widget_corner_vaddr != 0x20000 || glass.widget_corner_size != 660 ||
+        glass.widget_corner_caller_count != 0) {
+        puts("FAIL: 1-entry widget_corner_target rejected or misparsed"); return 1;
+    }
+
+    /* glass_scope_targets accepts 6 entries (including buildFolderGlass) or legacy 5 entries */
+    const char *gs6 =
+        "glass_scope_targets=0x10000:956,0x11000:232,0x12000:2036,0x13000:1712,0x14000:1216,0x15000:680\nend=1\n";
+    if (!ld_grid_conf_parse(gs6, strlen(gs6), &glass) ||
+        !glass.glass_scope_targets_present || glass.glass_scope_target_count != 6 ||
+        glass.glass_scope_vaddr[5] != 0x15000 || glass.glass_scope_size[5] != 680) {
+        puts("FAIL: 6-entry glass_scope_targets rejected or misparsed"); return 1;
+    }
+    const char *gs5 =
+        "glass_scope_targets=0x10000:956,0x11000:232,0x12000:2036,0x13000:1712,0x14000:1216\nend=1\n";
+    if (!ld_grid_conf_parse(gs5, strlen(gs5), &glass) ||
+        !glass.glass_scope_targets_present || glass.glass_scope_target_count != 5 ||
+        glass.glass_scope_vaddr[4] != 0x14000) {
+        puts("FAIL: 5-entry glass_scope_targets rejected or misparsed"); return 1;
+    }
+
     puts("PASS: strict glass gates and four AOT pipeline observers");
     return 0;
 }

@@ -903,6 +903,9 @@ static void install_grid_hook(const struct native_api *api) {
             || g_home_options.glass_enabled || g_home_options.soft_glass_enabled
             || g_home_options.prismal.continuous_corners
             || g_home_options.prismal.widget_corner > 0.0
+            || g_home_options.large_folder_corner > 0.0
+            || g_home_options.large_folder_2x1_corner > 0.0
+            || g_home_options.prismal.small_folder_corner > 0.0
             || g_home_options.widget_prevent_stretch_enabled
             || g_home_options.hide_mirror_shortcut
             || g_home_options.widget_overrides || g_home_options.recents_blur_percent != 100
