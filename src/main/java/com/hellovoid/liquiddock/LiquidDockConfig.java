@@ -334,7 +334,7 @@ final class LiquidDockConfig {
             folderEnabled = smallFolderStyle.enabled || largeFolderStyle.enabled;
             launcherHighlightProfile = LauncherHighlightPreferences.read(c);
             largeSurfaceHighlightProfile = LauncherHighlightPreferences.readLargeSurfaces(c);
-            blur = c.f(ConfigSchema.Glass.BLUR.name(), ConfigSchema.Glass.BLUR.runtimeFallback());
+            blur = c.f(ConfigSchema.Glass.BLUR.name(), ConfigSchema.Glass.BLUR.runtimeFallbackDp());
             passBlurCaptureScalePercent = clamp(c.i(
                     ConfigSchema.Glass.PASSBLUR_CAPTURE_SCALE.name(),
                     ConfigSchema.Glass.PASSBLUR_CAPTURE_SCALE.runtimeFallback()),
@@ -364,7 +364,8 @@ final class LiquidDockConfig {
             normalStrength = c.i(ConfigSchema.Glass.NORMAL_STRENGTH.name(),
                     ConfigSchema.Glass.NORMAL_STRENGTH.runtimeFallback()) / 100f;
             dome = c.i(ConfigSchema.Glass.DOME.name(), ConfigSchema.Glass.DOME.runtimeFallback()) / 100f;
-            lensRefraction = clamp(c.f(ConfigSchema.Glass.LENS_REFRACTION.name(), 1.3f),
+            lensRefraction = clamp(c.f(ConfigSchema.Glass.LENS_REFRACTION.name(),
+                            ConfigSchema.Glass.LENS_REFRACTION.runtimeFallbackDp()),
                     ConfigSchema.Glass.LENS_REFRACTION.minInt(),
                     ConfigSchema.Glass.LENS_REFRACTION.maxInt());
     depthEffect = c.i(ConfigSchema.Glass.DEPTH_EFFECT.name(),
@@ -388,7 +389,8 @@ final class LiquidDockConfig {
                     ConfigSchema.Glass.PRISMAL_DISPLACEMENT_SCALE.runtimeFallback()) / 100f;
             prismalHeightTransitionWidth = c.f(ConfigSchema.Glass.PRISMAL_HEIGHT_TRANSITION_WIDTH.name(),
                     ConfigSchema.Glass.PRISMAL_HEIGHT_TRANSITION_WIDTH.runtimeFallback());
-            prismalSminSmoothing = c.f(ConfigSchema.Glass.PRISMAL_SMIN_SMOOTHING.name(), 1.8f);
+            prismalSminSmoothing = c.f(ConfigSchema.Glass.PRISMAL_SMIN_SMOOTHING.name(),
+                    ConfigSchema.Glass.PRISMAL_SMIN_SMOOTHING.runtimeFallbackDp());
             prismalEdgeRefractionFalloff = c.i(ConfigSchema.Glass.PRISMAL_EDGE_REFRACTION_FALLOFF.name(),
                     ConfigSchema.Glass.PRISMAL_EDGE_REFRACTION_FALLOFF.runtimeFallback()) / 100f;
             prismalFresnelReflect = c.i(ConfigSchema.Glass.PRISMAL_FRESNEL_REFLECT.name(),

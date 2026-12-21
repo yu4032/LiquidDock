@@ -6,10 +6,10 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ContinuousGlassCornersConfigTest {
-    @Test public void oldPreferencesKeepLegacyCorners() {
+    @Test public void defaultPreferencesEnableContinuousCorners() {
         LiquidDockConfig.Glass glass = new LiquidDockConfig.Glass(new ConfigReader(Map.of()));
-        assertFalse(glass.continuousCorners);
-        assertFalse(Miuix307PrismalAdapter.toPortable(
+        assertTrue(glass.continuousCorners);
+        assertTrue(Miuix307PrismalAdapter.toPortable(
                 Miuix307PrismalMaterial.fromConfig(glass, 2f)).continuousCorners);
     }
 

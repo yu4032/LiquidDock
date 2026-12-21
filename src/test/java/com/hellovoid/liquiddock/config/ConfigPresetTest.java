@@ -20,6 +20,28 @@ public class ConfigPresetTest {
         assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Grid.ICON_SIZE_ENABLED.name()));
         assertEquals(Integer.valueOf(100), defaults.get(ConfigSchema.Grid.ICON_SIZE_PERCENT.name()));
 
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Grid.LANDSCAPE_TOP_DISTANCE.name()));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Grid.LANDSCAPE_BOTTOM_DISTANCE.name()));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Grid.PORTRAIT_TOP_DISTANCE.name()));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Grid.PORTRAIT_ROW_GAP.name()));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Grid.LANDSCAPE_INDICATOR_Y.name() + "_tenths"));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Grid.PORTRAIT_INDICATOR_Y.name() + "_tenths"));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Workstation.ALL_APPS_LANDSCAPE_HORIZONTAL_OFFSET.name() + "_tenths"));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Workstation.ALL_APPS_LANDSCAPE_TOP_SPACING.name()));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Workstation.ALL_APPS_LANDSCAPE_BOTTOM_SPACING.name()));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Workstation.ALL_APPS_PORTRAIT_HORIZONTAL_OFFSET.name() + "_tenths"));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Workstation.ALL_APPS_PORTRAIT_TOP_SPACING.name()));
+        assertEquals(Integer.valueOf(0), defaults.get(ConfigSchema.Workstation.ALL_APPS_PORTRAIT_BOTTOM_SPACING.name() + "_tenths"));
+        assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Glass.CONTINUOUS_CORNERS.name()));
+        assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Glass.OUTER_SHADOW_ENABLED.name()));
+        assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Glass.BACKLIT_ENABLED.name()));
+        assertEquals(Boolean.FALSE, defaults.get(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE.name()));
+        assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Glass.SHORTCUT_POPUP_DARK_MODE.name()));
+        assertEquals(Integer.valueOf(18), defaults.get(ConfigSchema.Recents.SHORTCUT_BLUR_PERCENT.name()));
+        assertEquals(Integer.valueOf(24), defaults.get(ConfigSchema.Glass.WIDGET_CORNER_RADIUS.name()));
+        assertEquals(Integer.valueOf(24), defaults.get(ConfigSchema.Glass.LARGE_FOLDER_CORNER_RADIUS.name()));
+        assertEquals(Integer.valueOf(70), defaults.get("liquid_scope_handle_menu_thickness_tenths"));
+
         assertEquals(Boolean.FALSE, defaults.get(ConfigSchema.Dock.ENABLED.name()));
         assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Divider.ENABLED.name()));
         assertEquals(Boolean.FALSE, defaults.get(ConfigSchema.Dock.SQUIRCLE.name()));

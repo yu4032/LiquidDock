@@ -193,6 +193,13 @@ public final class ScopedGlassOptics {
                 }
             }
         }
+        if (HANDLE_MENU.equals(scope)) {
+            String thicknessKey = key(HANDLE_MENU, ConfigSchema.Glass.THICKNESS);
+            if (!reader.has(thicknessKey) && !reader.has(thicknessKey + "_tenths")) {
+                updates.put(ConfigSchema.Glass.THICKNESS.name(), 7);
+                updates.put(ConfigSchema.Glass.THICKNESS.name() + "_tenths", 70);
+            }
+        }
         if (isSidebarScope(scope)) {
             if (!reader.has(key(SIDEBAR, ConfigSchema.Glass.CHROMATIC))) {
                 updates.put(ConfigSchema.Glass.CHROMATIC.name(), 0);

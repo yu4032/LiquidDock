@@ -8,11 +8,11 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class GlassEdgeEffectsTest {
-    @Test public void allNewMaterialOptionsRemainDisabledByDefault() {
+    @Test public void newMaterialOptionsDefaultEnabled() {
         PrismalEdgeDecoration material = GlassEdgeEffects.resolve(
                 new ConfigReader(new HashMap<>()), GlassEdgeEffects.GLOBAL);
-        assertFalse(material.hasBacklit());
-        assertFalse(material.hasShadow());
+        assertTrue(material.hasBacklit());
+        assertTrue(material.hasShadow());
     }
 
     @Test public void newOpticalDefaultsAreConsistentAcrossScopes() {
@@ -98,6 +98,7 @@ public class GlassEdgeEffectsTest {
     @Test public void zeroExtentNeverInsetsDockOrCompilesOptionalRim() {
         Map<String,Object> values = new HashMap<>();
         values.put(ConfigSchema.Glass.BACKLIT_ENABLED.name(), true);
+        values.put(ConfigSchema.Glass.OUTER_SHADOW_ENABLED.name(), false);
         values.put(ConfigSchema.Glass.BACKLIT_EXTENT.name(), 0);
         GlassEdgeEffects.refresh(new ConfigReader(values));
         PrismalEdgeDecoration dock = GlassEdgeEffects.current(GlassEdgeEffects.DOCK);

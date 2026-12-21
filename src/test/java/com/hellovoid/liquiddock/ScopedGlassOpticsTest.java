@@ -57,6 +57,15 @@ public class ScopedGlassOpticsTest {
         assertEquals(35, global.tintAlpha);
     }
 
+    @Test public void handleMenuDefaultsThicknessToSevenWhenUnset() {
+        ConfigReader reader = new ConfigReader(new HashMap<>());
+        LiquidDockConfig.Glass global = LiquidDockConfig.from(reader).glass;
+        LiquidDockConfig.Glass handleMenu = ScopedGlassOptics.resolve(
+                reader, global, ScopedGlassOptics.HANDLE_MENU);
+        assertEquals(18f, global.thickness, 0.0001f);
+        assertEquals(7f, handleMenu.thickness, 0.0001f);
+    }
+
     @Test public void handleMenuInheritsGlobalUntilItsOwnOverrideAndNeverChangesPopup() {
         Map<String, Object> values = new HashMap<>();
         values.put(ConfigSchema.Glass.BLUR.name(), 9);

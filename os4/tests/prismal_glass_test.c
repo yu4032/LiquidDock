@@ -111,9 +111,9 @@ int main(void) {
     assert(fabsf(read_f32(ubo, 0x1cu) - 20.0f) < 1e-5f);
     assert(fabsf(read_f32(ubo, 0x20u) - 1.8f) < 1e-5f);
 
-    /* PrismalRenderer.java u_lensRefractionPx = min(refractionHeight*2*1.15*1.30*1.0, 180*0.85) = 153.0 */
-    assert(fabsf(read_f32(ubo, 0x48u) - 57.0f) < 1e-4f);
-    assert(fabsf(read_f32(ubo, 0x4cu) - 153.0f) < 1e-3f);
+    /* PrismalRenderer.java u_lensRefractionPx = min((8*3*(1+0.55*1.3))*2*1.15*1.30*1.0, 180*0.85) = 123.0684 */
+    assert(fabsf(read_f32(ubo, 0x48u) - 24.0f) < 1e-4f);
+    assert(fabsf(read_f32(ubo, 0x4cu) - 123.0684f) < 1e-3f);
 
     /* Optics fields forwarded for unified bevel+dome Snell refraction */
     assert(fabsf(read_f32(ubo, 0x24u) - (float)opts.edge_falloff) < 1e-5f);

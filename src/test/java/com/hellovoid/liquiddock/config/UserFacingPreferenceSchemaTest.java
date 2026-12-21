@@ -54,7 +54,8 @@ public class UserFacingPreferenceSchemaTest {
         for (String name : defaults.keySet()) {
             assertTrue("default configuration contains unmanaged key: " + name,
                     allowedPersistedNames.contains(name)
-                            || name.startsWith("third_party_glass."));
+                            || name.startsWith("third_party_glass.")
+                            || name.startsWith("liquid_scope_"));
         }
 
         assertEquals(0, defaults.get(ConfigSchema.Animation.WORKSPACE_VISIBILITY.name()));

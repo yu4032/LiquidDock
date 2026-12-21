@@ -42,6 +42,30 @@ public final class PresetManager {
                 editor.remove(scoped).remove(scoped + "_tenths");
             }
         }
+        String[] opticsScopes = {
+                com.hellovoid.liquiddock.ScopedGlassOptics.GBOARD,
+                com.hellovoid.liquiddock.ScopedGlassOptics.SEARCHBOX,
+                com.hellovoid.liquiddock.ScopedGlassOptics.DIALOG,
+                com.hellovoid.liquiddock.ScopedGlassOptics.POPUP,
+                com.hellovoid.liquiddock.ScopedGlassOptics.HANDLE_MENU,
+                com.hellovoid.liquiddock.ScopedGlassOptics.DOCK,
+                com.hellovoid.liquiddock.ScopedGlassOptics.ICON,
+                com.hellovoid.liquiddock.ScopedGlassOptics.WIDGET,
+                com.hellovoid.liquiddock.ScopedGlassOptics.LARGE_FOLDER,
+                com.hellovoid.liquiddock.ScopedGlassOptics.SIDEBAR
+        };
+        for (String scope : opticsScopes) {
+            for (ConfigKey<Integer> field : com.hellovoid.liquiddock.ScopedGlassOptics.keysForScope(scope)) {
+                String scoped = com.hellovoid.liquiddock.ScopedGlassOptics.key(scope, field);
+                editor.remove(scoped).remove(scoped + "_tenths");
+            }
+            if (com.hellovoid.liquiddock.ScopedGlassOptics.isMenuScope(scope)) {
+                for (ConfigKey<Boolean> field : com.hellovoid.liquiddock.ScopedGlassOptics.menuHighlightKeys()) {
+                    editor.remove(com.hellovoid.liquiddock.ScopedGlassOptics.menuHighlightKey(scope, field));
+                }
+            }
+            editor.remove(com.hellovoid.liquiddock.ScopedGlassOptics.normalsKey(scope));
+        }
         for (Map.Entry<String, Object> entry : DEFAULT_VALUES.entrySet()) {
             Object value = entry.getValue();
             if (value instanceof Boolean) {
@@ -165,16 +189,16 @@ public final class PresetManager {
         source.put("launcher450_icon_size_enabled", Boolean.TRUE);
         source.put("launcher450_icon_size_percent", 100);
         source.put("grid_landscape_horizontal_distance", 0);
-        source.put("grid_landscape_top_distance", -8);
-        source.put("grid_landscape_bottom_distance", 8);
+        source.put("grid_landscape_top_distance", 0);
+        source.put("grid_landscape_bottom_distance", 0);
         source.put("grid_portrait_horizontal_distance", 0);
-        source.put("grid_portrait_top_distance", 30);
+        source.put("grid_portrait_top_distance", 0);
         source.put("grid_portrait_bottom_distance", 0);
         source.put("grid_split_horizontal_offset", 0);
         source.put("grid_landscape_row_gap", 0);
-        source.put("grid_portrait_row_gap", -15);
-        source.put("indicator_landscape_y", -9.4d);
-        source.put("indicator_portrait_y", 11.8d);
+        source.put("grid_portrait_row_gap", 0);
+        source.put("indicator_landscape_y", 0);
+        source.put("indicator_portrait_y", 0);
         source.put("dock_customization", Boolean.FALSE);
         source.put("dock_hide_mirror_shortcut", Boolean.FALSE);
         source.put(ConfigSchema.Dock.HIDE_RECENT_TASK_ICONS.name(), Boolean.FALSE);
@@ -218,12 +242,20 @@ public final class PresetManager {
         source.put("dock_divider_alpha", 128);
         source.put("liquid_glass", Boolean.TRUE);
         source.put("liquid_wallpaper_flicker_fix", Boolean.FALSE);
-        source.put("liquid_continuous_corners", Boolean.FALSE);
+        source.put("liquid_continuous_corners", Boolean.TRUE);
+        source.put(ConfigSchema.Glass.OUTER_SHADOW_ENABLED.name(), Boolean.TRUE);
+        source.put(ConfigSchema.Glass.BACKLIT_ENABLED.name(), Boolean.TRUE);
+        source.put(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE.name(), Boolean.FALSE);
         source.put("liquid_security_center_glass", Boolean.FALSE);
         source.put("liquid_security_center_extra_panels_glass", Boolean.FALSE);
         source.put("liquid_systemui_handle_menu_glass", Boolean.FALSE);
         source.put("liquid_shortcut_popup_glass", Boolean.TRUE);
+        source.put(ConfigSchema.Glass.SHORTCUT_POPUP_DARK_MODE.name(), Boolean.TRUE);
         source.put("liquid_shortcut_popup_dark_text", Boolean.TRUE);
+        source.put(ConfigSchema.Recents.SHORTCUT_BLUR_PERCENT.name(), 18);
+        source.put(com.hellovoid.liquiddock.ScopedGlassOptics.key(
+                com.hellovoid.liquiddock.ScopedGlassOptics.HANDLE_MENU,
+                ConfigSchema.Glass.THICKNESS), 7.0d);
         source.put("liquid_uninstall_dialog_glass", Boolean.TRUE);
         source.put("liquid_dialog_disable_dimming", Boolean.FALSE);
         source.put("liquid_dialog_dark_mode", Boolean.TRUE);
@@ -238,7 +270,7 @@ public final class PresetManager {
         source.put("liquid_icon_size_offset", 0);
         source.put("liquid_icon_corner_radius", 16.5d);
         source.put("liquid_widget_size_offset", 0);
-        source.put("liquid_widget_corner_radius", 20);
+        source.put("liquid_widget_corner_radius", 24);
         source.put("liquid_small_folder_glass", Boolean.TRUE);
         source.put("liquid_small_folder_size_offset", -0.5d);
         source.put("liquid_small_folder_corner_radius", 0);
@@ -257,7 +289,7 @@ public final class PresetManager {
         source.put(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_BLUE.name(), -1);
         source.put(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_ALPHA.name(), -1);
         source.put("liquid_large_folder_size_offset", 0);
-        source.put("liquid_large_folder_corner_radius", 16);
+        source.put("liquid_large_folder_corner_radius", 24);
         source.put("liquid_blur_mode", "advanced_material");
         source.put("liquid_os4_native_overrides", "");
         source.put("liquid_blur", 7.2d);
@@ -334,12 +366,12 @@ public final class PresetManager {
         source.put("workstation_dock_customization", Boolean.FALSE);
         source.put(ConfigSchema.Workstation.TASKBAR_MODE.name(), Boolean.FALSE);
         source.put("workstation_dock_icon_glass_corner_radius", 12);
-        source.put("workstation_all_apps_landscape_horizontal_offset", 41.1d);
-        source.put("workstation_all_apps_landscape_top_spacing", 90);
-        source.put("workstation_all_apps_landscape_bottom_spacing", 118);
-        source.put("workstation_all_apps_portrait_horizontal_offset", 41.2d);
-        source.put("workstation_all_apps_portrait_top_spacing", 132);
-        source.put("workstation_all_apps_portrait_bottom_spacing", 60.8d);
+        source.put("workstation_all_apps_landscape_horizontal_offset", 0);
+        source.put("workstation_all_apps_landscape_top_spacing", 0);
+        source.put("workstation_all_apps_landscape_bottom_spacing", 0);
+        source.put("workstation_all_apps_portrait_horizontal_offset", 0);
+        source.put("workstation_all_apps_portrait_top_spacing", 0);
+        source.put("workstation_all_apps_portrait_bottom_spacing", 0);
         source.put(ConfigSchema.Workstation.ALL_APPS_LANDSCAPE_INDICATOR_Y.name(), 0);
         source.put(ConfigSchema.Workstation.ALL_APPS_PORTRAIT_INDICATOR_Y.name(), 0);
         source.put("workstation_dock_height_offset", 0);

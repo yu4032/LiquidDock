@@ -200,18 +200,18 @@ public class ConfigSchemaTest {
 
     @Test
     public void composeLiquidSpecsExposeOnlyActiveOpticalControls() {
-        assertComposeIntSpec(ConfigSchema.Glass.BLUR, 2, 0, 60);
+        assertComposeIntSpec(ConfigSchema.Glass.BLUR, 7, 0, 60);
         assertComposeIntSpec(ConfigSchema.Glass.THICKNESS, 18, 1, 60);
         assertComposeIntSpec(ConfigSchema.Glass.IOR, 155, 100, 200);
         assertComposeIntSpec(ConfigSchema.Glass.NORMAL_STRENGTH, 115, 0, 300);
         assertComposeIntSpec(ConfigSchema.Glass.DOME, 130, 0, 200);
         assertComposeIntSpec(ConfigSchema.Glass.LENS_REFRACTION, 1, 0, 8);
         assertComposeIntSpec(ConfigSchema.Glass.DEPTH_EFFECT, 0, 0, 100);
-        assertComposeIntSpec(ConfigSchema.Glass.CHROMATIC, 26, 0, 40);
-        assertComposeIntSpec(ConfigSchema.Glass.TINT_ALPHA, 35, 0, 255);
+        assertComposeIntSpec(ConfigSchema.Glass.CHROMATIC, 9, 0, 40);
+        assertComposeIntSpec(ConfigSchema.Glass.TINT_ALPHA, 0, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.TINT_RED, 0, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.TINT_GREEN, 0, 0, 255);
-        assertComposeIntSpec(ConfigSchema.Glass.TINT_BLUE, 255, 0, 255);
+        assertComposeIntSpec(ConfigSchema.Glass.TINT_BLUE, 0, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.BASE_COLOR_RED, 255, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.BASE_COLOR_GREEN, 255, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.BASE_COLOR_BLUE, 255, 0, 255);
@@ -222,14 +222,14 @@ public class ConfigSchemaTest {
         assertComposeIntSpec(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_ALPHA, -1, -1, 255);
         assertComposeIntSpec(ConfigSchema.Glass.HIGHLIGHT_WIDTH, 100, 50, 300);
         assertComposeIntSpec(ConfigSchema.Glass.BRIGHTNESS, 108, 50, 200);
-        assertComposeIntSpec(ConfigSchema.Glass.CAUSTICS, 28, 0, 100);
+        assertComposeIntSpec(ConfigSchema.Glass.CAUSTICS, 0, 0, 100);
     }
 
     @Test
     public void glassTintAlphaSupportsFullEightBitRangeWithoutChangingDefaults() {
-        assertComposeIntSpec(ConfigSchema.Glass.TINT_ALPHA, 35, 0, 255);
+        assertComposeIntSpec(ConfigSchema.Glass.TINT_ALPHA, 0, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.OPEN_FOLDER_TINT_ALPHA, 35, 0, 255);
-        assertEquals(Integer.valueOf(35), ConfigSchema.Glass.TINT_ALPHA.runtimeFallback());
+        assertEquals(Integer.valueOf(0), ConfigSchema.Glass.TINT_ALPHA.runtimeFallback());
         assertEquals(Integer.valueOf(35), ConfigSchema.Glass.OPEN_FOLDER_TINT_ALPHA.runtimeFallback());
     }
 
@@ -237,18 +237,18 @@ public class ConfigSchemaTest {
     public void composePrismalSpecsUseUpstreamDefaultsAndDeclaredGuiBounds() {
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_REFRACTION_INSET, 20, 0, 80);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_DISPLACEMENT_SCALE, 115, 0, 400);
-        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_HEIGHT_TRANSITION_WIDTH, 19, 1, 120);
+        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_HEIGHT_TRANSITION_WIDTH, 8, 1, 120);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_SMIN_SMOOTHING, 2, 0, 24);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_EDGE_REFRACTION_FALLOFF, 400, 0, 2000);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_FRESNEL_REFLECT, 198, 0, 500);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_DISPERSION_R, 100, 0, 400);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_DISPERSION_B, 100, 0, 400);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_VIBRANCY, 128, 0, 300);
-        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_LIGHT_DIR_X, -50, -200, 200);
+        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_LIGHT_DIR_X, 0, -200, 200);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_LIGHT_DIR_Y, -80, -200, 200);
-        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_SHADOW_RED, 255, 0, 255);
-        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_SHADOW_GREEN, 255, 0, 255);
-        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_SHADOW_BLUE, 255, 0, 255);
+        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_SHADOW_RED, 0, 0, 255);
+        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_SHADOW_GREEN, 0, 0, 255);
+        assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_SHADOW_BLUE, 0, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_SHADOW_ALPHA, 35, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_SHADOW_SOFTNESS, 1000, 0, 2000);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_TRANSMITTANCE, 100, 0, 100);

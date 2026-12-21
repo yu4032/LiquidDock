@@ -282,12 +282,12 @@ public final class ConfigSchema {
 
     public static final class Glass {
         public static final ConfigKey<Boolean> CONTINUOUS_CORNERS = bool(
-                "liquid_continuous_corners", false, false, false, ConfigKey.ExportMode.ALWAYS);
+                "liquid_continuous_corners", true, true, true, ConfigKey.ExportMode.ALWAYS);
         // Whole-silhouette cast shadow and optically lit SDF contour are distinct
         // from Prismal's interior optical shading and OS4 light-facing highlights.
         // Both are opt-in to preserve rendering with older presets and OEM native shadows.
         public static final ConfigKey<Boolean> OUTER_SHADOW_ENABLED = bool(
-                "liquid_outer_shadow_enabled", false, false, false, ConfigKey.ExportMode.IF_PRESENT);
+                "liquid_outer_shadow_enabled", true, true, true, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> OUTER_SHADOW_RADIUS = dp(
                 "liquid_outer_shadow_radius", 5, 5, 5, 0, 24, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> OUTER_SHADOW_OFFSET_Y = dp(
@@ -305,7 +305,7 @@ public final class ConfigSchema {
         // Light-derived high-contrast narrow contour; independent of whole shadow.
         // Defaults off and preserves the existing Prismal OS4 light-facing rim.
         public static final ConfigKey<Boolean> BACKLIT_ENABLED = bool(
-                "liquid_backlit_enabled", false, false, false, ConfigKey.ExportMode.IF_PRESENT);
+                "liquid_backlit_enabled", true, true, true, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> BACKLIT_WIDTH = dp(
                 "liquid_backlit_width", 0, 0, 0, 0, 5, ConfigKey.ExportMode.IF_PRESENT)
                 .withDefaultDpTenths(4);
@@ -336,10 +336,10 @@ public final class ConfigSchema {
                 "liquid_shortcut_popup_glass", true, true, true,
                 ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> SHORTCUT_POPUP_DARK_MODE = bool(
-                "liquid_shortcut_popup_dark_mode", false, false, false,
+                "liquid_shortcut_popup_dark_mode", true, true, true,
                 ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> SHORTCUT_POPUP_DARK_TEXT = bool(
-                "liquid_shortcut_popup_dark_text", false, false, false,
+                "liquid_shortcut_popup_dark_text", true, true, true,
                 ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> UNINSTALL_DIALOG_GLASS = bool(
                 "liquid_uninstall_dialog_glass", true, true, true,
@@ -378,7 +378,7 @@ public final class ConfigSchema {
         public static final ConfigKey<Boolean> USE_DRAG_MATERIAL = bool(
                 "glass_use_drag_material", false, false, false, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> DISABLE_STATIONARY_DOWNSAMPLE = bool(
-                "liquid_disable_stationary_downsample", true, true, true, ConfigKey.ExportMode.IF_PRESENT);
+                "liquid_disable_stationary_downsample", false, false, false, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Boolean> MOTION_DOWNSAMPLE = bool(
                 "liquid_motion_downsample", true, true, true, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Boolean> WIDGET_DARK_CONTENT = bool(
@@ -486,14 +486,15 @@ public final class ConfigSchema {
         public static final ConfigKey<Integer> LARGE_FOLDER_2X1_CORNER_RADIUS = dp(
                 "liquid_large_folder_2x1_corner_radius", 0, 0, 0, 0, 128, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<String> BLUR_MODE = string(
-                "liquid_blur_mode", "shader", "shader", "shader",
+                "liquid_blur_mode", "advanced_material", "advanced_material", "advanced_material",
                 ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> BLUR = dp(
-                "liquid_blur", 2, 2, 6, 0, 60, ConfigKey.ExportMode.ALWAYS);
+                "liquid_blur", 7, 7, 7, 0, 60, ConfigKey.ExportMode.ALWAYS)
+                .withDefaultDpTenths(72);
         public static final ConfigKey<Integer> CHROMATIC = integer(
-                "liquid_chromatic", 26, 26, 2, 0, 40, ConfigKey.ExportMode.ALWAYS);
+                "liquid_chromatic", 9, 9, 9, 0, 40, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> TINT_ALPHA = integer(
-                "liquid_tint_alpha", 35, 35, 38, 0, 255, ConfigKey.ExportMode.ALWAYS);
+                "liquid_tint_alpha", 0, 0, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
         // Independent opaque fill. Default alpha=0 preserves every existing glass appearance.
         public static final ConfigKey<Integer> BASE_COLOR_RED = integer(
                 "liquid_base_color_r", 255, 255, 255, 0, 255, ConfigKey.ExportMode.ALWAYS);
@@ -514,9 +515,10 @@ public final class ConfigSchema {
         public static final ConfigKey<Integer> NORMAL_STRENGTH = integer(
                 "liquid_normal_strength", 115, 115, 115, 0, 300, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> DOME = integer(
-                "liquid_dome", 130, 130, 100, 0, 200, ConfigKey.ExportMode.ALWAYS);
+                "liquid_dome", 130, 130, 130, 0, 200, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> LENS_REFRACTION = dp(
-                "liquid_lens_refraction", 1, 1, 12, 0, 8, ConfigKey.ExportMode.ALWAYS);
+                "liquid_lens_refraction", 1, 1, 1, 0, 8, ConfigKey.ExportMode.ALWAYS)
+                .withDefaultDpTenths(13);
         public static final ConfigKey<Integer> CAPTURE_SCALE = integer(
                 "liquid_capture_scale", 50, 50, 50, 10, 100, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PASSBLUR_CAPTURE_SCALE = integer(
@@ -554,34 +556,35 @@ public final class ConfigSchema {
         public static final ConfigKey<Integer> HIGHLIGHT_WIDTH = integer(
                 "liquid_highlight_width", 100, 100, 100, 50, 300, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> TINT_RED = integer(
-                "liquid_tint_r", 0, 0, 238, 0, 255, ConfigKey.ExportMode.ALWAYS);
+                "liquid_tint_r", 0, 0, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> TINT_GREEN = integer(
-                "liquid_tint_g", 0, 0, 244, 0, 255, ConfigKey.ExportMode.ALWAYS);
+                "liquid_tint_g", 0, 0, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> TINT_BLUE = integer(
-                "liquid_tint_b", 255, 255, 255, 0, 255, ConfigKey.ExportMode.ALWAYS);
+                "liquid_tint_b", 0, 0, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> DEPTH_EFFECT = integer(
-                "liquid_depth_effect", 0, 0, 8, 0, 100, ConfigKey.ExportMode.ALWAYS);
+                "liquid_depth_effect", 0, 0, 0, 0, 100, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> BRIGHTNESS = integer(
                 "liquid_brightness", 108, 108, 108, 50, 200, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> CAUSTICS = integer(
-                "liquid_caustics", 28, 28, 28, 0, 100, ConfigKey.ExportMode.ALWAYS);
+                "liquid_caustics", 0, 0, 0, 0, 100, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> RECENTS_PREARM_DISTANCE = dp(
                 "liquid_recents_prearm_distance", 8, 8, 0, 1, 48, ConfigKey.ExportMode.ALWAYS);
 
         // Current Prismal upstream controls. Percent-like values use x100 storage;
         // distance-valued controls use the existing DP_TENTHS representation.
         public static final ConfigKey<Integer> PRISMAL_REFRACTION_INSET = dp(
-                "liquid_prismal_refraction_inset", 20, 20, 5, 0, 80, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_refraction_inset", 20, 20, 20, 0, 80, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_DISPLACEMENT_SCALE = integer(
-                "liquid_prismal_displacement_scale", 115, 115, 100, 0, 400, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_displacement_scale", 115, 115, 115, 0, 400, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_HEIGHT_TRANSITION_WIDTH = dp(
-                "liquid_prismal_height_transition_width", 19, 19, 15, 1, 120, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_height_transition_width", 8, 8, 8, 1, 120, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_SMIN_SMOOTHING = dp(
-                "liquid_prismal_smin_smoothing", 2, 2, 2, 0, 24, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_smin_smoothing", 2, 2, 2, 0, 24, ConfigKey.ExportMode.ALWAYS)
+                .withDefaultDpTenths(18);
         public static final ConfigKey<Integer> PRISMAL_EDGE_REFRACTION_FALLOFF = integer(
-                "liquid_prismal_edge_refraction_falloff", 400, 400, 200, 0, 2000, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_edge_refraction_falloff", 400, 400, 400, 0, 2000, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_FRESNEL_REFLECT = integer(
-                "liquid_prismal_fresnel_reflect", 198, 198, 79, 0, 500, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_fresnel_reflect", 198, 198, 198, 0, 500, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_DISPERSION_R = integer(
                 "liquid_prismal_dispersion_r", 100, 100, 100, 0, 400, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_DISPERSION_B = integer(
@@ -601,9 +604,9 @@ public final class ConfigSchema {
         public static final ConfigKey<Integer> OS4_DIRECTIONAL_ANGLE_RANGE = integer(
                 "liquid_os4_directional_angle_range", 52, 52, 52, 5, 150, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> OS4_DIRECTIONAL_INTENSITY = integer(
-                "liquid_os4_directional_intensity", 42, 42, 42, 0, 200, ConfigKey.ExportMode.ALWAYS);
+                "liquid_os4_directional_intensity", 36, 36, 36, 0, 200, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> OS4_DIRECTIONAL_OPPOSITE_INTENSITY = integer(
-                "liquid_os4_directional_opposite_intensity", 14, 14, 14, 0, 200,
+                "liquid_os4_directional_opposite_intensity", 23, 23, 23, 0, 200,
                 ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<String> OS4_NATIVE_OVERRIDES = string(
                 "liquid_os4_native_overrides", "", "", "", ConfigKey.ExportMode.ALWAYS);
@@ -624,19 +627,19 @@ public final class ConfigSchema {
         public static final ConfigKey<String> OS4_LARGE_FOLDER_GLASS_OVERRIDES = string(
                 "liquid_os4_large_folder_glass_overrides", "", "", "", ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_LIGHT_DIR_X = integer(
-                "liquid_prismal_light_dir_x", -50, -50, 100, -200, 200, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_light_dir_x", 0, 0, 0, -200, 200, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_LIGHT_DIR_Y = integer(
-                "liquid_prismal_light_dir_y", -80, -80, 62, -200, 200, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_light_dir_y", -80, -80, -80, -200, 200, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_SHADOW_RED = integer(
-                "liquid_prismal_shadow_r", 255, 255, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_shadow_r", 0, 0, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_SHADOW_GREEN = integer(
-                "liquid_prismal_shadow_g", 255, 255, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_shadow_g", 0, 0, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_SHADOW_BLUE = integer(
-                "liquid_prismal_shadow_b", 255, 255, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_shadow_b", 0, 0, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_SHADOW_ALPHA = integer(
-                "liquid_prismal_shadow_alpha", 35, 35, 0, 0, 255, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_shadow_alpha", 35, 35, 35, 0, 255, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_SHADOW_SOFTNESS = integer(
-                "liquid_prismal_shadow_softness", 1000, 1000, 100, 0, 2000, ConfigKey.ExportMode.ALWAYS);
+                "liquid_prismal_shadow_softness", 1000, 1000, 1000, 0, 2000, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_TRANSMITTANCE = integer(
                 "liquid_prismal_transmittance", 100, 100, 100, 0, 100, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> PRISMAL_BACKDROP_SCALE_X = integer(
