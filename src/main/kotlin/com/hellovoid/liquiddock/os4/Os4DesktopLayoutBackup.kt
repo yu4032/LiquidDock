@@ -11,7 +11,11 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -41,6 +45,16 @@ object Os4DesktopLayoutBackup {
     @JvmStatic
     @Throws(IOException::class)
     fun exportLayout(context: Context, prefs: SharedPreferences, destUri: Uri): Int {
+        val entries = captureLayoutEntries()
+        val out = context.contentResolver.openOutputStream(destUri, "wt")
+            ?: throw IOException("无法打开目标文件")
+        out.use { rawOut ->
+            return writeLayoutArchive(rawOut, prefs, entries)
+        }
+    }
+
+    @Throws(IOException::class)
+    internal fun captureLayoutEntries(): LinkedHashMap<String, ByteArray> {
         // Stream files directly over su stdout with a simple framed header:
         //   "FILE <relpath> <size>\n<raw bytes>" ... "END\n"
         // Avoids writing root-owned / wrong-SELinux-context files into app cacheDir.
@@ -114,29 +128,107 @@ object Os4DesktopLayoutBackup {
         if (entries.isEmpty()) {
             throw IOException("未找到可备份的桌面布局数据库文件")
         }
+        return entries
+    }
 
-        val manifest = buildManifest(prefs, entries.keys.toList())
-        val out = context.contentResolver.openOutputStream(destUri, "wt")
-            ?: throw IOException("无法打开目标文件")
-        out.use { rawOut ->
-            ZipOutputStream(rawOut).use { zos ->
-                zos.putNextEntry(ZipEntry("manifest.json"))
-                zos.write((manifest.toString(2) + "\n").toByteArray(Charsets.UTF_8))
+    internal fun computeLayoutHash(gridJson: String, entries: Map<String, ByteArray>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(gridJson.toByteArray(Charsets.UTF_8))
+        digest.update(0)
+        for (key in entries.keys.sorted()) {
+            val bytes = entries[key] ?: continue
+            digest.update(key.toByteArray(Charsets.UTF_8))
+            digest.update(0)
+            digest.update(bytes.size.toString().toByteArray(Charsets.UTF_8))
+            digest.update(0)
+            digest.update(bytes)
+            digest.update(0)
+        }
+        val out = digest.digest()
+        val sb = StringBuilder(out.size * 2)
+        for (b in out) {
+            val v = b.toInt() and 0xFF
+            sb.append("0123456789abcdef"[v ushr 4])
+            sb.append("0123456789abcdef"[v and 0x0F])
+        }
+        return sb.toString()
+    }
+
+    internal fun computeLayoutHash(prefs: SharedPreferences, entries: Map<String, ByteArray>): String {
+        return computeLayoutHash(buildGridJson(prefs).toString(), entries)
+    }
+
+    @Throws(IOException::class)
+    internal fun writeLayoutArchive(
+        out: OutputStream,
+        prefs: SharedPreferences,
+        entries: Map<String, ByteArray>,
+        reason: String? = null,
+        contentHash: String? = null,
+    ): Int {
+        val manifest = buildManifest(prefs, entries.keys.toList(), reason, contentHash)
+        ZipOutputStream(out).use { zos ->
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write((manifest.toString(2) + "\n").toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            for ((entryName, bytes) in entries) {
+                zos.putNextEntry(ZipEntry(entryName))
+                zos.write(bytes)
                 zos.closeEntry()
-
-                for ((entryName, bytes) in entries) {
-                    zos.putNextEntry(ZipEntry(entryName))
-                    zos.write(bytes)
-                    zos.closeEntry()
-                }
             }
         }
         return entries.size
     }
 
+    internal fun readManifestFromZip(file: File): JSONObject? {
+        return runCatching {
+            FileInputStream(file).use { rawIn ->
+                ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
+                    val buf = ByteArray(4096)
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory && entry.name == "manifest.json") {
+                            val baos = ByteArrayOutputStream()
+                            var total = 0
+                            var n: Int
+                            while (zis.read(buf).also { n = it } != -1) {
+                                total += n
+                                if (total > 1024 * 1024) return null
+                                baos.write(buf, 0, n)
+                            }
+                            return JSONObject(baos.toString(Charsets.UTF_8.name()))
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
     @JvmStatic
     @Throws(IOException::class)
     fun importLayout(context: Context, prefs: SharedPreferences, srcUri: Uri): RestoreSummary {
+        val input = context.contentResolver.openInputStream(srcUri)
+            ?: throw IOException("无法读取所选备份文件")
+        return input.use { importLayoutFromStream(context, prefs, it) }
+    }
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun importLayoutFromFile(context: Context, prefs: SharedPreferences, srcFile: File): RestoreSummary {
+        if (!srcFile.isFile) throw IOException("快照文件不存在")
+        return FileInputStream(srcFile).use { importLayoutFromStream(context, prefs, BufferedInputStream(it)) }
+    }
+
+    @Throws(IOException::class)
+    private fun importLayoutFromStream(
+        context: Context,
+        prefs: SharedPreferences,
+        input: InputStream,
+    ): RestoreSummary {
         val stageDir = File(context.cacheDir, "layout_restore_stage_${System.nanoTime()}")
         try {
             if (!stageDir.mkdirs()) throw IOException("无法创建临时恢复目录")
@@ -144,10 +236,7 @@ object Os4DesktopLayoutBackup {
             var totalBytes = 0L
             var restoredFiles = 0
 
-            val input = context.contentResolver.openInputStream(srcUri)
-                ?: throw IOException("无法读取所选备份文件")
-            input.use { rawIn ->
-                ZipInputStream(rawIn).use { zis ->
+            ZipInputStream(input).use { zis ->
                     var entry = zis.nextEntry
                     val buf = ByteArray(8192)
                     while (entry != null) {
@@ -184,7 +273,6 @@ object Os4DesktopLayoutBackup {
                         entry = zis.nextEntry
                     }
                 }
-            }
 
             val manifest = manifestJson ?: throw IOException("无效的桌面布局备份（缺少 manifest.json）")
             if (manifest.optString("_format") != FORMAT) {
@@ -264,21 +352,30 @@ object Os4DesktopLayoutBackup {
         }
     }
 
-    private fun buildManifest(prefs: SharedPreferences, files: List<String>): JSONObject {
-        val grid = JSONObject().apply {
-            put(ConfigSchema.Grid.ENABLED.name(), prefs.getBoolean(ConfigSchema.Grid.ENABLED.name(), ConfigSchema.Grid.ENABLED.uiDefault()))
-            put(ConfigSchema.Grid.COLUMNS.name(), prefs.getInt(ConfigSchema.Grid.COLUMNS.name(), ConfigSchema.Grid.COLUMNS.uiDefault()))
-            put(ConfigSchema.Grid.ROWS.name(), prefs.getInt(ConfigSchema.Grid.ROWS.name(), ConfigSchema.Grid.ROWS.uiDefault()))
-            put(ConfigSchema.Grid.FOLDER_GRID_ENABLED.name(), prefs.getBoolean(ConfigSchema.Grid.FOLDER_GRID_ENABLED.name(), ConfigSchema.Grid.FOLDER_GRID_ENABLED.uiDefault()))
-            put(ConfigSchema.Grid.FOLDER_GRID_COLUMNS.name(), prefs.getInt(ConfigSchema.Grid.FOLDER_GRID_COLUMNS.name(), ConfigSchema.Grid.FOLDER_GRID_COLUMNS.uiDefault()))
-            put(ConfigSchema.Grid.FOLDER_GRID_ROWS.name(), prefs.getInt(ConfigSchema.Grid.FOLDER_GRID_ROWS.name(), ConfigSchema.Grid.FOLDER_GRID_ROWS.uiDefault()))
-        }
+    private fun buildGridJson(prefs: SharedPreferences): JSONObject = JSONObject().apply {
+        put(ConfigSchema.Grid.ENABLED.name(), prefs.getBoolean(ConfigSchema.Grid.ENABLED.name(), ConfigSchema.Grid.ENABLED.uiDefault()))
+        put(ConfigSchema.Grid.COLUMNS.name(), prefs.getInt(ConfigSchema.Grid.COLUMNS.name(), ConfigSchema.Grid.COLUMNS.uiDefault()))
+        put(ConfigSchema.Grid.ROWS.name(), prefs.getInt(ConfigSchema.Grid.ROWS.name(), ConfigSchema.Grid.ROWS.uiDefault()))
+        put(ConfigSchema.Grid.FOLDER_GRID_ENABLED.name(), prefs.getBoolean(ConfigSchema.Grid.FOLDER_GRID_ENABLED.name(), ConfigSchema.Grid.FOLDER_GRID_ENABLED.uiDefault()))
+        put(ConfigSchema.Grid.FOLDER_GRID_COLUMNS.name(), prefs.getInt(ConfigSchema.Grid.FOLDER_GRID_COLUMNS.name(), ConfigSchema.Grid.FOLDER_GRID_COLUMNS.uiDefault()))
+        put(ConfigSchema.Grid.FOLDER_GRID_ROWS.name(), prefs.getInt(ConfigSchema.Grid.FOLDER_GRID_ROWS.name(), ConfigSchema.Grid.FOLDER_GRID_ROWS.uiDefault()))
+    }
+
+    private fun buildManifest(
+        prefs: SharedPreferences,
+        files: List<String>,
+        reason: String? = null,
+        contentHash: String? = null,
+    ): JSONObject {
+        val grid = buildGridJson(prefs)
         val fileArr = JSONArray()
         files.forEach { fileArr.put(it) }
         return JSONObject().apply {
             put("_format", FORMAT)
             put("_version", VERSION)
             put("exported_at", System.currentTimeMillis())
+            if (!reason.isNullOrEmpty()) put("reason", reason)
+            if (!contentHash.isNullOrEmpty()) put("content_hash", contentHash)
             put("grid", grid)
             put("files", fileArr)
         }

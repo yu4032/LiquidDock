@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.DataOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -29,9 +30,11 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import com.hellovoid.liquiddock.config.ConfigCodec;
 import com.hellovoid.liquiddock.os4.Os4DesktopLayoutBackup;
+import com.hellovoid.liquiddock.os4.Os4LayoutSnapshotStore;
 
 public class SettingsActivity extends AppCompatActivity {
     private static final int WIDGET_HIDDEN_BACKUP_MAX_BYTES = 1024 * 1024;
+    private File pendingExportSnapshotFile;
     private final ActivityResultLauncher<String> exportConfigLauncher =
         registerForActivityResult(new ActivityResultContracts.CreateDocument("application/json"),
             uri -> { if (uri != null) exportCurrentParameters(uri); });
@@ -44,6 +47,13 @@ public class SettingsActivity extends AppCompatActivity {
     private final ActivityResultLauncher<String[]> importLayoutLauncher =
         registerForActivityResult(new ActivityResultContracts.OpenDocument(),
             uri -> { if (uri != null) importDesktopLayout(uri); });
+    private final ActivityResultLauncher<String> exportSnapshotLauncher =
+        registerForActivityResult(new ActivityResultContracts.CreateDocument("application/zip"),
+            uri -> {
+                File src = pendingExportSnapshotFile;
+                pendingExportSnapshotFile = null;
+                if (uri != null && src != null) exportLayoutSnapshot(src, uri);
+            });
     private final ActivityResultLauncher<String> exportWidgetHiddenLauncher =
         registerForActivityResult(new ActivityResultContracts.CreateDocument("application/json"),
             uri -> { if (uri != null) exportWidgetHiddenRules(uri); });
@@ -84,6 +94,24 @@ public class SettingsActivity extends AppCompatActivity {
 
     void launchLayoutImport() {
         importLayoutLauncher.launch(new String[]{"application/zip", "application/octet-stream", "*/*"});
+    }
+
+    void launchSnapshotExport(File snapshotFile) {
+        if (snapshotFile == null) return;
+        pendingExportSnapshotFile = snapshotFile;
+        exportSnapshotLauncher.launch(snapshotFile.getName());
+    }
+
+    private void exportLayoutSnapshot(File snapshotFile, Uri destUri) {
+        new Thread(() -> {
+            try {
+                Os4LayoutSnapshotStore.exportSnapshotToUri(this, snapshotFile, destUri);
+                runOnUiThread(() -> Toast.makeText(this,
+                        "布局快照已导出", Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                showError("导出布局快照失败: " + e.getMessage());
+            }
+        }).start();
     }
 
     void launchWidgetHiddenExport() {

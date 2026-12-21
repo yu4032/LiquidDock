@@ -13,24 +13,60 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.preference.PreferenceManager
 import com.hellovoid.liquiddock.config.ConfigSchema
 import com.hellovoid.liquiddock.config.PresetManager
+import com.hellovoid.liquiddock.os4.Os4DesktopLayoutBackup
+import com.hellovoid.liquiddock.os4.Os4LayoutSnapshotStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity) {
+    val prefs = remember(activity) { PreferenceManager.getDefaultSharedPreferences(activity) }
     var confirmDefaultReset by rememberSaveable { mutableStateOf(false) }
+    var autoSnapshotEnabled by remember { mutableStateOf(Os4LayoutSnapshotStore.isAutoEnabled(prefs)) }
+    var intervalHours by remember { mutableIntStateOf(Os4LayoutSnapshotStore.intervalHours(prefs)) }
+    var maxCount by remember { mutableIntStateOf(Os4LayoutSnapshotStore.maxCount(prefs)) }
+    var snapshots by remember { mutableStateOf<List<Os4LayoutSnapshotStore.SnapshotInfo>>(emptyList()) }
+    var capturing by remember { mutableStateOf(false) }
+    var showIntervalDialog by remember { mutableStateOf(false) }
+    var intervalInput by remember { mutableStateOf(intervalHours.toString()) }
+    var showMaxCountDialog by remember { mutableStateOf(false) }
+    var maxCountInput by remember { mutableStateOf(maxCount.toString()) }
+    var selectedSnapshot by remember { mutableStateOf<Os4LayoutSnapshotStore.SnapshotInfo?>(null) }
+
+    fun refreshSnapshots() {
+        Thread {
+            val loaded = Os4LayoutSnapshotStore.listSnapshots(activity)
+            activity.runOnUiThread { snapshots = loaded }
+        }.start()
+    }
+
+    LaunchedEffect(Unit) { refreshSnapshots() }
+
+    val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
+
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = padding) {
         item { PageHeader("预设", "默认配置、JSON 备份与恢复") }
         item { SmallTitle("预设") }
@@ -55,6 +91,334 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                     summary = "还原桌面布局数据库并同步恢复自定义网格设置（恢复后请手动重启桌面）",
                     onClick = activity::launchLayoutImport,
                 )
+            }
+        }
+        item { SmallTitle("定时布局快照") }
+        item {
+            SettingsCard {
+                SwitchPreference(
+                    checked = autoSnapshotEnabled,
+                    onCheckedChange = { checked ->
+                        autoSnapshotEnabled = checked
+                        Os4LayoutSnapshotStore.setAutoEnabled(activity, prefs, checked)
+                    },
+                    title = "自动定时快照",
+                    summary = "定期备份桌面与工作台布局，并在模块更新前自动快照；内容未变化时自动跳过",
+                )
+                ArrowPreference(
+                    "快照周期",
+                    summary = "每 $intervalHours 小时（可选预设或自定义小时）",
+                    enabled = autoSnapshotEnabled,
+                    onClick = {
+                        intervalInput = intervalHours.toString()
+                        showIntervalDialog = true
+                    },
+                )
+                ArrowPreference(
+                    "保留份数",
+                    summary = "最多保留 $maxCount 份，超出后自动清理最早快照",
+                    enabled = autoSnapshotEnabled,
+                    onClick = {
+                        maxCountInput = maxCount.toString()
+                        showMaxCountDialog = true
+                    },
+                )
+                ArrowPreference(
+                    if (capturing) "正在创建快照…" else "立即创建快照",
+                    summary = "手动保存当前桌面布局快照到下方列表",
+                    enabled = !capturing,
+                    onClick = {
+                        capturing = true
+                        Thread {
+                            val result = Os4LayoutSnapshotStore.captureSnapshot(
+                                activity,
+                                Os4LayoutSnapshotStore.REASON_MANUAL,
+                                skipIfUnchanged = false,
+                            )
+                            val updated = Os4LayoutSnapshotStore.listSnapshots(activity)
+                            activity.runOnUiThread {
+                                capturing = false
+                                snapshots = updated
+                                val msg = when (result) {
+                                    is Os4LayoutSnapshotStore.CaptureResult.Saved -> "已创建布局快照"
+                                    Os4LayoutSnapshotStore.CaptureResult.SkippedUnchanged -> "布局无变化，已跳过"
+                                    is Os4LayoutSnapshotStore.CaptureResult.Failed -> "创建快照失败：${result.message}"
+                                }
+                                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }.start()
+                    },
+                )
+            }
+        }
+        item { SmallTitle("已保存的快照 (${snapshots.size}/$maxCount)") }
+        item {
+            SettingsCard {
+                if (snapshots.isEmpty()) {
+                    ArrowPreference(
+                        "暂无布局快照",
+                        summary = "开启自动定时快照或点击上方「立即创建快照」",
+                        enabled = false,
+                        onClick = {},
+                    )
+                } else {
+                    snapshots.forEach { info ->
+                        val title = "${dateFormat.format(Date(info.timestampMs))} · ${Os4LayoutSnapshotStore.reasonLabel(info.reason)}"
+                        val summary = "${info.gridSummary} · ${info.fileCount} 个文件 · ${formatSnapshotBytes(info.sizeBytes)}"
+                        ArrowPreference(
+                            title = title,
+                            summary = summary,
+                            onClick = { selectedSnapshot = info },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    AnimatedSettingsWindowDialog(
+        show = showIntervalDialog,
+        title = "设置快照周期（小时）",
+        onDismissRequest = { showIntervalDialog = false },
+    ) {
+        val parsed = intervalInput.trim().toIntOrNull()
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                "选择常用周期或输入自定义小时数（${Os4LayoutSnapshotStore.MIN_INTERVAL_HOURS}–${Os4LayoutSnapshotStore.MAX_INTERVAL_HOURS} 小时）：",
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(6, 12, 24, 48).forEach { preset ->
+                    Button(
+                        onClick = {
+                            intervalHours = preset
+                            intervalInput = preset.toString()
+                            Os4LayoutSnapshotStore.setIntervalHours(activity, prefs, preset)
+                            showIntervalDialog = false
+                        },
+                        modifier = Modifier.weight(1f),
+                        minHeight = 38.dp,
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Text("${preset}h")
+                    }
+                }
+            }
+            TextField(
+                value = intervalInput,
+                onValueChange = { intervalInput = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = { showIntervalDialog = false },
+                    modifier = Modifier.weight(1f),
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    Text("取消")
+                }
+                Button(
+                    onClick = {
+                        val next = parsed?.takeIf { it in Os4LayoutSnapshotStore.MIN_INTERVAL_HOURS..Os4LayoutSnapshotStore.MAX_INTERVAL_HOURS }
+                        if (next != null) {
+                            intervalHours = next
+                            Os4LayoutSnapshotStore.setIntervalHours(activity, prefs, next)
+                            showIntervalDialog = false
+                        } else {
+                            Toast.makeText(activity, "请输入 ${Os4LayoutSnapshotStore.MIN_INTERVAL_HOURS}–${Os4LayoutSnapshotStore.MAX_INTERVAL_HOURS} 之间的整数", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    Text("保存")
+                }
+            }
+        }
+    }
+    AnimatedSettingsWindowDialog(
+        show = showMaxCountDialog,
+        title = "设置保留份数",
+        onDismissRequest = { showMaxCountDialog = false },
+    ) {
+        val parsed = maxCountInput.trim().toIntOrNull()
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                "超出数量后会自动清理最早的快照（${Os4LayoutSnapshotStore.MIN_MAX_COUNT}–${Os4LayoutSnapshotStore.MAX_MAX_COUNT} 份）：",
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(5, 10, 20).forEach { preset ->
+                    Button(
+                        onClick = {
+                            maxCount = preset
+                            maxCountInput = preset.toString()
+                            Thread {
+                                Os4LayoutSnapshotStore.setMaxCount(activity, prefs, preset)
+                                val updated = Os4LayoutSnapshotStore.listSnapshots(activity)
+                                activity.runOnUiThread {
+                                    snapshots = updated
+                                    showMaxCountDialog = false
+                                }
+                            }.start()
+                        },
+                        modifier = Modifier.weight(1f),
+                        minHeight = 38.dp,
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Text("$preset 份")
+                    }
+                }
+            }
+            TextField(
+                value = maxCountInput,
+                onValueChange = { maxCountInput = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = { showMaxCountDialog = false },
+                    modifier = Modifier.weight(1f),
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    Text("取消")
+                }
+                Button(
+                    onClick = {
+                        val next = parsed?.takeIf { it in Os4LayoutSnapshotStore.MIN_MAX_COUNT..Os4LayoutSnapshotStore.MAX_MAX_COUNT }
+                        if (next != null) {
+                            maxCount = next
+                            Thread {
+                                Os4LayoutSnapshotStore.setMaxCount(activity, prefs, next)
+                                val updated = Os4LayoutSnapshotStore.listSnapshots(activity)
+                                activity.runOnUiThread {
+                                    snapshots = updated
+                                    showMaxCountDialog = false
+                                }
+                            }.start()
+                        } else {
+                            Toast.makeText(activity, "请输入 ${Os4LayoutSnapshotStore.MIN_MAX_COUNT}–${Os4LayoutSnapshotStore.MAX_MAX_COUNT} 之间的整数", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    minHeight = 42.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    Text("保存")
+                }
+            }
+        }
+    }
+    val activeSnapshot = selectedSnapshot
+    AnimatedSettingsWindowDialog(
+        show = activeSnapshot != null,
+        title = "管理布局快照",
+        onDismissRequest = { selectedSnapshot = null },
+    ) {
+        if (activeSnapshot != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "${dateFormat.format(Date(activeSnapshot.timestampMs))}（${Os4LayoutSnapshotStore.reasonLabel(activeSnapshot.reason)}）\n${activeSnapshot.gridSummary} · ${activeSnapshot.fileCount} 个文件 · ${formatSnapshotBytes(activeSnapshot.sizeBytes)}",
+                    fontSize = 13.sp,
+                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                )
+                Button(
+                    onClick = {
+                        val target = activeSnapshot
+                        selectedSnapshot = null
+                        Thread {
+                            try {
+                                val summary = Os4DesktopLayoutBackup.importLayoutFromFile(activity, prefs, target.file)
+                                LiquidDockApp.syncToRemote(prefs)
+                                activity.runOnUiThread {
+                                    val msg = if (summary.gridRestored) {
+                                        "已恢复快照（${summary.fileCount} 个文件）及自定义网格设置，请手动重启桌面生效"
+                                    } else {
+                                        "已恢复快照（${summary.fileCount} 个文件），请手动重启桌面生效"
+                                    }
+                                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                                    activity.recreate()
+                                }
+                            } catch (e: Throwable) {
+                                activity.runOnUiThread {
+                                    Toast.makeText(activity, "恢复快照失败：${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }.start()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 42.dp,
+                ) {
+                    Text("恢复此快照")
+                }
+                Button(
+                    onClick = {
+                        val target = activeSnapshot
+                        selectedSnapshot = null
+                        activity.launchSnapshotExport(target.file)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 42.dp,
+                ) {
+                    Text("导出为 ZIP")
+                }
+                Button(
+                    onClick = {
+                        val target = activeSnapshot
+                        selectedSnapshot = null
+                        Thread {
+                            Os4LayoutSnapshotStore.deleteSnapshot(target.file)
+                            val updated = Os4LayoutSnapshotStore.listSnapshots(activity)
+                            activity.runOnUiThread {
+                                snapshots = updated
+                                Toast.makeText(activity, "已删除快照", Toast.LENGTH_SHORT).show()
+                            }
+                        }.start()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 42.dp,
+                    destructive = true,
+                ) {
+                    Text("删除快照", color = androidx.compose.ui.graphics.Color.White)
+                }
+                Button(
+                    onClick = { selectedSnapshot = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 40.dp,
+                ) {
+                    Text("取消")
+                }
             }
         }
     }
@@ -133,6 +497,12 @@ internal fun AboutPage(
             }
         }
     }
+}
+
+private fun formatSnapshotBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.getDefault(), "%.2f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.getDefault(), "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
 }
 
 private fun applyDefaultPreset(activity: ComposeSettingsActivity) {

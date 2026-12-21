@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.hellovoid.liquiddock.os4.Os4ConfigSync
+import com.hellovoid.liquiddock.os4.Os4LayoutSnapshotJobService
+import com.hellovoid.liquiddock.os4.Os4LayoutSnapshotStore
 import com.hellovoid.liquiddock.os4.Os4RootConfWriter
 import java.util.concurrent.Executors
 
@@ -12,14 +14,23 @@ class LauncherPackageReceiver : BroadcastReceiver() {
         if (context == null || intent == null) return
         val action = intent.action
         val pkg = intent.data?.schemeSpecificPart
+        val isModuleReplaced = action == Intent.ACTION_MY_PACKAGE_REPLACED
+        val isLauncherReplaced = action == Intent.ACTION_PACKAGE_REPLACED && pkg == "com.miui.home"
         val shouldSync = pkg == "com.miui.home"
                 || action == Intent.ACTION_BOOT_COMPLETED
-                || action == Intent.ACTION_MY_PACKAGE_REPLACED
+                || isModuleReplaced
         if (shouldSync) {
             val appContext = context.applicationContext
             val pending = goAsync()
             executor.execute {
                 try {
+                    if (isModuleReplaced || isLauncherReplaced) {
+                        Os4LayoutSnapshotStore.capturePreUpdateIfNeeded(
+                            appContext,
+                            forceCheckVersion = false,
+                        )
+                    }
+                    Os4LayoutSnapshotJobService.syncSchedule(appContext)
                     Os4RootConfWriter.ensureLauncherMemlock()
                     Os4ConfigSync.syncIfLauncherChangedBlocking(appContext)
                 } finally {

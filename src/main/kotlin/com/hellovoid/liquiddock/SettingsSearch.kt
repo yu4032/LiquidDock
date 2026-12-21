@@ -197,6 +197,7 @@ internal fun customGlassSearchRows(page: Page): List<CustomGlassSearchRow> {
             CustomGlassSearchRow("export", "导出参数", "备份当前 LiquidDock4 配置为 JSON"),
             CustomGlassSearchRow("import", "导入参数", "校验并恢复参数；完成后自动重启桌面"),
             CustomGlassSearchRow("reset", "恢复默认", "重置内置配置与开关并重启桌面"),
+            CustomGlassSearchRow("layout_snapshot", "定时布局快照", "定期备份桌面布局并在模块更新前自动快照，默认每 12 小时保留 10 份"),
         )
         Page.Logs -> listOf(
             CustomGlassSearchRow("diag_log", "诊断日志", "将运行诊断写入日志文件；重启对应作用域生效"),

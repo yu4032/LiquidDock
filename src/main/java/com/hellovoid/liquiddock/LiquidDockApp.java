@@ -30,6 +30,14 @@ public final class LiquidDockApp extends Application
         ensureWidgetDiscoveryToken();
         localPreferences.registerOnSharedPreferenceChangeListener(this);
         com.hellovoid.liquiddock.os4.Os4ConfigSync.install(this);
+        new Thread(() -> {
+            try {
+                com.hellovoid.liquiddock.os4.Os4LayoutSnapshotStore.capturePreUpdateIfNeeded(this, true);
+                com.hellovoid.liquiddock.os4.Os4LayoutSnapshotJobService.syncSchedule(this);
+            } catch (Throwable error) {
+                Log.w("LiquidDock", "layout snapshot init failed", error);
+            }
+        }, "ld-snapshot-init").start();
         XposedServiceHelper.registerListener(this);
     }
 
