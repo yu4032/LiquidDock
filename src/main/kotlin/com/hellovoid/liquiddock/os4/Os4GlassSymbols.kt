@@ -314,6 +314,14 @@ internal object Os4GlassSymbols {
         "DockViewManager.executeTransaction",
     )
 
+    private val phoneDockSymbolNames = listOf(
+        "_HotseatWidgetState._buildItems",
+        "HotseatLayerGetxController.backgroundLayout",
+        "_DockBackgroundViewState._buildStrategy",
+        "_DockLightContentState._buildContent",
+        "HotSeatLayoutDelegate.shouldRelayout",
+    )
+
     private val queryIndexSchema by lazy {
         val exact = HashSet<String>(256)
         val wildcards = ArrayList<Pair<String, String>>(4)
@@ -372,6 +380,7 @@ internal object Os4GlassSymbols {
         widgetDarkModeSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
         shortcutBlurSymbolNames.forEach(::registerSpec)
         wsAllAppsBlurSymbolNames.forEach(::registerSpec)
+        phoneDockSymbolNames.forEach(::registerSpec)
         singleExtraSymbolNames.forEach(::registerSpec)
         val hashes = HashSet<Int>(exact.size * 2)
         var minLen = Int.MAX_VALUE
@@ -441,6 +450,7 @@ internal object Os4GlassSymbols {
         val dockExecuteTxTarget: String = "",
         val folderSwipePageTargets: String = "",
         val widgetDarkModeTargets: String = "",
+        val phoneDockTargets: String = "",
     )
     private data class CacheKey(
         val source: String,
@@ -550,6 +560,7 @@ internal object Os4GlassSymbols {
         val folderBlurTarget = fromIndexedSingle(idx, "FolderClingBlurController._setFolderClingBlur")
         val shortcutBlurTargets = fromIndexedSymbolList(idx, shortcutBlurSymbolNames)
         val wsAllAppsBlurTarget = fromIndexedSymbolList(idx, wsAllAppsBlurSymbolNames)
+        val phoneDockTargets = fromIndexedSymbolList(idx, phoneDockSymbolNames)
         return ResolvedTargets(
             glass,
             layoutTargets,
@@ -624,6 +635,7 @@ internal object Os4GlassSymbols {
             fromIndexedSingle(idx, "DockViewManager.executeTransaction"),
             fromIndexedSymbolSpecs(idx, folderSwipePageSymbolSpecs),
             fromIndexedSymbolSpecs(idx, widgetDarkModeSymbolSpecs),
+            phoneDockTargets,
         )
     }
 

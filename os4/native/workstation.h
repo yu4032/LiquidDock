@@ -434,7 +434,8 @@ __attribute__((used)) static void ld_ws_post_margin_bottom(struct ld_ws_ctx *c)
     if (!ld_ws_is_laptop(c)) {
         /* Normal-mode Dock bottom offset handled here to avoid double-hooking
          * GridController.hotSeatsMarginBottom with repl_dock_bottom. */
-        if (g_hook_pin_ok && g_home_options.dock.enabled && g_home_options.dock.bottom != 0.0) {
+        if (g_hook_pin_ok && g_home_options.dock.enabled && g_home_options.dock.bottom != 0.0 &&
+            !g_home_options.phone_dock_glass) {
             double adj = mb + g_home_options.dock.bottom;
             if (isfinite(adj)) memcpy(&c->ret_d0, &adj, sizeof adj);
         }
@@ -1155,6 +1156,7 @@ static void ld_workstation_install(const struct native_api *api, ld_lib_info *li
 {
     static int installed;
     if (installed || !api || !api->hook || !lib) return;
+    if (!g_home_options.ws.dock_custom) return;
     if (g_home_options.workstation_targets_present < 6) return;
 
     struct {

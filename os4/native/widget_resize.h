@@ -84,7 +84,7 @@ static void ld_widget_resize_install(const struct native_api *api, ld_lib_info *
             g_home_options.widget_resize_clear_vaddr, g_home_options.widget_resize_clear_size,
             0x1a30504u, resize_pat, 16, "widget resize");
     }
-    if (!fn) return;
+    if (!fn || !executable_range(fn, 16)) return;
     if (*(const uint32_t *)fn != 0xa9bf79fdu) {
         state = 2;
         ld_blog("widget resize: prologue mismatch at %p", (void *)fn);

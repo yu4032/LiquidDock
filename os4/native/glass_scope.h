@@ -214,42 +214,29 @@ static void ld_glass_scope_install(
         g_home_options.glass_scope_vaddr[3], g_home_options.glass_scope_size[3],
         0x12d148cu, ld_pat_hyper_glass_build, 16, "glass_scope hyper_glass");
 
-    int ok = 0;
-    if (g_orig_glass_v7_entry) {
-        ok++;
-    } else if (v7_entry && ld_hook_site_safe(v7_entry, "glass_v7")) {
+    if (v7_entry && !g_orig_glass_v7_entry && ld_hook_site_safe(v7_entry, "glass_v7")) {
         if (api->hook((void *)v7_entry, (void *)repl_glass_v7_entry, &g_orig_glass_v7_entry) == 0 &&
             g_orig_glass_v7_entry) {
             ld_pin_code_pages_soft(v7_entry, 16);
-            ok++;
         }
     }
-    if (g_orig_glass_widget_build_filter) {
-        ok++;
-    } else if (build_filter && ld_hook_site_safe(build_filter, "build_filter")) {
+    if (build_filter && !g_orig_glass_widget_build_filter && ld_hook_site_safe(build_filter, "build_filter")) {
         if (api->hook((void *)build_filter, (void *)repl_glass_widget_build_filter, &g_orig_glass_widget_build_filter) == 0 &&
             g_orig_glass_widget_build_filter) {
             ld_pin_code_pages_soft(build_filter, 16);
-            ok++;
         }
     }
-    if (g_orig_build_folder_glass) {
-        ok++;
-    } else if (build_folder_glass && ld_hook_site_safe(build_folder_glass, "build_folder_glass")) {
+    if (build_folder_glass && !g_orig_build_folder_glass && ld_hook_site_safe(build_folder_glass, "build_folder_glass")) {
         if (api->hook((void *)build_folder_glass, (void *)repl_build_folder_glass, &g_orig_build_folder_glass) == 0 &&
             g_orig_build_folder_glass) {
             ld_pin_code_pages_soft(build_folder_glass, 16);
-            ok++;
         }
     }
-    if (g_orig_folder_light_gate) {
-        ok++;
-    } else if (folder_light && ld_hook_site_safe(folder_light, "folder_light")) {
+    if (folder_light && !g_orig_folder_light_gate && ld_hook_site_safe(folder_light, "folder_light")) {
         uintptr_t gate = folder_light;
         if (api->hook((void *)gate, (void *)repl_folder_light_gate, &g_orig_folder_light_gate) == 0 &&
             g_orig_folder_light_gate) {
             ld_pin_code_pages_soft(gate, 16);
-            ok++;
         }
     }
     if (recents && !g_orig_recents_glass_entry && ld_hook_site_safe(recents, "recents_glass")) {
@@ -265,10 +252,15 @@ static void ld_glass_scope_install(
         }
     }
 
-    g_glass_scope_installed = (ok >= 4);
-    ld_blog("OS4 glass scope hooks installed=%d/4 (v7=%d bf=%d bfg=%d fl=%d)",
-            ok, g_orig_glass_v7_entry != NULL, g_orig_glass_widget_build_filter != NULL,
-            g_orig_build_folder_glass != NULL, g_orig_folder_light_gate != NULL);
+    int v7_ok = g_orig_glass_v7_entry != NULL;
+    int bf_ok = g_orig_glass_widget_build_filter != NULL;
+    int bfg_ok = g_orig_build_folder_glass != NULL;
+    int fl_ok = g_orig_folder_light_gate != NULL;
+    int active = v7_ok + bf_ok + bfg_ok + fl_ok;
+    int expected_ok = (build_folder_glass || bfg_ok) ? 4 : 3;
+    g_glass_scope_installed = (active >= expected_ok);
+    ld_blog("OS4 glass scope hooks installed=%d/%d (v7=%d bf=%d bfg=%d fl=%d)",
+            active, expected_ok, v7_ok, bf_ok, bfg_ok, fl_ok);
 }
 
 #endif

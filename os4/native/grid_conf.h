@@ -596,6 +596,10 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                         if (soft_glass_seen || !ld_grid_parse_bool01(val, &value)) { bad = 1; break; }
                         c.soft_glass_enabled = value;
                         soft_glass_seen = 1;
+                    } else if (strcmp(key, "phone_dock_glass") == 0) {
+                        int value;
+                        if (!ld_grid_parse_bool01(val, &value)) { bad = 1; break; }
+                        c.phone_dock_glass = value;
                     } else if (strncmp(key, "prismal_scope_", 14) == 0) {
                         const char *sub = key + 14;
                         int scope = -1;

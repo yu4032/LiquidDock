@@ -125,6 +125,7 @@ __attribute__((used)) static void ld_observe_dock_bottom(struct ld_dart_context 
 {
     if (__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED) && g_home_options.ws.dock_custom) return;
     if(g_home_options.dock.bottom==0 || !ld_dock_active(c)) return;
+    if(g_home_options.phone_dock_glass && !__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) return;
     /* GridController.hotSeatsMarginBottom: d1 is the original absolute inset,
      * d0 is the vendor extra. The replayed fadd consumes both values. Keep
      * the shared grid immutable so workspace row geometry is unaffected. The
@@ -170,6 +171,7 @@ static inline double ld_dock_effective_height_delta(struct ld_dart_context *c)
         return dh;
     }
     if (!g_hook_pin_ok) return 0.0;
+    if (g_home_options.phone_dock_glass) return 0.0;
     double dh = (g_home_options.dock.enabled && g_home_options.dock.height > 0.0 &&
                  isfinite(g_home_options.dock.height) && ld_dock_active(c))
         ? g_home_options.dock.height

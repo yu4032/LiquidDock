@@ -264,6 +264,12 @@ static inline int ld_grid_conf_parse_ext_targets(
         }
         c->widget_dark_mode_present = 1;
         (*extra_seen) |= 1u << 18;
+    } else if (strcmp(key, "phone_dock_targets") == 0) {
+        if (ld_grid_parse_aot_targets_max(val, c->phone_dock_vaddr, c->phone_dock_size, 5, 65536)) {
+            c->phone_dock_targets_present = 5;
+        } else if (ld_grid_parse_aot_targets_max(val, c->phone_dock_vaddr, c->phone_dock_size, 4, 65536)) {
+            c->phone_dock_targets_present = 4;
+        }
     } else {
         return 0;
     }

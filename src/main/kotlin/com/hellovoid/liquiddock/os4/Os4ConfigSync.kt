@@ -322,6 +322,9 @@ object Os4ConfigSync {
                     if (resolvedTargets.widgetDarkModeTargets.isNotEmpty()) {
                         append("widget_dark_mode_targets=").append(resolvedTargets.widgetDarkModeTargets).append('\n')
                     }
+                    if (resolvedTargets.phoneDockTargets.isNotEmpty()) {
+                        append("phone_dock_targets=").append(resolvedTargets.phoneDockTargets).append('\n')
+                    }
                 }
                 conf.replace("end=1\n",lines + "end=1\n")
             }

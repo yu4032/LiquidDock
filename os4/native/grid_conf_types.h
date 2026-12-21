@@ -203,6 +203,10 @@ struct ld_grid_conf {
     struct ld_dock_conf dock;
     int glass_enabled;
     int soft_glass_enabled;
+    int phone_dock_glass;
+    int phone_dock_targets_present;
+    uint64_t phone_dock_vaddr[5];
+    size_t phone_dock_size[5];
     struct ld_prismal_options prismal;
     struct ld_prismal_options prismal_scopes[LD_GLASS_SCOPE_COUNT];
     int debug_logging;  /* settings log switch; gates optional diagnostics */
