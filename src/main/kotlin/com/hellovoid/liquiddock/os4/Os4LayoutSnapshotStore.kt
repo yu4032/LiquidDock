@@ -2,14 +2,19 @@ package com.hellovoid.liquiddock.os4
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.preference.PreferenceManager
 import com.hellovoid.liquiddock.config.ConfigSchema
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Local store and retention manager for scheduled, manual, and pre-update OS4 desktop
@@ -37,6 +42,11 @@ object Os4LayoutSnapshotStore {
     const val REASON_MANUAL = "manual"
     const val REASON_PRE_UPDATE = "pre_update"
 
+    private const val PREVIEW_MAX_LONG_SIDE_PX = 480
+    private const val PREVIEW_JPEG_QUALITY = 75
+    private const val MAX_RAW_SCREENCAP_BYTES = 24 * 1024 * 1024
+    private const val HOME_WINDOW_COMPONENT = "com.miui.home/com.miui.home.launcher.Launcher"
+
     private val SNAPSHOT_NAME_REGEX = Regex("^snapshot_([0-9]+)_(auto|manual|pre_update)\\.zip$")
     private val CAPTURE_LOCK = Any()
 
@@ -47,6 +57,7 @@ object Os4LayoutSnapshotStore {
         val sizeBytes: Long,
         val fileCount: Int,
         val gridSummary: String,
+        val hasPreview: Boolean = false,
     )
 
     sealed class CaptureResult {
@@ -160,10 +171,18 @@ object Os4LayoutSnapshotStore {
                 bump += 1L
                 finalFile = File(dir, "snapshot_${bump}_${safeReason}.zip")
             }
+            val previewJpeg = captureHomePreviewJpeg(allowBriefHomeSwitch = (safeReason == REASON_MANUAL))
             val tmpFile = File(dir, ".${finalFile.name}.tmp")
             try {
                 FileOutputStream(tmpFile).use { fos ->
-                    Os4DesktopLayoutBackup.writeLayoutArchive(fos, prefs, entries, safeReason, hash)
+                    Os4DesktopLayoutBackup.writeLayoutArchive(
+                        fos,
+                        prefs,
+                        entries,
+                        safeReason,
+                        hash,
+                        previewJpeg = previewJpeg,
+                    )
                 }
                 if (!tmpFile.renameTo(finalFile)) {
                     throw IOException("保存快照文件失败")
@@ -241,9 +260,111 @@ object Os4LayoutSnapshotStore {
         }
     }
 
+    @JvmStatic
+    fun loadSnapshotPreview(file: File): Bitmap? {
+        val bytes = Os4DesktopLayoutBackup.readPreviewFromZip(file) ?: return null
+        return runCatching {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
+    }
+
+    private fun captureHomePreviewJpeg(allowBriefHomeSwitch: Boolean): ByteArray? {
+        return try {
+            val switchFlag = if (allowBriefHomeSwitch) "1" else "0"
+            val cmd = """
+                POLICY="${'$'}(dumpsys window policy 2>/dev/null || true)"
+                printf '%s\n' "${'$'}POLICY" | grep -q 'screenState=SCREEN_STATE_ON' || exit 0
+                printf '%s\n' "${'$'}POLICY" | grep -q 'showing=false' || exit 0
+                FOCUS="${'$'}(dumpsys window displays 2>/dev/null | grep -m1 mCurrentFocus || true)"
+                case "${'$'}FOCUS" in
+                    *"$HOME_WINDOW_COMPONENT"*)
+                        screencap -p 2>/dev/null || true
+                        ;;
+                    *)
+                        if [ "$switchFlag" = "1" ]; then
+                            am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true
+                            sleep 0.65
+                            FOCUS2="${'$'}(dumpsys window displays 2>/dev/null | grep -m1 mCurrentFocus || true)"
+                            case "${'$'}FOCUS2" in
+                                *"$HOME_WINDOW_COMPONENT"*)
+                                    screencap -p 2>/dev/null || true
+                                    ;;
+                            esac
+                            am start -n com.hellovoid.liquiddock/.ComposeSettingsActivity -f 0x10020000 >/dev/null 2>&1 || true
+                        fi
+                        ;;
+                esac
+            """.trimIndent()
+            val process = ProcessBuilder("su", "-c", "sh").start()
+            process.outputStream.use { it.write((cmd + "\n").toByteArray(Charsets.UTF_8)) }
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(16384)
+            var total = 0
+            process.inputStream.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n == -1) break
+                    total += n
+                    if (total > MAX_RAW_SCREENCAP_BYTES) {
+                        process.destroyForcibly()
+                        return null
+                    }
+                    baos.write(buf, 0, n)
+                }
+            }
+            process.waitFor()
+            val rawPng = baos.toByteArray()
+            if (rawPng.size < 64) return null
+            downscaleToJpeg(rawPng)
+        } catch (error: Throwable) {
+            Log.w(TAG, "Failed to capture Home preview thumbnail: ${error.message}")
+            null
+        }
+    }
+
+    private fun downscaleToJpeg(rawImageBytes: ByteArray): ByteArray? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (max(bounds.outWidth / sample, bounds.outHeight / sample) > PREVIEW_MAX_LONG_SIDE_PX * 2) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val decoded = BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size, decodeOpts)
+            ?: return null
+        val longSide = max(decoded.width, decoded.height)
+        val scaled = if (longSide > PREVIEW_MAX_LONG_SIDE_PX) {
+            val ratio = PREVIEW_MAX_LONG_SIDE_PX.toFloat() / longSide.toFloat()
+            val targetW = max(1, (decoded.width * ratio).roundToInt())
+            val targetH = max(1, (decoded.height * ratio).roundToInt())
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        return try {
+            ByteArrayOutputStream().use { out ->
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out)) {
+                    null
+                } else {
+                    out.toByteArray().takeIf { it.isNotEmpty() }
+                }
+            }
+        } finally {
+            scaled.recycle()
+        }
+    }
+
     private fun readSnapshotInfo(file: File, timestampMs: Long, reason: String): SnapshotInfo {
         val manifest = Os4DesktopLayoutBackup.readManifestFromZip(file)
         val fileCount = manifest?.optJSONArray("files")?.length() ?: 0
+        val hasPreview = manifest?.optBoolean("has_preview", false) ?: false
         val grid = manifest?.optJSONObject("grid")
         val gridSummary = if (grid != null && grid.optBoolean(ConfigSchema.Grid.ENABLED.name(), false)) {
             val cols = grid.optInt(ConfigSchema.Grid.COLUMNS.name(), ConfigSchema.Grid.COLUMNS.uiDefault())
@@ -259,6 +380,7 @@ object Os4LayoutSnapshotStore {
             sizeBytes = file.length(),
             fileCount = fileCount,
             gridSummary = gridSummary,
+            hasPreview = hasPreview,
         )
     }
 

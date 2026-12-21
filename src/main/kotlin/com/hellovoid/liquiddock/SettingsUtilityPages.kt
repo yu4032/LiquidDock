@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +17,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -32,6 +36,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -176,11 +185,52 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                     snapshots.forEach { info ->
                         val title = "${dateFormat.format(Date(info.timestampMs))} · ${Os4LayoutSnapshotStore.reasonLabel(info.reason)}"
                         val summary = "${info.gridSummary} · ${info.fileCount} 个文件 · ${formatSnapshotBytes(info.sizeBytes)}"
-                        ArrowPreference(
-                            title = title,
-                            summary = summary,
-                            onClick = { selectedSnapshot = info },
-                        )
+                        if (info.hasPreview) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedSnapshot = info }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                SnapshotThumbnail(
+                                    info = info,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        title,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        summary,
+                                        fontSize = 12.sp,
+                                        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                    )
+                                }
+                                Text(
+                                    "›",
+                                    fontSize = 20.sp,
+                                    color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                                )
+                            }
+                        } else {
+                            ArrowPreference(
+                                title = title,
+                                summary = summary,
+                                onClick = { selectedSnapshot = info },
+                            )
+                        }
                     }
                 }
             }
@@ -345,6 +395,24 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (activeSnapshot.hasPreview) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.04f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        SnapshotThumbnail(
+                            info = activeSnapshot,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                    }
+                }
                 Text(
                     "${dateFormat.format(Date(activeSnapshot.timestampMs))}（${Os4LayoutSnapshotStore.reasonLabel(activeSnapshot.reason)}）\n${activeSnapshot.gridSummary} · ${activeSnapshot.fileCount} 个文件 · ${formatSnapshotBytes(activeSnapshot.sizeBytes)}",
                     fontSize = 13.sp,
@@ -542,6 +610,36 @@ private fun DialogPresetChip(
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = textColor,
+        )
+    }
+}
+
+@Composable
+private fun SnapshotThumbnail(
+    info: Os4LayoutSnapshotStore.SnapshotInfo,
+    contentScale: ContentScale,
+    modifier: Modifier = Modifier,
+) {
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = info.file.absolutePath,
+        key2 = info.sizeBytes,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            Os4LayoutSnapshotStore.loadSnapshotPreview(info.file)?.asImageBitmap()
+        }
+    }
+    val image = bitmap
+    if (image != null) {
+        Image(
+            bitmap = image,
+            contentDescription = null,
+            contentScale = contentScale,
+            modifier = modifier,
+        )
+    } else {
+        Box(
+            modifier = modifier.background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
         )
     }
 }

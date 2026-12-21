@@ -29,6 +29,8 @@ object Os4DesktopLayoutBackup {
     private const val FORMAT = "liquiddock-desktop-layout"
     private const val VERSION = 1
     private const val MAX_ARCHIVE_BYTES = 32L * 1024L * 1024L
+    internal const val PREVIEW_ENTRY_NAME = "preview.jpg"
+    private const val MAX_PREVIEW_BYTES = 2 * 1024 * 1024
 
     private val ALLOWED_BIN_FILES = setOf(
         "liquiddock-layout-v3.bin",
@@ -165,8 +167,10 @@ object Os4DesktopLayoutBackup {
         entries: Map<String, ByteArray>,
         reason: String? = null,
         contentHash: String? = null,
+        previewJpeg: ByteArray? = null,
     ): Int {
-        val manifest = buildManifest(prefs, entries.keys.toList(), reason, contentHash)
+        val hasPreview = previewJpeg != null && previewJpeg.isNotEmpty()
+        val manifest = buildManifest(prefs, entries.keys.toList(), reason, contentHash, hasPreview)
         ZipOutputStream(out).use { zos ->
             zos.putNextEntry(ZipEntry("manifest.json"))
             zos.write((manifest.toString(2) + "\n").toByteArray(Charsets.UTF_8))
@@ -177,8 +181,41 @@ object Os4DesktopLayoutBackup {
                 zos.write(bytes)
                 zos.closeEntry()
             }
+
+            if (hasPreview) {
+                zos.putNextEntry(ZipEntry(PREVIEW_ENTRY_NAME))
+                zos.write(previewJpeg)
+                zos.closeEntry()
+            }
         }
         return entries.size
+    }
+
+    internal fun readPreviewFromZip(file: File): ByteArray? {
+        return runCatching {
+            FileInputStream(file).use { rawIn ->
+                ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
+                    val buf = ByteArray(8192)
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory && entry.name == PREVIEW_ENTRY_NAME) {
+                            val baos = ByteArrayOutputStream()
+                            var total = 0
+                            var n: Int
+                            while (zis.read(buf).also { n = it } != -1) {
+                                total += n
+                                if (total > MAX_PREVIEW_BYTES) return null
+                                baos.write(buf, 0, n)
+                            }
+                            return baos.toByteArray().takeIf { it.isNotEmpty() }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+            null
+        }.getOrNull()
     }
 
     internal fun readManifestFromZip(file: File): JSONObject? {
@@ -366,6 +403,7 @@ object Os4DesktopLayoutBackup {
         files: List<String>,
         reason: String? = null,
         contentHash: String? = null,
+        hasPreview: Boolean = false,
     ): JSONObject {
         val grid = buildGridJson(prefs)
         val fileArr = JSONArray()
@@ -376,6 +414,7 @@ object Os4DesktopLayoutBackup {
             put("exported_at", System.currentTimeMillis())
             if (!reason.isNullOrEmpty()) put("reason", reason)
             if (!contentHash.isNullOrEmpty()) put("content_hash", contentHash)
+            if (hasPreview) put("has_preview", true)
             put("grid", grid)
             put("files", fileArr)
         }

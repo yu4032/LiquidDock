@@ -1,6 +1,8 @@
 package com.hellovoid.liquiddock.os4
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -9,6 +11,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class Os4LayoutSnapshotStoreTest {
     @get:Rule
@@ -87,5 +92,30 @@ class Os4LayoutSnapshotStoreTest {
         assertEquals(1, Os4LayoutSnapshotStore.clampMaxCount(0))
         assertEquals(10, Os4LayoutSnapshotStore.clampMaxCount(10))
         assertEquals(50, Os4LayoutSnapshotStore.clampMaxCount(100))
+    }
+
+    @Test
+    fun readPreviewFromZipRoundTripsOptionalPreviewEntry() {
+        val previewBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 42, 7)
+
+        val withPreview = File(tempFolder.root, "with_preview.zip")
+        ZipOutputStream(FileOutputStream(withPreview)).use { zos ->
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write("""{"has_preview":true}""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry(Os4DesktopLayoutBackup.PREVIEW_ENTRY_NAME))
+            zos.write(previewBytes)
+            zos.closeEntry()
+        }
+        assertArrayEquals(previewBytes, Os4DesktopLayoutBackup.readPreviewFromZip(withPreview))
+
+        val withoutPreview = File(tempFolder.root, "without_preview.zip")
+        ZipOutputStream(FileOutputStream(withoutPreview)).use { zos ->
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write("""{"has_preview":false}""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        assertNull(Os4DesktopLayoutBackup.readPreviewFromZip(withoutPreview))
+        assertFalse(Os4DesktopLayoutBackup.isAllowedEntryName(Os4DesktopLayoutBackup.PREVIEW_ENTRY_NAME))
     }
 }
