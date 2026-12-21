@@ -212,7 +212,8 @@ __attribute__((used)) static void ld_observe_native_glass(struct ld_dart_context
         if(ld_hyper_engine_locate(&eng) && eng.elf_base==base) {
             uint32_t pat[8];
             memcpy(pat,ld_native_glass_engine_words,sizeof pat);
-            hit=ld_he_resolve_unique(&eng,LD_NATIVE_GLASS_ENGINE_VADDR,pat,NULL,8);
+            hit=ld_he_resolve_sym_or_unique(&eng,"_ZN8impeller6Canvas17DrawHyperMaterialE",
+                                            LD_NATIVE_GLASS_ENGINE_VADDR,pat,NULL,8);
         }
         if(!hit) return;
         __atomic_store_n(&verified_base,base,__ATOMIC_RELEASE);
@@ -287,8 +288,8 @@ __attribute__((used)) static void ld_observe_popup_blur_v2(struct ld_dart_contex
      * so keep passWindowBlur (+0x38=1) to sample behind-window SurfaceFlinger content. */
     int32_t live_rate = -1;
     memcpy((uint8_t *)next.ptr + 0x34u, &live_rate, sizeof(live_rate));
-    ld_popup_set_window_mode((uint8_t *)next.ptr + 0x38u,
-            __atomic_load_n(&g_ws_mode_hint_value, __ATOMIC_ACQUIRE));
+    int ws_mode = __atomic_load_n(&g_ws_mode_hint_value, __ATOMIC_ACQUIRE);
+    ld_popup_set_window_mode((uint8_t *)next.ptr + 0x38u, ws_mode);
     int32_t zero_gid = 0;
     memcpy((uint8_t *)next.ptr + 0x12cu, &zero_gid, sizeof(zero_gid));
     ld_glass_filter_scope_put((uintptr_t)next.ptr, LD_GLASS_SCOPE_POPUP);
@@ -299,8 +300,9 @@ __attribute__((used)) static void ld_observe_popup_blur_v2(struct ld_dart_contex
     if (old_ctrl) ld_cpp_shared_ctrl_release(old_ctrl);
     static unsigned swapped;
     if (__atomic_fetch_add(&swapped, 1u, __ATOMIC_RELAXED) < 12u) {
-        ld_blog("popup glass: swapped __initBlurV2 holder=%p -> DlGlassImageFilter=%p (sx=%.6f)",
-                (void *)holder, next.ptr, sx);
+        uint8_t pwb = *((const uint8_t *)next.ptr + 0x38u);
+        ld_blog("popup glass: swapped __initBlurV2 holder=%p -> DlGlassImageFilter=%p (sx=%.6f ws_mode=%d passWindowBlur=%u)",
+                (void *)holder, next.ptr, sx, ws_mode, (unsigned)pwb);
     }
 }
 #ifndef LD_GLASS_FILTER_NO_BRIDGE

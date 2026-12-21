@@ -435,6 +435,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                                   (float)g_home_options.prismal.widget_corner,
                                   (float)g_home_options.prismal.small_folder_corner);
     ld_glass_filter_hook_install(api);
+    ld_he_release_debugdata_cache();
     ld_home_margins_install(api,&lib);
     ld_folder_layout_sync_install(api,&lib);
     ld_folder_open_fix_install(api,&lib);
@@ -987,6 +988,7 @@ static void on_library_loaded(const char *name, void *handle)
                                           (float)g_home_options.prismal.widget_corner,
                                           (float)g_home_options.prismal.small_folder_corner);
             ld_glass_filter_hook_install(g_api);
+            ld_he_release_debugdata_cache();
             pthread_mutex_unlock(&g_install_lock);
         }
         else if(!strcmp(base,"librust_maml_sdk.so")) {

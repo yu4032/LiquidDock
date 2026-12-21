@@ -256,6 +256,34 @@ __attribute__((used,naked)) static void repl_os4_shortcut_blur_params(void)
     );
 }
 
+/* Epilogue-tail hook on BlurLayerParams.getShortcutShowParams (the 16 bytes
+ * ending at `mov x15, x29; ldp x29, x30, [x15], #0x10; ret`). Avoids Dobby's
+ * 16-byte prologue trampoline clobbering x17 across `add x17, x27, ...` at +0x0c.
+ * Preserves x0 and d0 (pending stur d0, [x0, #0x27]); scales [x0, #7] (blurRadius)
+ * using d1/d2/d3 before tail-branching to g_orig_shortcut_blur_params. */
+__attribute__((used,naked)) static void repl_os4_shortcut_blur_params_ep(void)
+{
+    __asm__ volatile(
+        "cbz x0, 1f\n"
+        "adrp x9, g_os4_shortcut_blur_percent\n"
+        "add x9, x9, :lo12:g_os4_shortcut_blur_percent\n"
+        "ldar w9, [x9]\n"
+        "cmp w9, #100\n"
+        "b.hs 1f\n"
+        "ldur d1, [x0, #7]\n"
+        "ucvtf d2, w9\n"
+        "mov w10, #100\n"
+        "ucvtf d3, w10\n"
+        "fdiv d2, d2, d3\n"
+        "fmul d1, d1, d2\n"
+        "stur d1, [x0, #7]\n"
+        "1: adrp x16, g_orig_shortcut_blur_params\n"
+        "add x16, x16, :lo12:g_orig_shortcut_blur_params\n"
+        "ldr x16, [x16]\n"
+        "br x16\n"
+    );
+}
+
 /* BlurUtilities.getShortcutMenuBlurRadiusPx returns double blurRadius in d0.
  * When shortcut_popup_glass is enabled and Prismal is active, encode an exact
  * IEEE-754 fractional marker (+95/256 = 0.37109375, hex 0x3fd7c00000000000)

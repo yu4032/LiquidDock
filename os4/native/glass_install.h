@@ -106,10 +106,42 @@ static void ld_install_os4_recents_blur(const struct native_api *api, const ld_l
                 g_home_options.folder_blur_vaddr, g_home_options.folder_blur_size,
                 (void *)repl_os4_folder_blur_radius, &g_orig_folder_blur_radius, "folder blur gate");
     }
-    if (g_home_options.shortcut_blur_target_count >= 1) {
-        ld_install_os4_recents_blur_one(api, lib,
-                g_home_options.shortcut_blur_vaddr[0], g_home_options.shortcut_blur_size[0],
-                (void *)repl_os4_shortcut_blur_params, &g_orig_shortcut_blur_params, "shortcut params blur gate");
+    if (g_home_options.shortcut_blur_target_count >= 1 && !g_orig_shortcut_blur_params) {
+        int ep_installed = 0;
+        uintptr_t fn = 0;
+        size_t sz = g_home_options.shortcut_blur_size[0];
+        if (ld_vaddr_to_runtime(lib, g_home_options.shortcut_blur_vaddr[0], &fn) &&
+            fn && sz >= 0x20u && sz <= 0x400u && executable_range(fn, sz)) {
+            uint32_t words[256];
+            size_t n = sz / 4u;
+            if (n > 256u) n = 256u;
+            if (ld_read_heap(fn, words, n * 4u)) {
+                for (size_t i = 1u; i + 2u < n; i++) {
+                    if (words[i] == 0xaa1d03efu &&
+                        words[i + 1u] == 0xa8c179fdu &&
+                        words[i + 2u] == 0xd65f03c0u) {
+                        uintptr_t site = fn + (uintptr_t)(i - 1u) * 4u;
+                        if (ld_hook_site_safe(site, "shortcut_blur_params_ep")) {
+                            int rc = api->hook((void *)site,
+                                               (void *)repl_os4_shortcut_blur_params_ep,
+                                               &g_orig_shortcut_blur_params);
+                            if (rc == 0 && g_orig_shortcut_blur_params &&
+                                ld_pin_code_pages_soft(site, 16u)) {
+                                ep_installed = 1;
+                                ld_blog("OS4 shortcut params blur epilogue gate installed at %p (+0x%zx)",
+                                        (void *)site, (size_t)(site - fn));
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if (!ep_installed) {
+            ld_install_os4_recents_blur_one(api, lib,
+                    g_home_options.shortcut_blur_vaddr[0], g_home_options.shortcut_blur_size[0],
+                    (void *)repl_os4_shortcut_blur_params, &g_orig_shortcut_blur_params, "shortcut params blur gate");
+        }
     }
     if (g_home_options.shortcut_blur_target_count >= 2) {
         ld_install_os4_recents_blur_one(api, lib,

@@ -149,15 +149,16 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
     if ((unwrap_installed && acq_installed) || !api || !api->hook ||
         (!g_home_options.glass_enabled && !g_home_options.soft_glass_enabled &&
          !__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) return;
-    ld_lib_info lib = {0};
-    if (!ld_resolve_so("libhyper_os_flutter.so", &lib) || !lib.elf_base) return;
-    g_glass_eng_base = lib.elf_base;
+    struct ld_hyper_engine_info eng;
+    if (!ld_hyper_engine_locate(&eng)) return;
+    g_glass_eng_base = eng.elf_base;
     if (!unwrap_installed) {
         static const uint32_t pat[8] = {
             0xa9bd5ffeu, 0xa90157f6u, 0xa9024ff4u, 0x2a0103f3u,
             0xaa0003f4u, 0xaa1f03e0u, 0xb4000ad4u, 0x7100427fu,
         };
-        uintptr_t target = ld_find_aot_pattern(&lib, 0xc42840u, pat, 8);
+        uintptr_t target = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller6Canvas15FindGlassFilterE",
+                                                       0xc42840u, pat, NULL, 8);
         if (!target) {
             ld_blog("glass Unwrap pattern not found");
         } else {
@@ -165,7 +166,8 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             if (api->hook((void *)target, (void *)ld_unwrap_glass_hook, &backup) == 0 && backup) {
                 g_orig_unwrap_glass = (void *(*)(void *, int))backup;
                 unwrap_installed = true;
-                ld_blog("glass Unwrap hook installed at %p", (void *)target);
+                ld_blog("glass Unwrap hook installed at %p (off=0x%lx)",
+                        (void *)target, (unsigned long)(target - eng.elf_base));
             } else {
                 ld_blog("glass Unwrap hook failed");
             }
@@ -176,7 +178,8 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             0x6db63befu, 0x6d0133edu, 0x6d022bebu, 0x6d0323e9u,
             0xa9047bfdu, 0xa9056ffcu, 0xa90667fau, 0xa9075ff8u,
         };
-        uintptr_t acq = ld_find_aot_pattern(&lib, 0xc45964u, pat_acq, 8);
+        uintptr_t acq = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller6Canvas24AcquireGlassBlurTexturesE",
+                                                    0xc45964u, pat_acq, NULL, 8);
         if (!acq) {
             ld_blog("glass AcquireBlur pattern not found");
         } else {
@@ -184,7 +187,8 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             if (api->hook((void *)acq, (void *)ld_acquire_blur_hook, &abak) == 0 && abak) {
                 g_orig_acquire_blur = (bool (*)(void *, void *, void *, void *, void *, void *, int, float))abak;
                 acq_installed = true;
-                ld_blog("glass AcquireBlur hook installed at %p", (void *)acq);
+                ld_blog("glass AcquireBlur hook installed at %p (off=0x%lx)",
+                        (void *)acq, (unsigned long)(acq - eng.elf_base));
             } else {
                 ld_blog("glass AcquireBlur hook failed");
             }

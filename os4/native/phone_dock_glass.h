@@ -600,83 +600,251 @@ __attribute__((used)) static void ld_pd_wire_and_prepend(
     }
 }
 
+struct ld_pd_stack_frame {
+    struct ld_pd_pill_params params;
+    struct ld_pd_pill_objs objs;
+    uintptr_t saved_x15;
+    uintptr_t saved_constraints;
+    uintptr_t ret_stack;
+    uintptr_t saved_csp;
+    uintptr_t saved_x19;
+    uintptr_t saved_x20;
+    uintptr_t saved_x29;
+    uintptr_t saved_x30;
+    uint32_t alloc_stage;
+};
+
+struct ld_pd_alloc_next {
+    uintptr_t fn;
+    uintptr_t saved_csp;
+    uintptr_t saved_x15;
+};
+
+struct ld_pd_leave_out {
+    uintptr_t ret_stack;
+    uintptr_t saved_x15;
+    uintptr_t saved_csp;
+    uintptr_t saved_x19;
+    uintptr_t saved_x20;
+    uintptr_t saved_x29;
+    uintptr_t saved_x30;
+};
+
+_Static_assert(__builtin_offsetof(struct ld_pd_alloc_next, fn) == 0, "alloc_next.fn");
+_Static_assert(__builtin_offsetof(struct ld_pd_alloc_next, saved_csp) == 8, "alloc_next.saved_csp");
+_Static_assert(__builtin_offsetof(struct ld_pd_alloc_next, saved_x15) == 16, "alloc_next.saved_x15");
+_Static_assert(__builtin_offsetof(struct ld_pd_leave_out, ret_stack) == 0, "leave_out.ret_stack");
+_Static_assert(__builtin_offsetof(struct ld_pd_leave_out, saved_x15) == 8, "leave_out.saved_x15");
+_Static_assert(__builtin_offsetof(struct ld_pd_leave_out, saved_csp) == 16, "leave_out.saved_csp");
+_Static_assert(__builtin_offsetof(struct ld_pd_leave_out, saved_x19) == 24, "leave_out.saved_x19");
+_Static_assert(__builtin_offsetof(struct ld_pd_leave_out, saved_x20) == 32, "leave_out.saved_x20");
+_Static_assert(__builtin_offsetof(struct ld_pd_leave_out, saved_x29) == 40, "leave_out.saved_x29");
+_Static_assert(__builtin_offsetof(struct ld_pd_leave_out, saved_x30) == 48, "leave_out.saved_x30");
+
+enum { LD_PD_STACK_MAX = 8 };
+static __thread struct ld_pd_stack_frame g_pd_frames[LD_PD_STACK_MAX];
+static __thread struct ld_pd_stack_frame g_pd_frame_overflow;
+static __thread uint32_t g_pd_frame_depth;
+
+static inline struct ld_pd_stack_frame *ld_pd_top_frame(void) {
+    uint32_t d = g_pd_frame_depth;
+    if (d == 0u) return NULL;
+    uint32_t idx = d - 1u;
+    return (idx < LD_PD_STACK_MAX) ? &g_pd_frames[idx] : &g_pd_frame_overflow;
+}
+
+__attribute__((used, noinline)) static void ld_pd_enter(
+    uintptr_t orig_csp, uintptr_t orig_x15,
+    uintptr_t x19, uintptr_t x20, uintptr_t x29, uintptr_t x30)
+{
+    uint32_t d = g_pd_frame_depth;
+    struct ld_pd_stack_frame *f = (d < LD_PD_STACK_MAX) ? &g_pd_frames[d] : &g_pd_frame_overflow;
+    memset(f, 0, sizeof(*f));
+    g_pd_frame_depth = d + 1u;
+    f->saved_csp = orig_csp;
+    f->saved_x15 = orig_x15;
+    f->saved_x19 = x19;
+    f->saved_x20 = x20;
+    f->saved_x29 = x29;
+    f->saved_x30 = x30;
+    (void)ld_read_heap(orig_x15, &f->saved_constraints, sizeof(f->saved_constraints));
+}
+
+__attribute__((used, noinline)) static int ld_pd_post_orig(
+    uintptr_t ret_stack, uintptr_t cur_x15,
+    uintptr_t thr, uintptr_t pp, uintptr_t heap_base,
+    struct ld_pd_alloc_next *next)
+{
+    struct ld_pd_stack_frame *f = ld_pd_top_frame();
+    if (!f || !next) return 0;
+    f->ret_stack = ret_stack;
+    f->saved_x15 = cur_x15;
+    if (!ld_pd_prepare_pill(ret_stack, f->saved_constraints, thr, pp, heap_base, &f->params)) {
+        return 0;
+    }
+    f->alloc_stage = 1u;
+    next->fn = f->params.alloc_glass;
+    next->saved_csp = f->saved_csp;
+    next->saved_x15 = f->saved_x15;
+    return 1;
+}
+
+__attribute__((used, noinline)) static void ld_pd_alloc_advance(
+    uintptr_t obj, uintptr_t cur_x15, struct ld_pd_alloc_next *next)
+{
+    struct ld_pd_stack_frame *f = ld_pd_top_frame();
+    if (!f || !next) {
+        if (next) memset(next, 0, sizeof(*next));
+        return;
+    }
+    f->saved_x15 = cur_x15;
+    uint32_t next_stage = 0u;
+    uintptr_t next_fn = 0u;
+    switch (f->alloc_stage) {
+    case 1u:
+        f->objs.glass = obj;
+        if (f->params.alloc_double) {
+            next_stage = 2u;
+            next_fn = f->params.alloc_double;
+        } else {
+            next_stage = 5u;
+            next_fn = f->params.alloc_pos;
+        }
+        break;
+    case 2u:
+        f->objs.horiz_box = obj;
+        next_stage = 3u;
+        next_fn = f->params.alloc_double;
+        break;
+    case 3u:
+        f->objs.bottom_box = obj;
+        next_stage = 4u;
+        next_fn = f->params.alloc_double;
+        break;
+    case 4u:
+        f->objs.height_box = obj;
+        next_stage = 5u;
+        next_fn = f->params.alloc_pos;
+        break;
+    case 5u:
+        f->objs.pos = obj;
+        if (f->params.alloc_unlock) {
+            next_stage = 6u;
+            next_fn = f->params.alloc_unlock;
+        }
+        break;
+    case 6u:
+        f->objs.unlock = obj;
+        break;
+    default:
+        break;
+    }
+    f->alloc_stage = next_stage;
+    next->fn = next_fn;
+    next->saved_csp = f->saved_csp;
+    next->saved_x15 = f->saved_x15;
+}
+
+__attribute__((used, noinline)) static void ld_pd_finish_wire(
+    uintptr_t heap_base, uintptr_t thr, uintptr_t null_obj)
+{
+    struct ld_pd_stack_frame *f = ld_pd_top_frame();
+    if (!f) return;
+    ld_pd_wire_and_prepend(f->ret_stack, heap_base, &f->objs, &f->params, thr, null_obj);
+}
+
+__attribute__((used, noinline)) static void ld_pd_leave(struct ld_pd_leave_out *out)
+{
+    uint32_t d = g_pd_frame_depth;
+    if (d == 0u || !out) {
+        if (out) memset(out, 0, sizeof(*out));
+        return;
+    }
+    d -= 1u;
+    g_pd_frame_depth = d;
+    struct ld_pd_stack_frame *f = (d < LD_PD_STACK_MAX) ? &g_pd_frames[d] : &g_pd_frame_overflow;
+    out->ret_stack = f->ret_stack;
+    out->saved_x15 = f->saved_x15;
+    out->saved_csp = f->saved_csp;
+    out->saved_x19 = f->saved_x19;
+    out->saved_x20 = f->saved_x20;
+    out->saved_x29 = f->saved_x29;
+    out->saved_x30 = f->saved_x30;
+}
+
+/* Keep all cross-call state in TLS (never hardware sp, which Bionic MADV_DONTNEED
+ * stack trimming can zero at stack_base+0x1b000 on 1.ui) and keep x15 untouched
+ * across g_orig_pd_hotseat_stack so [x15, #0] remains the Dart constraints arg. */
 __attribute__((naked)) static void repl_pd_hotseat_stack(void) {
-    /* Stack layout on native sp (192 bytes = 0xc0):
-     *   [sp, #0x00..0x4f]: struct ld_pd_pill_params (80 bytes)
-     *     +0x28: alloc_glass, +0x30: alloc_double, +0x38: alloc_pos, +0x40: alloc_unlock
-     *   [sp, #0x50..0x7f]: struct ld_pd_pill_objs   (48 bytes)
-     *   [sp, #0x80]: saved x15 (Dart SP)
-     *   [sp, #0x88]: saved constraints
-     *   [sp, #0x90]: saved Stack (ret x0)
-     *   [sp, #0xa0]: saved x19, x20
-     *   [sp, #0xb0]: saved x29, x30
-     */
     __asm__ volatile(
-        "sub sp, sp, #0xc0\n"
-        "stp x29, x30, [sp, #0xb0]\n"
-        "stp x19, x20, [sp, #0xa0]\n"
-        "ldr x19, [x15, #0x0]\n"
-        "str x19, [sp, #0x88]\n"
+        "mov x16, sp\n"
+        "sub x17, x15, #512\n"
+        "and x17, x17, #0xfffffffffffffff0\n"
+        "mov sp, x17\n"
+        "stp x0, x1, [sp, #0]\n"
+        "stp x2, x3, [sp, #16]\n"
+        "stp x4, x5, [sp, #32]\n"
+        "stp x6, x7, [sp, #48]\n"
+        "stp x15, x16, [sp, #64]\n"
+        "stp x19, x20, [sp, #80]\n"
+        "stp x29, x30, [sp, #96]\n"
+        "mov x0, x16\n"
+        "mov x1, x15\n"
+        "mov x2, x19\n"
+        "mov x3, x20\n"
+        "mov x4, x29\n"
+        "mov x5, x30\n"
+        "bl ld_pd_enter\n"
+        "ldp x0, x1, [sp, #0]\n"
+        "ldp x2, x3, [sp, #16]\n"
+        "ldp x4, x5, [sp, #32]\n"
+        "ldp x6, x7, [sp, #48]\n"
+        "ldp x15, x16, [sp, #64]\n"
+        "ldp x19, x20, [sp, #80]\n"
+        "ldr x29, [sp, #96]\n"
+        "mov sp, x16\n"
         "adrp x16, g_orig_pd_hotseat_stack\n"
         "ldr x16, [x16, :lo12:g_orig_pd_hotseat_stack]\n"
         "blr x16\n"
-        "str x0, [sp, #0x90]\n"
-        "str x15, [sp, #0x80]\n"
-        "ldr x1, [sp, #0x88]\n"
+        "sub x17, x15, #512\n"
+        "and x17, x17, #0xfffffffffffffff0\n"
+        "mov sp, x17\n"
+        "mov x1, x15\n"
         "mov x2, x26\n"
         "mov x3, x27\n"
         "mov x4, x28\n"
         "mov x5, sp\n"
-        "bl ld_pd_prepare_pill\n"
+        "bl ld_pd_post_orig\n"
         "cbz w0, 1f\n"
-        "ldr x15, [sp, #0x80]\n"
-        "mov x1, x22\n"
-        "ldr x16, [sp, #0x28]\n" /* alloc_glass */
-        "blr x16\n"
-        "str x0, [sp, #0x50]\n"
-        "ldr x16, [sp, #0x30]\n" /* alloc_double (optional) */
-        "cbz x16, 2f\n"
-        "blr x16\n"
-        "str x0, [sp, #0x58]\n"
-        "ldr x16, [sp, #0x30]\n"
-        "blr x16\n"
-        "str x0, [sp, #0x60]\n"
-        "ldr x16, [sp, #0x30]\n"
-        "blr x16\n"
-        "str x0, [sp, #0x68]\n"
-        "b 3f\n"
         "2:\n"
-        "str xzr, [sp, #0x58]\n"
-        "str xzr, [sp, #0x60]\n"
-        "str xzr, [sp, #0x68]\n"
+        "ldr x16, [sp, #0]\n"
+        "ldr x17, [sp, #8]\n"
+        "ldr x15, [sp, #16]\n"
+        "cbz x16, 3f\n"
+        "mov sp, x17\n"
+        "mov x1, x22\n"
+        "blr x16\n"
+        "sub x17, x15, #512\n"
+        "and x17, x17, #0xfffffffffffffff0\n"
+        "mov sp, x17\n"
+        "mov x1, x15\n"
+        "mov x2, sp\n"
+        "bl ld_pd_alloc_advance\n"
+        "b 2b\n"
         "3:\n"
-        "mov x1, x22\n"
-        "ldr x16, [sp, #0x38]\n" /* alloc_pos */
-        "blr x16\n"
-        "str x0, [sp, #0x70]\n"
-        "ldr x16, [sp, #0x40]\n" /* alloc_unlock (optional) */
-        "cbz x16, 4f\n"
-        "mov x1, x22\n"
-        "blr x16\n"
-        "str x0, [sp, #0x78]\n"
-        "b 5f\n"
-        "4:\n"
-        "str xzr, [sp, #0x78]\n"
-        "5:\n"
-        "str x15, [sp, #0x80]\n"
-        "ldr x0, [sp, #0x90]\n"
-        "mov x1, x28\n"
-        "add x2, sp, #0x50\n"
-        "mov x3, sp\n"
-        "mov x4, x26\n"
-        "mov x5, x22\n"
-        "bl ld_pd_wire_and_prepend\n"
+        "mov x0, x28\n"
+        "mov x1, x26\n"
+        "mov x2, x22\n"
+        "bl ld_pd_finish_wire\n"
         "1:\n"
-        "ldr x15, [sp, #0x80]\n"
-        "ldr x0, [sp, #0x90]\n"
-        "ldp x19, x20, [sp, #0xa0]\n"
-        "ldp x29, x30, [sp, #0xb0]\n"
-        "add sp, sp, #0xc0\n"
+        "mov x0, sp\n"
+        "bl ld_pd_leave\n"
+        "ldr x0, [sp, #0]\n"
+        "ldr x15, [sp, #8]\n"
+        "ldr x16, [sp, #16]\n"
+        "ldp x19, x20, [sp, #24]\n"
+        "ldp x29, x30, [sp, #40]\n"
+        "mov sp, x16\n"
         "ret\n"
     );
 }
@@ -693,26 +861,22 @@ __attribute__((used)) static double ld_pd_adjust_pos_x(double x, int64_t count, 
     return isfinite(shifted) ? shifted : x;
 }
 
-__attribute__((naked)) static void repl_pd_calc_pos_x(void) {
-    __asm__ volatile(
-        "sub sp, sp, #0x30\n"
-        "stp x29, x30, [sp, #0x20]\n"
-        "stp x2, x3, [sp, #0x10]\n"
-        "adrp x16, g_orig_pd_calc_pos_x\n"
-        "ldr x16, [x16, :lo12:g_orig_pd_calc_pos_x]\n"
-        "blr x16\n"
-        "str x15, [sp, #0x00]\n"
-        "ldp x0, x1, [sp, #0x10]\n"
-        "bl ld_pd_adjust_pos_x\n"
-        "ldr x15, [sp, #0x00]\n"
-        "ldp x29, x30, [sp, #0x20]\n"
-        "add sp, sp, #0x30\n"
-        "ret\n"
-    );
+__attribute__((used)) static void ld_pd_post_calc_pos_x(struct ld_ws_ctx *c) {
+    double x = 0.0;
+    memcpy(&x, &c->ret_d0, sizeof(x));
+    double out = ld_pd_adjust_pos_x(x, (int64_t)c->x[2], (int64_t)c->x[3]);
+    memcpy(&c->ret_d0, &out, sizeof(out));
 }
+
+LD_WS_POST_OBSERVER(repl_pd_calc_pos_x, ld_pd_post_calc_pos_x, g_orig_pd_calc_pos_x)
 
 static void ld_install_phone_dock_glass(const struct native_api *api, const ld_lib_info *lib) {
     if (!api || !api->hook || !lib) return;
+    if (g_home_options.phone_dock_targets_present) {
+        int expected_ws = -1;
+        __atomic_compare_exchange_n(&g_ws_mode_hint_value, &expected_ws, 0,
+                                    0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    }
     if (!g_home_options.phone_dock_glass && !g_home_options.dock.enabled) return;
     if (!g_home_options.phone_dock_targets_present) {
         ld_blog("phone_dock_glass: targets not resolved, skipped");

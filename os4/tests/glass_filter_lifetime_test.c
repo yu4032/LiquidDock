@@ -119,6 +119,8 @@ int main(int argc, char **argv) {
     (void)ld_glass_superellipse_install;
     (void)ld_he_resolve_near;
     (void)ld_prepare_native_glass;
+    (void)ld_resolve_so;
+    (void)ld_find_aot_pattern;
     if (argc == 1 || !strcmp(argv[1], "widget")) test_widget();
     if (argc == 1 || !strcmp(argv[1], "scope")) test_scope();
     if (argc == 1 || !strcmp(argv[1], "draw")) test_draw_scope();
