@@ -410,7 +410,7 @@ private fun LiquidDockSettings(
                     )
                     Page.LayoutHub -> HubPage(
                         padding,
-                        "主屏幕、Dock、工作台与多任务布局",
+                        "手机桌面 Dock 玻璃背景与几何布局",
                         layoutEntries,
                         ::navigateTo,
                     )
@@ -601,6 +601,7 @@ private fun HomePage(
     open: (Page) -> Unit,
     onRestartLauncher: () -> Unit,
 ) {
+    val availability = LocalSettingsAvailability.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -645,13 +646,13 @@ private fun HomePage(
                         "workstation" -> Page.Workstation
                         else -> null
                     }
-                    if (target != null) open(target)
+                    if (target != null && availability.allows(target)) open(target)
                 },
                 modifier = Modifier.padding(horizontal = 14.dp),
             )
         }
         item { ModernSectionLabel("快捷入口") }
-        overviewEntries.forEach { entry ->
+        overviewEntries.filter { availability.allows(it.page) }.forEach { entry ->
             item {
                 ModernFeatureCard(
                     title = stringResource(entry.titleRes),
@@ -692,6 +693,7 @@ internal fun HubPage(
     entries: List<HubEntry>,
     open: (Page) -> Unit,
 ) {
+    val availability = LocalSettingsAvailability.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -701,7 +703,7 @@ internal fun HubPage(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item { PageHeader("", summary) }
-        entries.forEach { entry ->
+        entries.filter { availability.allows(it.page) }.forEach { entry ->
             item {
                 ModernFeatureCard(
                     title = stringResource(entry.titleRes),
@@ -743,12 +745,6 @@ private fun MoreHubPage(
                     },
                     title = "安全模式",
                     summary = "开启后下次重启桌面将跳过全部 Native Hook；关闭并重启桌面恢复正常",
-                )
-                ArrowPreference(
-                    title = "清空工作台全部应用数据库",
-                    summary = "清除工作台 AllApps 数据库与布局缓存并重启桌面（不影响普通模式桌面）",
-                    enabled = !clearingWsAllApps,
-                    onClick = { confirmClearWsAllApps = true },
                 )
             }
         }

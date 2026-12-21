@@ -11,18 +11,16 @@ class SettingsAvailabilityTest {
 
     @Test fun os4PortPagesAreNavigableForTestingWithoutBeingMarkedReady() {
         val testing = listOf(
-            Page.Grid, Page.IconSize, Page.GridBasics, Page.GridLandscape, Page.GridPortrait,
             Page.Dock, Page.DockGeometry,
-            Page.Divider,
             Page.SoftGlass, Page.SoftGlassMaterial,
             Page.SoftGlassColor, Page.SoftGlassLighting,
             Page.SoftGlassComponents,
             Page.SoftGlassDock, Page.SoftGlassIcons, Page.SoftGlassWidgets, Page.SoftGlassLargeFolder,
             Page.WidgetComponents,
             Page.GlassIcons, Page.GlassWidgets, Page.GlassFolders,
+            Page.PopupGlassAll,
             Page.IconEdge,
             Page.Recents,
-            Page.WorkstationDock, Page.WorkstationDesktop, Page.WorkstationAppsLandscape, Page.WorkstationAppsPortrait,
         )
         testing.forEach {
             assertEquals("OS4 test route ${it.name}", PagePortState.TESTING, os4.status(it))
@@ -32,6 +30,11 @@ class SettingsAvailabilityTest {
 
     @Test fun unrelatedLauncherFeaturesStillGrayOut() {
         val grayedOut = setOf(
+            Page.Grid, Page.IconSize, Page.GridBasics, Page.GridLandscape, Page.GridPortrait,
+            Page.Divider,
+            Page.Workstation, Page.WorkstationDock, Page.WorkstationDesktop,
+            Page.WorkstationAppsLandscape, Page.WorkstationAppsPortrait,
+            Page.GlassMenus, Page.HandleMenuCustomization, Page.HandleMenuAll, Page.HandleMenuEdge,
             Page.DockEdge, Page.WidgetEdge, Page.FolderEdge,
         )
         grayedOut.forEach {
@@ -49,8 +52,7 @@ class SettingsAvailabilityTest {
             Page.ThemePalette, Page.Data, Page.About,
             Page.Liquid, Page.LiquidMaterial, Page.LiquidRefraction, Page.LiquidColor,
             Page.LiquidLighting, Page.LiquidShadow, Page.LiquidSampling, Page.GlassEdge,
-            Page.GlassComponents, Page.GlassMenus, Page.SidebarEdge,
-            Page.HandleMenuCustomization, Page.HandleMenuAll, Page.HandleMenuEdge,
+            Page.GlassComponents, Page.SidebarEdge,
             Page.ThirdPartyApps, Page.Gboard, Page.GboardAll, Page.GboardEdge,
             Page.SearchboxEdge, Page.SecurityCenterEdge,
             Page.AnimationSystem,
