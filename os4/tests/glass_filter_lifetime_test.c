@@ -59,16 +59,39 @@ static void test_widget(void) {
     assert(old_filter_reads > 0);
 }
 static void test_scope(void) {
+    unsigned base_active = __atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE);
     _Alignas(8) uint8_t filter[8];
     uintptr_t key = (uintptr_t)filter;
     ld_glass_filter_scope_put(key, LD_GLASS_SCOPE_POPUP);
     assert(ld_glass_filter_scope_lookup(key) == LD_GLASS_SCOPE_POPUP);
+    assert(__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == base_active + 1u);
     ld_glass_filter_scope_put(key, LD_GLASS_SCOPE_GLOBAL);
     assert(ld_glass_filter_scope_lookup(key) == LD_GLASS_SCOPE_GLOBAL);
+    assert(__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == base_active);
     ld_glass_filter_scope_put(key, LD_GLASS_SCOPE_WIDGET);
     assert(ld_glass_filter_scope_lookup(key) == LD_GLASS_SCOPE_WIDGET);
+    ld_glass_filter_scope_erase(key);
+    assert(ld_glass_filter_scope_lookup(key) == LD_GLASS_SCOPE_GLOBAL);
+    assert(__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == base_active);
+
+    /* Repeated put+erase cycles must reuse freed slots without evicting live entries. */
+    _Alignas(8) uint8_t live_filter[8];
+    _Alignas(8) uint8_t temp_filter[8];
+    uintptr_t live_key = (uintptr_t)live_filter;
+    uintptr_t temp_key = (uintptr_t)temp_filter;
+    ld_glass_filter_scope_put(live_key, LD_GLASS_SCOPE_DOCK);
+    for (int i = 0; i < 300; ++i) {
+        ld_glass_filter_scope_put(temp_key + (uintptr_t)(i % 64) * 8u, LD_GLASS_SCOPE_POPUP);
+        ld_glass_filter_scope_erase(temp_key + (uintptr_t)(i % 64) * 8u);
+    }
+    assert(ld_glass_filter_scope_lookup(live_key) == LD_GLASS_SCOPE_DOCK);
+    ld_glass_filter_scope_erase(live_key);
+    assert(__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == base_active);
 }
-static _Alignas(8) uintptr_t render_filter[0x140 / sizeof(uintptr_t)];
+static int noop_destroy_calls;
+static void noop_destroy(void *p) { (void)p; ++noop_destroy_calls; }
+static _Alignas(8) struct { uint8_t ctrl[0x18]; uintptr_t filter[0x140 / sizeof(uintptr_t)]; } render_emplace;
+#define render_filter (render_emplace.filter)
 static void *test_popup_draw(void *self, void *a, void *b, void *c, void *d, void *e,
                              void *f, void *g, float h) {
     (void)self; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
@@ -77,6 +100,14 @@ static void *test_popup_draw(void *self, void *a, void *b, void *c, void *d, voi
     ld_glass_apply_obj(render_filter, 0);
     assert(g_ld_gse_tls_kind == LD_GLASS_KIND_POPUP);
     ld_glass_filter_scope_put(key, LD_GLASS_SCOPE_GLOBAL);
+    ld_glass_apply_obj(render_filter, 0);
+    assert(g_ld_gse_tls_kind == LD_GLASS_KIND_NONE);
+
+    /* Freed emplace control block must erase embedded DlGlassImageFilter before reuse. */
+    ld_glass_filter_scope_put(key, LD_GLASS_SCOPE_POPUP);
+    g_orig_glass_emplace_destroy = noop_destroy;
+    ld_glass_emplace_destroy_hook(render_emplace.ctrl);
+    assert(noop_destroy_calls == 1);
     ld_glass_apply_obj(render_filter, 0);
     assert(g_ld_gse_tls_kind == LD_GLASS_KIND_NONE);
     return NULL;
@@ -119,6 +150,8 @@ int main(int argc, char **argv) {
     (void)ld_glass_superellipse_install;
     (void)ld_he_resolve_near;
     (void)ld_prepare_native_glass;
+    (void)ld_resolve_so;
+    (void)ld_find_aot_pattern;
     if (argc == 1 || !strcmp(argv[1], "widget")) test_widget();
     if (argc == 1 || !strcmp(argv[1], "scope")) test_scope();
     if (argc == 1 || !strcmp(argv[1], "draw")) test_draw_scope();

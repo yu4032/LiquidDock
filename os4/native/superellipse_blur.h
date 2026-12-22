@@ -78,8 +78,20 @@ static void ld_superellipse_blur_install(int enabled)
     if (!enabled && access(LD_SE_BLUR_MARKER, F_OK) != 0) { state = 2; return; }
     struct ld_hyper_engine_info eng;
     if (!ld_hyper_engine_locate(&eng)) return;
-    uintptr_t anchor = ld_he_resolve_unique(&eng, LD_SE_BLUR_PATCH_HINT,
-                                            ld_pat_se_blur, ld_msk_se_blur, 7);
+    uintptr_t anchor = 0;
+    uintptr_t draw_rr = ld_he_resolve_sym_prefix(
+        &eng, "_ZN8impeller6Canvas13DrawRoundRectERKNS_9RoundRectERKNS_5PaintE");
+    if (draw_rr) {
+        uintptr_t hi = (draw_rr + 0x300u < eng.text_end) ? (draw_rr + 0x300u) : eng.text_end;
+        uintptr_t hit = 0;
+        if (ld_he_scan_masked_range(draw_rr, hi, ld_pat_se_blur, ld_msk_se_blur, 7, &hit, 1) == 1) {
+            anchor = hit;
+        }
+    }
+    if (!anchor) {
+        anchor = ld_he_resolve_unique(&eng, LD_SE_BLUR_PATCH_HINT,
+                                      ld_pat_se_blur, ld_msk_se_blur, 7);
+    }
     if (!anchor) {
         state = 2;
         ld_blog("superellipse blur: pattern not found, skipped");

@@ -433,6 +433,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                                   (float)g_home_options.prismal.widget_corner,
                                   (float)g_home_options.prismal.small_folder_corner);
     ld_glass_filter_hook_install(api);
+    ld_he_release_debugdata_cache();
     ld_home_margins_install(api,&lib);
     ld_folder_layout_sync_install(api,&lib);
     ld_folder_open_fix_install(api,&lib);
@@ -934,6 +935,7 @@ static void on_library_loaded(const char *name, void *handle)
             int se_on = (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) && g_home_options.prismal.continuous_corners;
             ld_prismal_glass_install_ex(g_api, g_home_options.glass_enabled,
                                         &g_home_options.prismal);
+            ld_prismal_publish_scoped_opts(&g_home_options.prismal, g_home_options.prismal_scopes);
             int soft_corner_on = !g_home_options.glass_enabled && g_home_options.soft_glass_enabled &&
                                  (g_home_options.large_folder_corner > 0.0 ||
                                   g_home_options.large_folder_2x1_corner > 0.0 ||
@@ -950,6 +952,7 @@ static void on_library_loaded(const char *name, void *handle)
                                           (float)g_home_options.prismal.widget_corner,
                                           (float)g_home_options.prismal.small_folder_corner);
             ld_glass_filter_hook_install(g_api);
+            ld_he_release_debugdata_cache();
             pthread_mutex_unlock(&g_install_lock);
         }
         else if(!strcmp(base,"librust_maml_sdk.so")) {
@@ -1065,6 +1068,7 @@ on_library_loaded_t native_init(struct native_api *api)
     pthread_mutex_lock(&g_install_lock);
     ld_prismal_glass_install_ex(g_api, g_home_options.glass_enabled,
                                 &g_home_options.prismal);
+    ld_prismal_publish_scoped_opts(&g_home_options.prismal, g_home_options.prismal_scopes);
     ld_soft_glass_se_install(g_api, !g_home_options.glass_enabled &&
                                     g_home_options.soft_glass_enabled &&
                                     g_home_options.prismal.continuous_corners);

@@ -4,6 +4,9 @@
  * MiGlassFilterHelper in Canvas::DrawHyperMaterial (icons, folders, dock, widgets). */
 static void *(*g_orig_unwrap_glass)(void *filter, int depth);
 static bool (*g_orig_acquire_blur)(void *canvas, void *filter, void *a2, void *a3, void *a4, void *a5, int w6, float s0);
+static void (*g_orig_glass_emplace_destroy)(void *ctrl);
+static void (*g_orig_glass_dtor_d2)(void *self);
+static void (*g_orig_glass_dtor_d0)(void *self);
 static uintptr_t g_glass_vt_expect;
 static uintptr_t g_glass_eng_base;
 
@@ -142,22 +145,45 @@ static void *ld_unwrap_glass_hook(void *filter, int depth)
     return res;
 }
 
+static void ld_glass_emplace_destroy_hook(void *ctrl)
+{
+    if (ctrl) {
+        ptrdiff_t off = __atomic_load_n(&g_ld_glass_emplace_offset, __ATOMIC_ACQUIRE);
+        ld_glass_filter_scope_erase((uintptr_t)ctrl + (uintptr_t)off);
+    }
+    g_orig_glass_emplace_destroy(ctrl);
+}
+
+static void ld_glass_dtor_d2_hook(void *self)
+{
+    if (self) ld_glass_filter_scope_erase((uintptr_t)self);
+    g_orig_glass_dtor_d2(self);
+}
+
+static void ld_glass_dtor_d0_hook(void *self)
+{
+    if (self) ld_glass_filter_scope_erase((uintptr_t)self);
+    g_orig_glass_dtor_d0(self);
+}
+
 static void ld_glass_filter_hook_install(const struct native_api *api)
 {
     static bool unwrap_installed;
     static bool acq_installed;
-    if ((unwrap_installed && acq_installed) || !api || !api->hook ||
+    static bool destroy_attempted;
+    if ((unwrap_installed && acq_installed && destroy_attempted) || !api || !api->hook ||
         (!g_home_options.glass_enabled && !g_home_options.soft_glass_enabled &&
          !__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) return;
-    ld_lib_info lib = {0};
-    if (!ld_resolve_so("libhyper_os_flutter.so", &lib) || !lib.elf_base) return;
-    g_glass_eng_base = lib.elf_base;
+    struct ld_hyper_engine_info eng;
+    if (!ld_hyper_engine_locate(&eng)) return;
+    g_glass_eng_base = eng.elf_base;
     if (!unwrap_installed) {
         static const uint32_t pat[8] = {
             0xa9bd5ffeu, 0xa90157f6u, 0xa9024ff4u, 0x2a0103f3u,
             0xaa0003f4u, 0xaa1f03e0u, 0xb4000ad4u, 0x7100427fu,
         };
-        uintptr_t target = ld_find_aot_pattern(&lib, 0xc42840u, pat, 8);
+        uintptr_t target = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller6Canvas15FindGlassFilterE",
+                                                       0xc42840u, pat, NULL, 8);
         if (!target) {
             ld_blog("glass Unwrap pattern not found");
         } else {
@@ -165,7 +191,8 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             if (api->hook((void *)target, (void *)ld_unwrap_glass_hook, &backup) == 0 && backup) {
                 g_orig_unwrap_glass = (void *(*)(void *, int))backup;
                 unwrap_installed = true;
-                ld_blog("glass Unwrap hook installed at %p", (void *)target);
+                ld_blog("glass Unwrap hook installed at %p (off=0x%lx)",
+                        (void *)target, (unsigned long)(target - eng.elf_base));
             } else {
                 ld_blog("glass Unwrap hook failed");
             }
@@ -176,7 +203,8 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             0x6db63befu, 0x6d0133edu, 0x6d022bebu, 0x6d0323e9u,
             0xa9047bfdu, 0xa9056ffcu, 0xa90667fau, 0xa9075ff8u,
         };
-        uintptr_t acq = ld_find_aot_pattern(&lib, 0xc45964u, pat_acq, 8);
+        uintptr_t acq = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller6Canvas24AcquireGlassBlurTexturesE",
+                                                    0xc45964u, pat_acq, NULL, 8);
         if (!acq) {
             ld_blog("glass AcquireBlur pattern not found");
         } else {
@@ -184,11 +212,42 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             if (api->hook((void *)acq, (void *)ld_acquire_blur_hook, &abak) == 0 && abak) {
                 g_orig_acquire_blur = (bool (*)(void *, void *, void *, void *, void *, void *, int, float))abak;
                 acq_installed = true;
-                ld_blog("glass AcquireBlur hook installed at %p", (void *)acq);
+                ld_blog("glass AcquireBlur hook installed at %p (off=0x%lx)",
+                        (void *)acq, (unsigned long)(acq - eng.elf_base));
             } else {
                 ld_blog("glass AcquireBlur hook failed");
             }
         }
+    }
+    if (!destroy_attempted) {
+        destroy_attempted = true;
+        int e_rc = -1, d2_rc = -1, d0_rc = -1;
+        uintptr_t emplace_addr = ld_he_resolve_sym_prefix(
+            &eng, "_ZNSt3_fl20__shared_ptr_emplaceIN7flutter18DlGlassImageFilterENS_9allocatorIS2_EEE16__on_zero_sharedEv");
+        uintptr_t d2_addr = ld_he_resolve_sym_prefix(&eng, "_ZN7flutter18DlGlassImageFilterD2Ev");
+        uintptr_t d0_addr = ld_he_resolve_sym_prefix(&eng, "_ZN7flutter18DlGlassImageFilterD0Ev");
+        if (emplace_addr) {
+            void *bak = NULL;
+            if (api->hook((void *)emplace_addr, (void *)ld_glass_emplace_destroy_hook, &bak) == 0 && bak) {
+                g_orig_glass_emplace_destroy = (void (*)(void *))bak;
+                e_rc = 0;
+            }
+        }
+        if (d2_addr) {
+            void *bak = NULL;
+            if (api->hook((void *)d2_addr, (void *)ld_glass_dtor_d2_hook, &bak) == 0 && bak) {
+                g_orig_glass_dtor_d2 = (void (*)(void *))bak;
+                d2_rc = 0;
+            }
+        }
+        if (d0_addr) {
+            void *bak = NULL;
+            if (api->hook((void *)d0_addr, (void *)ld_glass_dtor_d0_hook, &bak) == 0 && bak) {
+                g_orig_glass_dtor_d0 = (void (*)(void *))bak;
+                d0_rc = 0;
+            }
+        }
+        ld_blog("glass destroy hooks installed: emplace=%d d2=%d d0=%d", e_rc, d2_rc, d0_rc);
     }
 }
 #endif

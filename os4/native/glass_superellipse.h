@@ -519,8 +519,10 @@ static void ld_glass_superellipse_install(const struct native_api *api, int enab
     struct ld_hyper_engine_info eng;
     if (!ld_hyper_engine_locate(&eng)) return; /* 引擎未映射，下次再试。 */
 
-    uintptr_t dhm = ld_he_resolve_unique(&eng, LD_GSE_DHM_HINT, ld_gse_pat_dhm, NULL, 16);
-    uintptr_t compute = ld_he_resolve_unique(&eng, LD_GSE_COMPUTE_HINT, ld_gse_pat_compute, NULL, 8);
+    uintptr_t dhm = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller6Canvas17DrawHyperMaterialE",
+                                                LD_GSE_DHM_HINT, ld_gse_pat_dhm, NULL, 16);
+    uintptr_t compute = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller12_GLOBAL__N_125ComputeSuperellipseParamsE",
+                                                    LD_GSE_COMPUTE_HINT, ld_gse_pat_compute, NULL, 8);
     if (!dhm || !compute) {
         state = 2;
         ld_blog("glass superellipse: dynamic resolve failed dhm=%p compute=%p",

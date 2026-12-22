@@ -1769,8 +1769,9 @@ static void ld_soft_glass_se_install(const struct native_api *api, int enabled)
     if (__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)) { state = 2; return; }
     struct ld_hyper_engine_info eng;
     if (!ld_hyper_engine_locate(&eng)) return;
-    uintptr_t pipe_addr = ld_he_resolve_unique(&eng, LD_HINT_PIPELINE_VK_CREATE,
-                                               ld_pg_pat_pipeline_vk_create, NULL, 8);
+    uintptr_t pipe_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller10PipelineVK6CreateE",
+                                                      LD_HINT_PIPELINE_VK_CREATE,
+                                                      ld_pg_pat_pipeline_vk_create, NULL, 8);
     if (!pipe_addr) {
         state = 2;
         ld_blog("soft_glass_se: PipelineVK::Create not found");
@@ -1796,15 +1797,19 @@ static void ld_soft_glass_corner_install(const struct native_api *api, int enabl
     if (__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)) { state = 2; return; }
     struct ld_hyper_engine_info eng;
     if (!ld_hyper_engine_locate(&eng)) return;
-    uintptr_t render_addr = ld_he_resolve_unique(&eng, LD_HINT_GLASS_CONTENTS_RENDER,
-                                                 ld_pg_pat_glass_render, NULL, 16);
-    uintptr_t ubo_addr = ld_he_resolve_unique(&eng, LD_HINT_BIND_UBO,
-                                              ld_pg_pat_bind_ubo, ld_pg_msk_bind_ubo, 8);
-    uintptr_t flush_addr = ld_he_resolve_unique(&eng, LD_HINT_DEVICE_BUF_FLUSH,
-                                                ld_pg_pat_devbuf_flush, NULL, 8);
-    uintptr_t getc_addr = ld_he_resolve_near(&eng, LD_HINT_DEVICE_BUF_GET_CONTENTS,
-                                             flush_addr, 0x400u, 0x200u,
-                                             ld_pg_pat_devbuf_get, ld_pg_msk_devbuf_get, 8);
+    uintptr_t render_addr = ld_he_resolve_sym_or_unique(&eng, "_ZNK8impeller15MiGlassContents6RenderE",
+                                                        LD_HINT_GLASS_CONTENTS_RENDER,
+                                                        ld_pg_pat_glass_render, NULL, 16);
+    uintptr_t ubo_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller27MiGlassV13F16FragmentShader7BindUBOE",
+                                                     LD_HINT_BIND_UBO,
+                                                     ld_pg_pat_bind_ubo, ld_pg_msk_bind_ubo, 8);
+    uintptr_t flush_addr = ld_he_resolve_sym_or_unique(&eng, "_ZNK8impeller14DeviceBufferVK5FlushE",
+                                                       LD_HINT_DEVICE_BUF_FLUSH,
+                                                       ld_pg_pat_devbuf_flush, NULL, 8);
+    uintptr_t getc_addr = ld_he_resolve_sym_or_near(&eng, "_ZNK8impeller14DeviceBufferVK13OnGetContentsE",
+                                                    LD_HINT_DEVICE_BUF_GET_CONTENTS,
+                                                    flush_addr, 0x400u, 0x200u,
+                                                    ld_pg_pat_devbuf_get, ld_pg_msk_devbuf_get, 8);
     if (!render_addr || !ubo_addr || !getc_addr || !flush_addr) {
         state = 2;
         ld_blog("soft_glass_corner: resolve failed render=%p ubo=%p getc=%p flush=%p",
@@ -1873,44 +1878,61 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     if (!ld_hyper_engine_locate(&eng)) return;
     uintptr_t base = eng.elf_base;
 
-    uintptr_t pipe_addr = ld_he_resolve_unique(&eng, LD_HINT_PIPELINE_VK_CREATE,
-                                               ld_pg_pat_pipeline_vk_create, NULL, 8);
-    uintptr_t tint_addr = ld_he_resolve_unique(&eng, LD_HINT_MAKE_TINTED_FROM_BASE,
-                                               ld_pg_pat_make_tinted, NULL, 8);
-    uintptr_t render_addr = ld_he_resolve_unique(&eng, LD_HINT_GLASS_CONTENTS_RENDER,
-                                                 ld_pg_pat_glass_render, NULL, 16);
-    uintptr_t ubo_addr = ld_he_resolve_unique(&eng, LD_HINT_BIND_UBO,
-                                              ld_pg_pat_bind_ubo, ld_pg_msk_bind_ubo, 8);
-    uintptr_t mask_addr = ld_he_resolve_near(&eng, LD_HINT_BIND_U_MASK_TEX,
-                                             ubo_addr, 0x400u, 0x200u,
-                                             ld_pg_pat_bind_mask_tex, ld_pg_msk_bind_mask_tex, 8);
-    uintptr_t flush_addr = ld_he_resolve_unique(&eng, LD_HINT_DEVICE_BUF_FLUSH,
-                                                ld_pg_pat_devbuf_flush, NULL, 8);
-    uintptr_t getc_addr = ld_he_resolve_near(&eng, LD_HINT_DEVICE_BUF_GET_CONTENTS,
-                                             flush_addr, 0x400u, 0x200u,
-                                             ld_pg_pat_devbuf_get, ld_pg_msk_devbuf_get, 8);
-    uintptr_t sc_addr = ld_he_resolve_unique(&eng, LD_HINT_RENDER_PASS_SET_SCISSOR,
-                                             ld_pg_pat_set_scissor, NULL, 8);
+    uintptr_t pipe_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller10PipelineVK6CreateE",
+                                                      LD_HINT_PIPELINE_VK_CREATE,
+                                                      ld_pg_pat_pipeline_vk_create, NULL, 8);
+    uintptr_t tint_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller19MiGlassFilterHelper18MakeTintedFromBaseE",
+                                                      LD_HINT_MAKE_TINTED_FROM_BASE,
+                                                      ld_pg_pat_make_tinted, NULL, 8);
+    uintptr_t render_addr = ld_he_resolve_sym_or_unique(&eng, "_ZNK8impeller15MiGlassContents6RenderE",
+                                                        LD_HINT_GLASS_CONTENTS_RENDER,
+                                                        ld_pg_pat_glass_render, NULL, 16);
+    uintptr_t ubo_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller27MiGlassV13F16FragmentShader7BindUBOE",
+                                                     LD_HINT_BIND_UBO,
+                                                     ld_pg_pat_bind_ubo, ld_pg_msk_bind_ubo, 8);
+    uintptr_t mask_addr = ld_he_resolve_sym_or_near(&eng, "_ZN8impeller27MiGlassV13F16FragmentShader12BindUMaskTexE",
+                                                    LD_HINT_BIND_U_MASK_TEX,
+                                                    ubo_addr, 0x400u, 0x200u,
+                                                    ld_pg_pat_bind_mask_tex, ld_pg_msk_bind_mask_tex, 8);
+    uintptr_t flush_addr = ld_he_resolve_sym_or_unique(&eng, "_ZNK8impeller14DeviceBufferVK5FlushE",
+                                                       LD_HINT_DEVICE_BUF_FLUSH,
+                                                       ld_pg_pat_devbuf_flush, NULL, 8);
+    uintptr_t getc_addr = ld_he_resolve_sym_or_near(&eng, "_ZNK8impeller14DeviceBufferVK13OnGetContentsE",
+                                                    LD_HINT_DEVICE_BUF_GET_CONTENTS,
+                                                    flush_addr, 0x400u, 0x200u,
+                                                    ld_pg_pat_devbuf_get, ld_pg_msk_devbuf_get, 8);
+    uintptr_t sc_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller12RenderPassVK10SetScissorE",
+                                                    LD_HINT_RENDER_PASS_SET_SCISSOR,
+                                                    ld_pg_pat_set_scissor, NULL, 8);
 #if defined(__aarch64__)
-    uintptr_t ct_addr = ld_he_resolve_unique(&eng, LD_HINT_COMPOSE_TEXTURES,
-                                             ld_pg_pat_compose_textures, NULL, 8);
-    uintptr_t sl_addr = ld_he_resolve_unique(&eng, LD_HINT_CANVAS_SAVE_LAYER,
-                                             ld_pg_pat_canvas_savelayer, NULL, 8);
+    uintptr_t ct_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller21MiHyperMaterialEngine15ComposeTexturesE",
+                                                    LD_HINT_COMPOSE_TEXTURES,
+                                                    ld_pg_pat_compose_textures, NULL, 8);
+    uintptr_t sl_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller6Canvas9SaveLayerE",
+                                                    LD_HINT_CANVAS_SAVE_LAYER,
+                                                    ld_pg_pat_canvas_savelayer, NULL, 8);
 #endif
 
     /* MakeBaseBlur & MakeReflectBlur share the same 8-word prologue and identical hook logic. */
     uintptr_t blur_addrs[2] = {0, 0};
-    uintptr_t b_hint0 = base + LD_HINT_MAKE_BASE_BLUR;
-    uintptr_t b_hint1 = base + LD_HINT_MAKE_REFLECT_BLUR;
-    if (b_hint0 >= eng.text_start && b_hint0 + 32u <= eng.text_end &&
-        b_hint1 >= eng.text_start && b_hint1 + 32u <= eng.text_end &&
-        ld_he_match_masked(b_hint0, ld_pg_pat_make_blur, NULL, 8) &&
-        ld_he_match_masked(b_hint1, ld_pg_pat_make_blur, NULL, 8)) {
-        blur_addrs[0] = b_hint0;
-        blur_addrs[1] = b_hint1;
-    } else {
-        ld_he_scan_masked_range(eng.text_start, eng.text_end,
-                                ld_pg_pat_make_blur, NULL, 8, blur_addrs, 2);
+    blur_addrs[0] = ld_he_resolve_sym_prefix(&eng, "_ZN8impeller19MiGlassFilterHelper17MakeBaseBlurImageE");
+    blur_addrs[1] = ld_he_resolve_sym_prefix(&eng, "_ZN8impeller19MiGlassFilterHelper20MakeReflectBlurImageE");
+    if (!blur_addrs[0] || !blur_addrs[1]) {
+        uintptr_t b_hint0 = base + LD_HINT_MAKE_BASE_BLUR;
+        uintptr_t b_hint1 = base + LD_HINT_MAKE_REFLECT_BLUR;
+        if (b_hint0 >= eng.text_start && b_hint0 + 32u <= eng.text_end &&
+            b_hint1 >= eng.text_start && b_hint1 + 32u <= eng.text_end &&
+            ld_he_match_masked(b_hint0, ld_pg_pat_make_blur, NULL, 8) &&
+            ld_he_match_masked(b_hint1, ld_pg_pat_make_blur, NULL, 8)) {
+            if (!blur_addrs[0]) blur_addrs[0] = b_hint0;
+            if (!blur_addrs[1]) blur_addrs[1] = b_hint1;
+        } else {
+            uintptr_t fb[2] = {0, 0};
+            ld_he_scan_masked_range(eng.text_start, eng.text_end,
+                                    ld_pg_pat_make_blur, NULL, 8, fb, 2);
+            if (!blur_addrs[0]) blur_addrs[0] = fb[0];
+            if (!blur_addrs[1]) blur_addrs[1] = fb[1];
+        }
     }
 
     if (getc_addr) g_fn_devbuf_get_contents = (uint8_t *(*)(void *))getc_addr;
