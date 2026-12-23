@@ -145,6 +145,55 @@ static void test_popup(void) {
         assert(popup_reads > 0);
     }
 }
+
+static _Alignas(8) uint8_t trace_folder_filter[0x140];
+static _Alignas(8) uint8_t trace_popup_filter[0x140];
+static int nested_depth;
+static bool test_capture_acquire(void *canvas, void *filter, void *a2, void *a3,
+                                 void *a4, void *a5, int w6, float s0) {
+    (void)canvas; (void)a2; (void)a3; (void)a4; (void)a5; (void)w6; (void)s0;
+    if (filter == trace_popup_filter) {
+        assert(g_tls_in_glass_acquire == LD_GLASS_ACQUIRE_LIVE_POPUP);
+        ++nested_depth;
+        assert(ld_acquire_blur_hook(NULL, trace_folder_filter, NULL, NULL, NULL, NULL, 0, 1.f));
+        --nested_depth;
+        assert(g_tls_in_glass_acquire == LD_GLASS_ACQUIRE_LIVE_POPUP);
+    } else {
+        assert(filter == trace_folder_filter);
+        assert(nested_depth == 1);
+        assert(g_tls_in_glass_acquire == LD_GLASS_ACQUIRE_FOLDER);
+    }
+    return true;
+}
+
+static void test_capture_scope(void) {
+    uintptr_t vt = (uintptr_t)&g_home_options;
+    memcpy(trace_folder_filter, &vt, sizeof vt);
+    memcpy(trace_popup_filter, &vt, sizeof vt);
+    g_glass_vt_expect = vt;
+    g_prismal_glass_active = 1;
+    g_prismal_no_downsample = 0;
+    g_home_options.prismal.disable_stationary_downsample = 0;
+    ld_glass_filter_scope_put((uintptr_t)trace_folder_filter, LD_GLASS_SCOPE_LARGE_FOLDER);
+    ld_glass_filter_scope_put((uintptr_t)trace_popup_filter, LD_GLASS_SCOPE_POPUP);
+    trace_folder_filter[0x38] = 1;
+    trace_popup_filter[0x38] = 1;
+    assert(ld_glass_apply_obj(trace_folder_filter, 1) == LD_GLASS_ACQUIRE_FOLDER);
+    assert(ld_glass_apply_obj(trace_popup_filter, 0) == LD_GLASS_ACQUIRE_NATIVE); /* Workstation */
+    trace_popup_filter[0x38] = 0;
+    assert(ld_glass_apply_obj(trace_popup_filter, 0) == LD_GLASS_ACQUIRE_LIVE_POPUP);
+
+    g_orig_acquire_blur = test_capture_acquire;
+    assert(g_tls_in_glass_acquire == LD_GLASS_ACQUIRE_OUTSIDE);
+    assert(ld_acquire_blur_hook(NULL, trace_popup_filter, NULL, NULL, NULL, NULL, 0, 1.f));
+    assert(g_tls_in_glass_acquire == LD_GLASS_ACQUIRE_OUTSIDE);
+
+    /* Pointer reuse must not allow a freed popup to supply wallpaper to a new filter. */
+    ld_glass_filter_scope_erase((uintptr_t)trace_popup_filter);
+    assert(ld_glass_apply_obj(trace_popup_filter, 0) == LD_GLASS_ACQUIRE_NATIVE);
+    ld_glass_filter_scope_erase((uintptr_t)trace_folder_filter);
+}
+
 int main(int argc, char **argv) {
     (void)ld_glass_filter_hook_install;
     (void)ld_glass_superellipse_install;
@@ -156,5 +205,6 @@ int main(int argc, char **argv) {
     if (argc == 1 || !strcmp(argv[1], "scope")) test_scope();
     if (argc == 1 || !strcmp(argv[1], "draw")) test_draw_scope();
     if (argc == 1 || !strcmp(argv[1], "popup")) test_popup();
+    if (argc == 1 || !strcmp(argv[1], "capture")) test_capture_scope();
     puts("PASS glass_filter_lifetime_test");
 }

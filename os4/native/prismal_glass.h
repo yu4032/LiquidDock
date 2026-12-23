@@ -983,6 +983,23 @@ __attribute__((used)) static int ld_should_elide_icon_savelayer(
     int is_icon_dp = (w >= 40.0f && w <= 110.0f && h >= 40.0f && h <= 110.0f && fabsf(w - h) <= 10.0f);
     int is_icon_px = (w >= 120.0f && w <= 210.0f && h >= 120.0f && h <= 210.0f && fabsf(w - h) <= 12.0f);
     if (!is_icon_dp && !is_icon_px) return 0;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+    /* The raw bounds can be local dp OR pixels. A recorded 2x2 folder
+     * (e.g. 183dp, including its drag/edit scale) overlaps the 120..210px
+     * icon range. Never remove a layer if either interpretation can be
+     * a known large folder; preserve isolation rather than guess the unit. */
+    float density = ld_prismal_get_density();
+    if (ld_gse_matches_recorded_large_folder(w, h) ||
+        (density > 0.1f && ld_gse_matches_recorded_large_folder(w / density, h / density))) {
+        if (g_home_options.debug_logging) {
+            static unsigned preserved_logs;
+            if (__atomic_fetch_add(&preserved_logs, 1u, __ATOMIC_RELAXED) < 16u)
+                ld_blog("prismal SaveLayer preserved folder-compatible bounds: %.1fx%.1f",
+                        (double)w, (double)h);
+        }
+        return 0;
+    }
+#endif
 
     static volatile unsigned elided_logs;
     if (__atomic_fetch_add(&elided_logs, 1u, __ATOMIC_RELAXED) < 6u) {
@@ -1024,6 +1041,8 @@ __attribute__((naked)) static void repl_canvas_savelayer(void)
     );
 }
 
+#endif /* __aarch64__: SaveLayer trampoline */
+
 static __thread ld_sp_t g_tls_cached_wp_tex;
 static __thread void *g_tls_cached_wp_ctx;
 static __thread int g_tls_in_glass_acquire;
@@ -1034,13 +1053,17 @@ __attribute__((used)) static int ld_compose_should_upscale(void)
            __atomic_load_n(&g_prismal_no_downsample, __ATOMIC_RELAXED);
 }
 
-/* Supply the cached wallpaper only for the SAME ContentContext (window) when
- * a live-scene glass pass (e.g. Normal Desktop popup with passWindowBlur=0)
- * passes snap != NULL and wp == NULL. Never resurrect across different windows.
+/* Remember a native wallpaper input, but only an explicitly identified live
+ * popup may consume the fallback. Ordinary folders, icons, and other glass
+ * must use the inputs the engine selected, even within the same ContentContext.
  * Note: in ComposeTextures, x0 is stack-allocated sret; x7 is ContentContext*. */
 __attribute__((used)) static const ld_sp_t *ld_compose_resolve_wp(void *ctx, const ld_sp_t *snap, const ld_sp_t *wp)
 {
     if (!g_tls_in_glass_acquire) return wp;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+    if (g_tls_in_glass_acquire == LD_GLASS_ACQUIRE_FOLDER && g_home_options.debug_logging)
+        ld_gse_note_folder_compose((uintptr_t)ctx, snap && snap->ptr, wp && wp->ptr);
+#endif
     if (wp && wp->ptr) {
         if (wp->ptr != g_tls_cached_wp_tex.ptr || ctx != g_tls_cached_wp_ctx) {
             ld_sp_t old = g_tls_cached_wp_tex;
@@ -1051,12 +1074,14 @@ __attribute__((used)) static const ld_sp_t *ld_compose_resolve_wp(void *ctx, con
         }
         return wp;
     }
-    if (ctx && ctx == g_tls_cached_wp_ctx && snap && snap->ptr && g_tls_cached_wp_tex.ptr) {
+    if (g_tls_in_glass_acquire == LD_GLASS_ACQUIRE_LIVE_POPUP &&
+        ctx && ctx == g_tls_cached_wp_ctx && snap && snap->ptr && g_tls_cached_wp_tex.ptr) {
         return &g_tls_cached_wp_tex;
     }
     return wp;
 }
 
+#if defined(__aarch64__)
 __attribute__((naked)) static void repl_compose_textures(void)
 {
     __asm__ volatile(

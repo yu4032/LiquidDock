@@ -69,7 +69,42 @@ static void test_reload_during_render(void) {
     assert(read_u32(draw_ubo, 0x94u) & 4u);
 }
 
+
+/* A normal folder must not consume the fallback installed for live desktop menus.
+ * Producers can still seed it so the next popup does not lose its wallpaper. */
+static void test_popup_compose_isolation(void) {
+    int context = 1, other = 2, texture = 3, snap_tex = 4;
+    struct { void *vt; int64_t strong, weak; } ctrl = {NULL, 1, 0};
+    ld_sp_t wp = { &texture, (uint8_t *)&ctrl }, snap = { &snap_tex, NULL }, empty = {0};
+    g_prismal_glass_active = 1;
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_NATIVE;
+    assert(ld_compose_resolve_wp(&context, &snap, &wp) == &wp);
+    assert(ctrl.strong == 2); /* cache holds exactly one reference */
+    assert(ld_compose_resolve_wp(&context, &snap, &empty) == &empty);
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_FOLDER;
+    assert(ld_compose_resolve_wp(&context, &snap, &empty) == &empty);
+    g_prismal_no_downsample = 1;
+    assert(ld_compose_should_upscale()); /* source isolation is not a quality change */
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_LIVE_POPUP;
+    const ld_sp_t *cached = ld_compose_resolve_wp(&context, &snap, &empty);
+    assert(cached != &empty && cached->ptr == wp.ptr);
+    assert(ld_compose_resolve_wp(&other, &snap, &empty) == &empty);
+    assert(ld_compose_resolve_wp(&context, &empty, &empty) == &empty);
+    assert(ld_compose_resolve_wp(&context, &snap, &wp) == &wp);
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
+    assert(ld_compose_resolve_wp(&context, &snap, &empty) == &empty);
+    assert(!ld_compose_should_upscale());
+    assert(ctrl.strong == 2);
+    ld_sp_release_shared(g_tls_cached_wp_tex.ctrl);
+    assert(ctrl.strong == 1);
+    g_tls_cached_wp_tex = (ld_sp_t){0};
+    g_tls_cached_wp_ctx = NULL;
+    g_prismal_glass_active = 0;
+    g_prismal_no_downsample = 0;
+}
+
 int main(void) {
+    test_popup_compose_isolation();
     assert(sizeof(g_prismal_os4_spv) > 0);
     assert((sizeof(g_prismal_os4_spv) & 3u) == 0);
     assert(g_prismal_os4_spv[0] == 0x07230203u);

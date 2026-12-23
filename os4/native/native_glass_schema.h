@@ -58,4 +58,11 @@ enum ld_glass_scope {
     LD_GLASS_SCOPE_POPUP = 6,
     LD_GLASS_SCOPE_COUNT = 7,
 };
+/* Dynamically scoped to one AcquireGlassBlurTextures invocation. */
+enum ld_glass_acquire_mode {
+    LD_GLASS_ACQUIRE_OUTSIDE = 0,
+    LD_GLASS_ACQUIRE_NATIVE = 1,
+    LD_GLASS_ACQUIRE_LIVE_POPUP = 2,
+    LD_GLASS_ACQUIRE_FOLDER = 3,
+};
 #endif

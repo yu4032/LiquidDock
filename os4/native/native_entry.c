@@ -1,7 +1,6 @@
 #include "native_api.h"
 #include "hook_page_pin.h"
 #include "superellipse_blur.h"
-#include "glass_superellipse.h"
 #include "process_gate.h"
 #include "sha256_region.h"
 
@@ -50,6 +49,8 @@ static volatile int g_diag_logging; /* settings log switch for optional diagnost
 static volatile int g_grid_rows;
 static volatile int g_count_cols,g_count_rows;
 static struct ld_grid_conf g_home_options;
+/* Folder capture tracing reads the published native settings. */
+#include "glass_superellipse.h"
 static double ld_ws_icon_ratio(int *out_pct);
 #include "divider_paint.h"
 static volatile unsigned g_pad_trace[5] __attribute__((used));

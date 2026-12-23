@@ -124,8 +124,66 @@ static volatile int g_ld_gse_lf_dim_count;
 static __thread int g_ld_gse_tls_kind_known;
 /* A popup filter may temporarily override the geometric kind, but only in
  * a draw which will restore it. Nested draws each own their original kind. */
-struct ld_gse_draw_kind { enum ld_glass_kind kind; int known; };
-static __thread const struct ld_gse_draw_kind *g_ld_gse_draw_kind;
+struct ld_gse_folder_trace {
+    int seen, scope, unwraps, acquisitions, compositions;
+    int32_t rate, group;
+    uintptr_t filter, context;
+    unsigned window_blur, snap, wp;
+};
+struct ld_gse_draw_kind {
+    enum ld_glass_kind kind;
+    int known;
+    struct ld_gse_folder_trace folder;
+};
+static __thread struct ld_gse_draw_kind *g_ld_gse_draw_kind;
+
+/* Debug-only, synchronous observations owned by the current draw, not a
+ * persistent UI-mode flag. A folder draw with unwrap>0/acquire=0 may have
+ * been satisfied by the engine cache before AcquireGlassBlurTextures. */
+static inline void ld_gse_note_folder_filter(uintptr_t filter, int raw_scope, int32_t rate,
+        unsigned window_blur, int32_t group, int from_unwrap)
+{
+    if (!g_ld_gse_draw_kind) return;
+    struct ld_gse_folder_trace *t = &g_ld_gse_draw_kind->folder;
+    t->seen = 1;
+    t->filter = filter;
+    t->scope = raw_scope;
+    t->rate = rate;
+    t->window_blur = window_blur;
+    t->group = group;
+    if (from_unwrap) ++t->unwraps;
+    else ++t->acquisitions;
+}
+
+static inline void ld_gse_note_folder_compose(uintptr_t context, int snap, int wp)
+{
+    if (!g_ld_gse_draw_kind || !g_ld_gse_draw_kind->folder.seen) return;
+    struct ld_gse_folder_trace *t = &g_ld_gse_draw_kind->folder;
+    ++t->compositions;
+    t->context = context;
+    t->snap |= !!snap;
+    t->wp |= !!wp;
+}
+
+static inline void ld_gse_log_folder_trace(const struct ld_gse_folder_trace *t, const void *canvas)
+{
+    if (!t->seen) return;
+    /* Only transitions are useful during continuous rendering. Ignore group
+     * identity for deduplication (many folders can render in one frame). */
+    static __thread struct ld_gse_folder_trace last;
+    if (last.seen && last.scope == t->scope && last.rate == t->rate &&
+        last.window_blur == t->window_blur && last.unwraps == t->unwraps &&
+        last.acquisitions == t->acquisitions && last.compositions == t->compositions &&
+        last.snap == t->snap && last.wp == t->wp) return;
+    last = *t;
+    static unsigned reports;
+    if (__atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) >= 128u) return;
+    ld_blog("folder capture: filter=%p canvas=%p ctx=%p scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u no_downsample=%d",
+            (void *)t->filter, canvas, (void *)t->context,
+            t->scope, t->rate, t->window_blur, t->group, t->unwraps,
+            t->acquisitions, t->compositions, t->snap, t->wp,
+            g_home_options.prismal.disable_stationary_downsample);
+}
 static inline void ld_gse_set_filter_popup(int popup)
 {
     if (!g_ld_gse_draw_kind) return;
@@ -487,13 +545,14 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
         (void)patched;
     }
 
-    const struct ld_gse_draw_kind draw_kind = {glass_kind, kind_known};
-    const struct ld_gse_draw_kind *previous_draw = g_ld_gse_draw_kind;
+    struct ld_gse_draw_kind draw_kind = {.kind = glass_kind, .known = kind_known};
+    struct ld_gse_draw_kind *previous_draw = g_ld_gse_draw_kind;
     g_ld_gse_draw_kind = &draw_kind;
     void *ret = NULL;
     if (g_ld_gse_orig_dhm)
         ret = ((ld_gse_dhm_fn)g_ld_gse_orig_dhm)(self, a1, a2, a3,
                                                  a4, a5, a6, a7, a8);
+    if (g_home_options.debug_logging) ld_gse_log_folder_trace(&draw_kind.folder, self);
     g_ld_gse_draw_kind = previous_draw;
     g_ld_gse_tls_kind = prev_kind;
     g_ld_gse_tls_kind_known = prev_known;
