@@ -4,6 +4,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.net.Uri;
+import android.util.Log;
 import android.view.Window;
 import android.view.WindowInsetsController;
 import android.widget.Toast;
@@ -353,22 +354,31 @@ public class SettingsActivity extends AppCompatActivity {
         if (diagnostic) ((LiquidDockApp) getApplication()).logScopedRestart("UI_REQUEST|" + requested);
         new Thread(() -> {
             boolean published = false;
+            String publicationStage = "REMOTE_PREFERENCES";
             try {
                 published = LiquidDockApp.syncToRemote(preferences);
                 if (published && requested.contains(HookScopeRestartShell.HOME)) {
+                    publicationStage = "NATIVE_CONFIG";
                     published = com.hellovoid.liquiddock.os4.Os4ConfigSync
                             .prepareForManualLauncherRestart(this);
                 }
             } catch (RuntimeException error) {
                 published = false;
+                Log.w("LiquidDock", "Restart publication failed at " + publicationStage, error);
                 if (diagnostic) ((LiquidDockApp) getApplication()).logScopedRestart(
-                        "UI_PUBLISH_FAILED|" + error);
+                        "UI_PUBLISH_FAILED|" + publicationStage + "|" + error);
             }
             Set<String> selected = HookScopeRestartShell.afterHomePublication(requested, published);
             if (selected.size() != requested.size()) {
                 if (diagnostic) ((LiquidDockApp) getApplication()).logScopedRestart(
                         "UI_SKIPPED|com.miui.home|CONFIG_NOT_PUBLISHED");
-                showError("桌面配置未成功发布，已跳过桌面重启。如果桌面未在运行，请先手动返回系统桌面，再重试。");
+                Log.w("LiquidDock", "Skipped HOME restart: " + publicationStage
+                        + "; serviceBound=" + (LiquidDockApp.service() != null));
+                if ("REMOTE_PREFERENCES".equals(publicationStage)) {
+                    showError("LSPosed 配置发布失败，已跳过桌面重启。请确认模块已启用、作用域已勾选，再重试。");
+                } else {
+                    showError("桌面原生配置发布失败，已跳过桌面重启。请确认 Root 授权并返回系统桌面，再重试。");
+                }
             }
             if (selected.isEmpty()) return;
             try {

@@ -201,8 +201,11 @@ object Os4WidgetMaterials {
             pruneShadowCache(cache, state, activeKeys)
             if (published.isEmpty()) {
                 if (sourceList.isEmpty()) {
-                    Log.w(TAG, "No cached MAML sources available; skipping mapping clear")
-                    return false
+                    // The native inventory is first created when an injected Launcher
+                    // loads a MAML widget. Waiting for it before the first restart can
+                    // deadlock every native feature. Only permit a verified empty state;
+                    // never replace a previous mapping or cache this deferred result.
+                    return verifyEmptyMamlState()
                 }
                 val cleared = clearMapping()
                 if (cleared) rememberPublication(state, fingerprint)
@@ -240,7 +243,14 @@ object Os4WidgetMaterials {
             P="${'$'}(pidof -s com.miui.home || true)"
             case "${'$'}P" in ""|*[!0-9]*) exit 20 ;; esac
             nsenter -t "${'$'}P" -m -- sh -eu -c '
-              f=/data/user_de/0/com.miui.home/files/liquiddock-widget-sources.txt
+              D=/data/user_de/0/com.miui.home/files
+              [ -d "${'$'}D" ] && [ -r "${'$'}D" ] && [ -x "${'$'}D" ] || exit 21
+              ls -A "${'$'}D" >/dev/null || exit 21
+              f="${'$'}D/liquiddock-widget-sources.txt"
+              if [ ! -e "${'$'}f" ] && [ ! -L "${'$'}f" ]; then
+                printf "WIDGETS1\nDONE\n"
+                exit 0
+              fi
               [ -f "${'$'}f" ] && [ ! -L "${'$'}f" ] || exit 21
               printf "WIDGETS1\n"
               n=0
@@ -394,6 +404,51 @@ EOF
         }
         val output = process.inputStream.bufferedReader().readText()
         return process.waitFor(90, TimeUnit.SECONDS) && process.exitValue() == 0 && output.lineSequence().any { it == "RESULT_OK" }
+    }
+
+    /** A clean first launch needs no MAML overrides yet. This is read-only. */
+    private fun verifyEmptyMamlState(): Boolean {
+        val command = """
+            set -eu
+            P="${'$'}(pidof -s com.miui.home || true)"
+            case "${'$'}P" in ""|*[!0-9]*) exit 20 ;; esac
+            nsenter -t "${'$'}P" -m -- sh -eu -c '
+              D=/data/user_de/0/com.miui.home/files
+              [ -d "${'$'}D" ] && [ -r "${'$'}D" ] && [ -x "${'$'}D" ] || exit 21
+              ls -A "${'$'}D" >/dev/null || exit 21
+              I="${'$'}D/liquiddock-widget-sources.txt"
+              M="${'$'}D/liquiddock-widget-overrides.conf"
+              if [ -e "${'$'}I" ] || [ -L "${'$'}I" ]; then
+                [ -f "${'$'}I" ] && [ ! -L "${'$'}I" ] && [ -r "${'$'}I" ] && [ ! -s "${'$'}I" ] || exit 22
+              fi
+              if [ -e "${'$'}M" ] || [ -L "${'$'}M" ]; then
+                [ -f "${'$'}M" ] && [ ! -L "${'$'}M" ] && [ -r "${'$'}M" ] || exit 23
+                printf "version=1\nend=1\n" | cmp -s "${'$'}M" - || exit 23
+              fi
+              echo RESULT_OK
+            '
+        """.trimIndent()
+        return try {
+            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            if (!process.waitFor(20, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                Log.w(TAG, "Empty MAML state verification timed out")
+                return false
+            }
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val exit = process.exitValue()
+            val ok = exit == 0 && output.lineSequence().any { it == "RESULT_OK" }
+            if (ok) {
+                Log.i(TAG, "MAML inventory and mapping empty; deferred until widget discovery")
+            } else {
+                Log.w(TAG, "Cannot defer MAML publication: exit=$exit $output")
+            }
+            ok
+        } catch (error: Exception) {
+            if (error is InterruptedException) Thread.currentThread().interrupt()
+            Log.w(TAG, "Empty MAML state verification failed", error)
+            false
+        }
     }
 
     private fun clearMapping(): Boolean {
