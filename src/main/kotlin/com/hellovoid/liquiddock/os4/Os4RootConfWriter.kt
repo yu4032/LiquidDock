@@ -77,9 +77,10 @@ internal object Os4RootConfWriter {
                 .start()
             process.outputStream.use { it.write(conf.toByteArray(Charsets.UTF_8)) }
             val output = process.inputStream.bufferedReader().readText().trim()
-            val success = process.waitFor() == 0 &&
+            val exit = process.waitFor()
+            val success = exit == 0 &&
                 output.lineSequence().any { it.trim() == "RESULT_OK" }
-            if (!success) Log.e(TAG, "Native snapshot publish failed: $output")
+            if (!success) Log.e(TAG, "Native snapshot publish failed: exit=$exit $output")
             success
         } catch (error: Throwable) {
             Log.e(TAG, "Native snapshot publish failed", error)
