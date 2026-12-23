@@ -26,13 +26,13 @@ static int ld_glass_fast_write(const uintptr_t *addrs, const float *vals, size_t
     return 1;
 }
 
-static void ld_glass_apply_obj(void *obj, int from_unwrap)
+static enum ld_glass_acquire_mode ld_glass_apply_obj(void *obj, int from_unwrap)
 {
-    if ((uintptr_t)obj < 4096u) return;
+    if ((uintptr_t)obj < 4096u) return LD_GLASS_ACQUIRE_NATIVE;
     uintptr_t vt = 0;
     uintptr_t expect = __atomic_load_n(&g_glass_vt_expect, __ATOMIC_ACQUIRE);
     if (!expect) {
-        if (!ld_read_heap((uintptr_t)obj, &vt, 8) || !vt) return;
+        if (!ld_read_heap((uintptr_t)obj, &vt, 8) || !vt) return LD_GLASS_ACQUIRE_NATIVE;
         /* Learn DlGlassImageFilter vtable dynamically from the first Unwrap or
          * AcquireGlassBlurTextures call (both pass a DlGlassImageFilter*), so
          * the very first shared-cache pass (e.g. large folder) is never skipped. */
@@ -42,18 +42,27 @@ static void ld_glass_apply_obj(void *obj, int from_unwrap)
             ld_blog("glass filter vtable learned dynamically: %p (off=0x%lx from_unwrap=%d)",
                     (void *)vt, (unsigned long)(vt - g_glass_eng_base), from_unwrap);
         } else {
-            return;
+            return LD_GLASS_ACQUIRE_NATIVE;
         }
     } else {
         memcpy(&vt, obj, sizeof(vt));
     }
-    if (vt != expect) return;
+    if (vt != expect) return LD_GLASS_ACQUIRE_NATIVE;
     int prismal_active = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
-    int scope = ld_glass_filter_scope_lookup((uintptr_t)obj);
+    int raw_scope = ld_glass_filter_scope_lookup((uintptr_t)obj);
+    int scope = raw_scope;
+    uint8_t window_blur;
+    memcpy(&window_blur, (const uint8_t *)obj + 0x38u, sizeof window_blur);
 #ifdef LD_GLASS_SUPERELLIPSE_H
     ld_gse_set_filter_popup(scope == LD_GLASS_SCOPE_POPUP);
     if (scope == LD_GLASS_SCOPE_GLOBAL)
         scope = ld_prismal_scope_for_kind(g_ld_gse_tls_kind);
+    if (g_home_options.debug_logging && scope == LD_GLASS_SCOPE_LARGE_FOLDER) {
+        int32_t rate, group;
+        memcpy(&rate, (const uint8_t *)obj + 0x34u, sizeof rate);
+        memcpy(&group, (const uint8_t *)obj + 0x12cu, sizeof group);
+        ld_gse_note_folder_filter((uintptr_t)obj, raw_scope, rate, window_blur, group, from_unwrap);
+    }
 #endif
     if (!prismal_active && g_home_options.soft_glass_enabled) {
         if (g_home_options.native_glass.mask) {
@@ -104,15 +113,21 @@ static void ld_glass_apply_obj(void *obj, int from_unwrap)
             memcpy(base + ld_native_glass_fields[one_idx[i]].offset, &o, sizeof(float));
         }
     }
+    if (prismal_active && raw_scope == LD_GLASS_SCOPE_POPUP && window_blur == 0)
+        return LD_GLASS_ACQUIRE_LIVE_POPUP;
+    if (scope == LD_GLASS_SCOPE_LARGE_FOLDER)
+        return LD_GLASS_ACQUIRE_FOLDER;
+    return LD_GLASS_ACQUIRE_NATIVE;
 }
 
 /* Canvas::AcquireGlassBlurTextures reads blur_refract/blur_background straight from the
  * filter; apply the customization right before it so icon/folder blur follows it. */
 static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3, void *a4, void *a5, int w6, float s0)
 {
+    enum ld_glass_acquire_mode mode = LD_GLASS_ACQUIRE_NATIVE;
     if (filter && (g_home_options.soft_glass_enabled ||
                    __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) {
-        ld_glass_apply_obj(filter, 0);
+        mode = ld_glass_apply_obj(filter, 0);
         static unsigned calls;
         unsigned n = __atomic_fetch_add(&calls, 1u, __ATOMIC_RELAXED);
         float orig_s0 = s0;
@@ -126,7 +141,7 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         }
     }
     int prev_acq = g_tls_in_glass_acquire;
-    g_tls_in_glass_acquire = 1;
+    g_tls_in_glass_acquire = mode;
     bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
     g_tls_in_glass_acquire = prev_acq;
     return ok;
