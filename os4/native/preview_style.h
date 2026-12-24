@@ -79,7 +79,9 @@ static inline int ld_preview_style_make(float child_px,float reference_px,
     if(measured) {
         radius=normal_radius>0?fminf(normal_radius*ratio,child_px*.5f):child_px*.21f;
         edge=fminf(normal_edge*ratio,child_px*.18f);
-        lens=fminf(normal_lens*ratio,child_px*.16f);
+        /* Match ordinary icons: refraction displacement is bounded by .85
+         * of the full glass dimension, not the much narrower shadow support. */
+        lens=fminf(normal_lens*ratio,child_px*.85f);
         reach=fminf(normal_reach*ratio,child_px*.49f);
         stroke=fminf(normal_outline*ratio,child_px*.08f);
     } else {
@@ -88,8 +90,10 @@ static inline int ld_preview_style_make(float child_px,float reference_px,
          * ceilings, so reducing a setting still reduces the tiny lens. */
         radius=normal_radius>0?fminf(normal_radius,child_px*.21f):child_px*.21f;
         edge=fminf(normal_edge,child_px*.035f);
-        lens=fminf(normal_lens,child_px*.16f);
         reach=fminf(normal_reach,child_px*.18f);
+        /* Scale the displacement by the same real reach ratio without
+         * inventing a normal icon size. Zero reach means no lens. */
+        lens=fminf(normal_reach>0?normal_lens*(reach/normal_reach):0.0f,child_px*.85f);
         stroke=fminf(normal_outline,child_px*.025f);
     }
     o->geometry=ld_preview_style_px_pair(radius,edge);

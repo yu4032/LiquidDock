@@ -180,6 +180,10 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     int covered=ld_layout_startup_covers_locked(slot,memory,have,
                                                 g_grid_cols,g_grid_rows,ids,(size_t)n);
     if((!count && (n || !have || memory->count[0] || memory->count[1])) || !covered) {
+        /* Coverage rejection is a deliberate safety decision, not a successful
+         * startup. Keep it observable: it also gates subsequent save capture. */
+        ld_blog("layout startup deferred slot=%d dto=%d roots=%zu covered=%d active=%d remembered=%u/%u",
+                slot,n,count,covered,memory->active_direction,memory->count[0],memory->count[1]);
         pthread_mutex_unlock(&g_layout_io_lock);
         goto done;
     }

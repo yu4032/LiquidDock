@@ -106,6 +106,8 @@ class PreviewShaderAbiTest(unittest.TestCase):
         for uniform in ("RadiusPx", "EdgePx", "LensPx", "ReachPx"):
             self.assertIn(f"preview{uniform} * childStyleScale", text)
         self.assertIn("outlineBase * childStyleScale", text)
+        self.assertIn("childMin * 1.70", text)
+        self.assertNotIn("childMin * 0.32", text)
         # One common shading branch, not a second independently sampled child.
         self.assertEqual(text.count("previewBendPx = -childNormal"), 1)
 

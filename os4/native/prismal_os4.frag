@@ -763,7 +763,7 @@ void main() {
                 float childReach = max(0.0, previewReachPx * childStyleScale);
                 if (childReach > 0.001) {
                     float childDepth = clamp(-childSd / childReach, 0.0, 1.0);
-                    float lensCap = min(max(previewLensPx * childStyleScale, 0.0), childMin * 0.32);
+                    float lensCap = min(max(previewLensPx * childStyleScale, 0.0), childMin * 1.70);
                     previewBendPx = -childNormal * lensCap *
                             circleMapRealistic(1.0 - childDepth) * previewBody;
                 }
