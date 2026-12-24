@@ -565,6 +565,8 @@ static void install_layout_observers(const struct native_api *api, ld_lib_info *
     }
 }
 
+#include "sf_probe.h"
+
 static void install_grid_hook_unlocked(const struct native_api *api)
 {
     if (!api || !api->hook) return;
@@ -1016,6 +1018,11 @@ static void install_grid_hook(const struct native_api *api) {
             || g_home_options.shortcut_popup_dark_mode
             || ld_hm_has_any_offsets()))
         install_grid_hook_unlocked(api);
+    /* Diagnostic installs after normal feature hooks; full-body verification
+     * refuses any already-patched target. Existing stale APK policy applies. */
+    if (app_loaded && (!g_home_options.launcher_apk_path[0] || !divider_lib.apk_path[0] ||
+            !strcmp(g_home_options.launcher_apk_path, divider_lib.apk_path)))
+        ld_sf_probe_install(api, &divider_lib);
     if (app_loaded) ld_write_hook_status();
     ld_rust_release_debugdata_cache();
     if((g_installed || g_os4_glass_installed || g_hm_cc_orig != NULL) && !g_trace_started) {
