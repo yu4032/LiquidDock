@@ -141,6 +141,7 @@ struct ld_gse_draw_kind {
     int known;
     void *canvas; /* synchronous native draw only; never retained */
     int icon_identity;
+    unsigned icon_identity_reasons; /* debug-only classification, never used to admit */
 #ifdef LD_ICON_SF_RENDERER_H
     int rf_match, rf_identity, rf_decided;
     float rf_alpha;

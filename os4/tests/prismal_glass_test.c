@@ -303,6 +303,67 @@ static void test_icon_outline_pad_independent(void) {
     assert(fabsf(b.icon_shadow_pad_dp-22.f)<1e-5f);
 }
 
+/* The engine shares a ShaderFunctionVK across asynchronous and
+ * synchronous pipeline creation. The native module must remain substituted
+ * for the complete original Create and return to stock exactly once. */
+static _Alignas(8) uint8_t pipe_fn[0x60],pipe_desc[2][0x100],pipe_node[2][0x40];
+static pthread_mutex_t pipe_test_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pipe_test_cv=PTHREAD_COND_INITIALIZER;
+static int pipe_entered[2],pipe_release[2];
+static uint64_t pipe_read_module(void){uint64_t v;memcpy(&v,pipe_fn+0x48,8);return v;}
+static void pipe_write64(void *p,unsigned offset,uint64_t v){memcpy((uint8_t*)p+offset,&v,8);}
+static void *pipe_original(void *sret,const void *desc,const void *dev,const void *lib,int64_t category,const void *sampler){
+    (void)desc;(void)dev;(void)lib;(void)sampler;
+    unsigned n=(unsigned)category;
+    pthread_mutex_lock(&pipe_test_lock);
+    assert(pipe_read_module()==0xCAFEu);
+    pipe_entered[n]=1;pthread_cond_broadcast(&pipe_test_cv);
+    while(!pipe_release[n])pthread_cond_wait(&pipe_test_cv,&pipe_test_lock);
+    /* A concurrent restoration must not replace the live custom module. */
+    assert(pipe_read_module()==0xCAFEu);
+    pthread_mutex_unlock(&pipe_test_lock);
+    return sret;
+}
+static void *pipe_worker(void *arg){
+    unsigned n=(unsigned)(uintptr_t)arg;
+    return repl_pipeline_vk_create(NULL,pipe_desc[n],NULL,NULL,n,NULL);
+}
+static void test_pipeline_shared_module_serialization(void){
+    memset(pipe_fn,0,sizeof pipe_fn);memset(pipe_desc,0,sizeof pipe_desc);memset(pipe_node,0,sizeof pipe_node);
+    static const char name[]="mi_glass_v13_f16";
+    pipe_fn[0x10]=(sizeof name-1)*2;memcpy(pipe_fn+0x11,name,sizeof name);
+    pipe_write64(pipe_fn,0x30,0x1234);pipe_write64(pipe_fn,0x48,0xBEEFu);
+    for(unsigned i=0;i<2;i++){
+        pipe_write64(pipe_desc[i],0x30,(uintptr_t)pipe_node[i]);
+        pipe_write64(pipe_node[i],0x28,(uintptr_t)pipe_fn);
+        ld_write_u32(pipe_node[i],0x20,2);
+        pipe_desc[i][0x74]=pipe_desc[i][0x84]=pipe_desc[i][0x94]=1;
+    }
+    g_prismal_vk_module=0xCAFEu;g_prismal_vk_device=0x1234;
+    g_orig_pipeline_vk_create=pipe_original;g_prismal_glass_active=1;
+    pthread_t a,b;
+    assert(!pthread_create(&a,NULL,pipe_worker,(void*)0));
+    pthread_mutex_lock(&pipe_test_lock);
+    while(!pipe_entered[0])pthread_cond_wait(&pipe_test_cv,&pipe_test_lock);
+    pthread_mutex_unlock(&pipe_test_lock);
+    assert(!pthread_create(&b,NULL,pipe_worker,(void*)1));
+    struct timespec until;clock_gettime(CLOCK_REALTIME,&until);
+    until.tv_nsec+=200000000;
+    if(until.tv_nsec>=1000000000){until.tv_sec++;until.tv_nsec-=1000000000;}
+    pthread_mutex_lock(&pipe_test_lock);
+    while(!pipe_entered[1]&&pthread_cond_timedwait(&pipe_test_cv,&pipe_test_lock,&until)==0){}
+    /* With the intended serialization B cannot enter until A restored. */
+    assert(!pipe_entered[1]);
+    pipe_release[0]=1;pthread_cond_broadcast(&pipe_test_cv);pthread_mutex_unlock(&pipe_test_lock);
+    assert(!pthread_join(a,NULL));
+    pthread_mutex_lock(&pipe_test_lock);while(!pipe_entered[1])pthread_cond_wait(&pipe_test_cv,&pipe_test_lock);
+    pipe_release[1]=1;pthread_cond_broadcast(&pipe_test_cv);pthread_mutex_unlock(&pipe_test_lock);
+    assert(!pthread_join(b,NULL));
+    assert(pipe_read_module()==0xBEEFu);
+    for(unsigned i=0;i<2;i++)assert(pipe_desc[i][0x74]==1&&pipe_desc[i][0x84]==1&&pipe_desc[i][0x94]==1);
+    g_prismal_vk_module=g_prismal_vk_device=0;
+    g_prismal_glass_active=0;g_orig_pipeline_vk_create=NULL;
+}
 int main(void) {
     test_reused_pass_and_app_open();
     test_popup_compose_isolation();
@@ -411,6 +472,7 @@ int main(void) {
     test_icon_outline_pad_independent();
     test_fade_work_is_scoped();
     test_reload_during_render();
+    test_pipeline_shared_module_serialization();
     puts("PASS prismal_glass_test");
     return 0;
 }

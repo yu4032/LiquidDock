@@ -116,6 +116,25 @@ static void test_actual_screen_edge(void){
     p.parent.r=p.leaf.r=1879.4f;
     assert(!ld_icon_clip_scissor(&p,p.matrix,x,y,w,h,s*w,s*h,pad,1880,3008,xy(1791,734),xy(1880,901),&lt,&rb));
 }
+/* PID6399 CI268 stage29: zero x/y perspective, homogeneous
+ * constant w=.9999 during animated quarter-turn. Native coverage divides
+ * by w, so the actual projected body and padded scissor must too. */
+static void test_constant_homogeneous_animation(void){
+    const float s=2.8666f,x=26.8f,y=27.05f,w=58.07f,pad=37.65f;
+    uint64_t lt=0,rb=0;int reason=0;
+    struct ld_icon_clip_proof p={.base={0,0,1880,3008},.parent={0,0,1880,3008},
+        .leaf={1226.8142f,620.4037f,1393.2943f,786.8838f},
+        .clip={x,y,x+w,y+w},.matrix={0,-s,0,0,s,0,0,0,0,0,1,0,1149.15f,863.63f,0,.9999f}};
+    struct ld_icon_clip_rect body;
+    assert(ld_icon_bounds(p.matrix,x,y,x+w,y+w,&body));
+    assert(ld_icon_rect_equal(body,p.leaf,.002f));
+    assert(ld_icon_clip_scissor_checked(&p,p.matrix,x,y,w,w,s*w,s*w,pad,1880,3008,xy(1226,620),xy(1394,787),&lt,&rb,&reason));
+    assert(lt==xy(1189,582)&&rb==xy(1431,825));
+    p.matrix[3]=1e-7f;assert(!ld_icon_affine(p.matrix));p.matrix[3]=0;
+    p.matrix[15]=0;assert(!ld_icon_affine(p.matrix));
+    p.matrix[15]=-1;assert(!ld_icon_affine(p.matrix));
+    p.matrix[15]=.9f;assert(!ld_icon_affine(p.matrix));
+}
 int main(void){
     struct ld_icon_clip_proof p={.base={100,200,900,800},.parent={100,200,900,800},.leaf={200,300,366.6f,466.6f},.ox=100,.oy=200,.clip={0,0,61,61},.matrix={166.6f/61,0,0,0,0,166.6f/61,0,0,0,0,1,0,200,300,0,1}};
     float m[16];memcpy(m,p.matrix,sizeof m);m[12]-=p.ox;m[13]-=p.oy;
@@ -132,6 +151,7 @@ int main(void){
     assert(lt==xy(70,70)&&rb==xy(297,297));
     m[1]=.5;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
     test_actual_screen_edge();
+    test_constant_homogeneous_animation();
     test_proper_quarter_turns();
     test_stack();
     test_inherited_save_depth();

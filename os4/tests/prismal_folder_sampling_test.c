@@ -35,7 +35,7 @@ static int elide_square(float size) {
  * renderer supplies its current geometry to the UBO and records what was drawn. */
 static uint8_t icon_ubo[0x180];
 static int icon_scissor_calls;
-static uint64_t icon_last_lt,icon_last_rb;
+static uint64_t icon_last_lt,icon_last_rb,icon_first_lt,icon_first_rb;
 static float icon_render_w, icon_render_h;
 static float icon_f32(size_t off) {
     float v;
@@ -45,7 +45,7 @@ static float icon_f32(size_t off) {
 static uint8_t *map_icon_ubo(void *buffer) { return buffer; }
 static uint8_t icon_bind_ok(void *binder, void *view) { (void)binder; (void)view; return 1; }
 static void icon_set_scissor(void *pass, uint64_t lt, uint64_t rb) {
-    (void)pass;icon_last_lt=lt;icon_last_rb=rb;
+    (void)pass;if(!icon_scissor_calls){icon_first_lt=lt;icon_first_rb=rb;}icon_last_lt=lt;icon_last_rb=rb;
     icon_scissor_calls++;
 }
 static uint8_t render_icon_test(void *self, const void *ctx, const void *entity, void *pass) {
@@ -275,8 +275,13 @@ static void test_component_edge_render(void) {
     };
     float d = ld_prismal_get_density();
     float entity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 200,200,0,1};
-    int pass = 0;
-    repl_set_scissor(&pass, 0, ((uint64_t)2000 << 32) | 2000);
+    static _Alignas(8) uint8_t pass[0x1980],other[0x1980];
+    static uintptr_t vt[12];
+    g_icon_clip_engine_base=(uintptr_t)vt-0x119e938u;vt[0x58/8]=g_icon_clip_engine_base+0xe01148u;
+    icon_wr64(pass,0,(uintptr_t)vt);icon_wr64(pass,0x20,2000);icon_wr64(pass,0x28,1800);icon_wr64(pass,0x2d0,0x123456);
+    icon_wr64(other,0,(uintptr_t)vt);icon_wr64(other,0x2d0,0x654321);
+    const uint64_t old_lt=ld_icon_scissor_xy(5,6),old_rb=ld_icon_scissor_xy(1000,1200);
+    repl_set_scissor(pass,old_lt,old_rb);
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         uint8_t contents[0x200] = {0}, original[0x200];
         ld_write_vec4(contents, 0x1d8u, 0, 0, cases[i].geo_w, cases[i].geo_h);
@@ -284,7 +289,10 @@ static void test_component_edge_render(void) {
         memcpy(original, contents, sizeof contents);
         g_ld_gse_tls_kind = cases[i].kind;
         g_ld_gse_tls_kind_known = 1;
-        assert(repl_glass_contents_render(contents, NULL, entity, &pass));
+        icon_scissor_calls=0;
+        assert(repl_glass_contents_render(contents, NULL, entity, pass));
+        assert(icon_scissor_calls==2&&icon_last_lt==old_lt&&icon_last_rb==old_rb);
+        assert(icon_first_lt==0&&icon_first_rb==ld_icon_scissor_xy(2000,1800));
         assert(fabsf(icon_f32(0x12c) - cases[i].alpha / 255.f) < 1e-5f);
         assert(fabsf(icon_f32(0x130) - cases[i].radius * d) < 1e-5f);
         assert(fabsf(icon_f32(0x110) - cases[i].width * d) < 1e-5f);
@@ -293,7 +301,20 @@ static void test_component_edge_render(void) {
         assert(icon_render_w > cases[i].geo_w && icon_render_h > cases[i].geo_h);
         assert(!memcmp(contents, original, sizeof contents));
         assert(!g_tls_icon_shadow_draw && g_tls_expand_pad_px == 0.f);
+        /* A different pass's tracked state cannot restore this one.
+         * Preserve the native scissor rather than leak an unbounded write. */
+        repl_set_scissor(other,ld_icon_scissor_xy(11,12),ld_icon_scissor_xy(230,240));
+        icon_scissor_calls=0;
+        assert(repl_glass_contents_render(contents,NULL,entity,pass));
+        assert(icon_scissor_calls==0&&g_tls_scissor_pass==other);
+        assert(!memcmp(contents,original,sizeof contents));
+        repl_set_scissor(pass,old_lt,old_rb);
+        icon_wr64(pass,0x2d0,0x987654);icon_scissor_calls=0;
+        assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_scissor_calls==0);
+        icon_wr64(pass,0x2d0,0x123456);
+        repl_set_scissor(pass,old_lt,old_rb);
     }
+    g_icon_clip_engine_base=0;g_tls_scissor_pass=NULL;
     g_ld_gse_tls_kind = LD_GLASS_KIND_NONE;
     g_ld_gse_tls_kind_known = 0;
 }

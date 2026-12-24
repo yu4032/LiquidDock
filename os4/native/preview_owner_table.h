@@ -58,42 +58,89 @@ static inline void ld_preview_owner_copy(uintptr_t src,uintptr_t dst) {
         ld_preview_owner_put(dst,ld_preview_owner_get(src));
 }
 /* Independent background-only native filter witness. Never infer from raw
- * material scope or shape. Conflicting current owners invalidate a live key
- * until its exact destructor; unknown/colliding keys fail closed. */
+ * material scope or shape. Eight ways preserve independent live keys which
+ * share a native allocator hash; no eviction or positive guess is allowed.
+ * Writers serialize both tables so one pointer cannot occupy duplicate ways.
+ * Raster readers only read the packed key+state atomically, without locking. */
 #define LD_ICON_BG_SLOTS 1024u
-static uintptr_t ld_icon_bg_keys[LD_ICON_BG_SLOTS],ld_icon_bg_probes[LD_ICON_BG_SLOTS];
+#define LD_ICON_BG_WAYS 8u
+static uintptr_t ld_icon_bg_keys[LD_ICON_BG_SLOTS][LD_ICON_BG_WAYS];
+static uintptr_t ld_icon_bg_probes[LD_ICON_BG_SLOTS][LD_ICON_BG_WAYS];
+static pthread_mutex_t ld_icon_bg_lock=PTHREAD_MUTEX_INITIALIZER;
 static inline unsigned ld_icon_bg_bucket(uintptr_t p){uintptr_t x=p>>3;return (unsigned)(x^(x>>9)^(x>>19))&(LD_ICON_BG_SLOTS-1u);}
 static inline int ld_icon_bg_owner_get(uintptr_t p){
     if(!p||(p&7u))return 0;
-    uintptr_t v=__atomic_load_n(&ld_icon_bg_keys[ld_icon_bg_bucket(p)],__ATOMIC_ACQUIRE);
-    return (v&~(uintptr_t)7u)==p?((v&7u)==1u?1:-1):0;
+    const uintptr_t *bucket=ld_icon_bg_keys[ld_icon_bg_bucket(p)];
+    for(unsigned i=0;i<LD_ICON_BG_WAYS;i++){
+        uintptr_t v=__atomic_load_n(&bucket[i],__ATOMIC_ACQUIRE);
+        if((v&~(uintptr_t)7u)==p)return (v&7u)==1u?1:-1;
+    }
+    return 0;
+}
+/* Caller owns ld_icon_bg_lock. `fresh` is used only for the actual new
+ * shared() allocation. A positive marker on an existing native lifetime
+ * can never erase its known contradiction. Publish the negative atomically. */
+static inline void ld_icon_bg_owner_write_locked(uintptr_t p,int state,int fresh){
+    uintptr_t *bucket=ld_icon_bg_keys[ld_icon_bg_bucket(p)];
+    unsigned vacant=LD_ICON_BG_WAYS;
+    for(unsigned i=0;i<LD_ICON_BG_WAYS;i++){
+        uintptr_t v=__atomic_load_n(&bucket[i],__ATOMIC_RELAXED);
+        if((v&~(uintptr_t)7u)==p){
+            if(fresh||state<0){
+                uintptr_t next=state==0?0:p|(state>0?1u:2u);
+                __atomic_store_n(&bucket[i],next,__ATOMIC_RELEASE);
+            }
+            return;
+        }
+        if(!v&&vacant==LD_ICON_BG_WAYS)vacant=i;
+    }
+    /* Negative evidence only invalidates an already-positive owner, unless
+     * copying an exact negative source into a fresh lifetime. Unknown remains
+     * unknown; a completely occupied bucket fails closed without evicting. */
+    if(vacant<LD_ICON_BG_WAYS&&(state>0||(fresh&&state<0)))
+        __atomic_store_n(&bucket[vacant],p|(state>0?1u:2u),__ATOMIC_RELEASE);
+}
+static inline void ld_icon_bg_probe_erase_locked(uintptr_t p){
+    uintptr_t *bucket=ld_icon_bg_probes[ld_icon_bg_bucket(p)];
+    for(unsigned i=0;i<LD_ICON_BG_WAYS;i++)if(__atomic_load_n(&bucket[i],__ATOMIC_RELAXED)==p){
+        __atomic_store_n(&bucket[i],0,__ATOMIC_RELEASE);return;
+    }
 }
 static inline void ld_icon_bg_owner_mark(uintptr_t p,int matched){
     if(!p||(p&7u))return;
-    uintptr_t *slot=&ld_icon_bg_keys[ld_icon_bg_bucket(p)];
-    uintptr_t old=__atomic_load_n(slot,__ATOMIC_ACQUIRE);
-    for(;;){
-        uintptr_t next=old;
-        if(!old&&matched>0)next=p|1u;
-        else if((old&~(uintptr_t)7u)==p&&matched<=0)next=p|2u;
-        else return;
-        if(__atomic_compare_exchange_n(slot,&old,next,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
-    }
+    pthread_mutex_lock(&ld_icon_bg_lock);
+    ld_icon_bg_owner_write_locked(p,matched>0?1:-1,0);
+    pthread_mutex_unlock(&ld_icon_bg_lock);
 }
 static inline void ld_icon_bg_owner_erase(uintptr_t p){
     if(!p||(p&7u))return;
-    uintptr_t *s=&ld_icon_bg_keys[ld_icon_bg_bucket(p)],old=__atomic_load_n(s,__ATOMIC_ACQUIRE);
-    while((old&~(uintptr_t)7u)==p&&!__atomic_compare_exchange_n(s,&old,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){}
-    uintptr_t expected=p;__atomic_compare_exchange_n(&ld_icon_bg_probes[ld_icon_bg_bucket(p)],&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+    pthread_mutex_lock(&ld_icon_bg_lock);
+    ld_icon_bg_owner_write_locked(p,0,1);
+    ld_icon_bg_probe_erase_locked(p);
+    pthread_mutex_unlock(&ld_icon_bg_lock);
 }
 static inline void ld_icon_bg_owner_copy(uintptr_t src,uintptr_t dst){
-    if(!dst||src==dst)return;
+    if(!dst||(dst&7u)||src==dst)return;
+    pthread_mutex_lock(&ld_icon_bg_lock);
+    /* Both filters are live in the verified shared() call. Capture the
+     * source state and publish the exact clone under one serialization. */
     int state=ld_icon_bg_owner_get(src);
-    ld_icon_bg_owner_erase(dst);
-    if(state){ld_icon_bg_owner_mark(dst,1);if(state<0)ld_icon_bg_owner_mark(dst,0);}
+    ld_icon_bg_probe_erase_locked(dst);
+    ld_icon_bg_owner_write_locked(dst,state,1);
+    pthread_mutex_unlock(&ld_icon_bg_lock);
 }
 static inline int ld_icon_bg_probe_once(uintptr_t p){
     if(!p||(p&7u))return 0;
-    uintptr_t zero=0;return __atomic_compare_exchange_n(&ld_icon_bg_probes[ld_icon_bg_bucket(p)],&zero,p,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+    pthread_mutex_lock(&ld_icon_bg_lock);
+    uintptr_t *bucket=ld_icon_bg_probes[ld_icon_bg_bucket(p)];
+    unsigned vacant=LD_ICON_BG_WAYS;
+    for(unsigned i=0;i<LD_ICON_BG_WAYS;i++){
+        uintptr_t v=__atomic_load_n(&bucket[i],__ATOMIC_RELAXED);
+        if(v==p){pthread_mutex_unlock(&ld_icon_bg_lock);return 0;}
+        if(!v&&vacant==LD_ICON_BG_WAYS)vacant=i;
+    }
+    if(vacant<LD_ICON_BG_WAYS)__atomic_store_n(&bucket[vacant],p,__ATOMIC_RELEASE);
+    pthread_mutex_unlock(&ld_icon_bg_lock);
+    return vacant<LD_ICON_BG_WAYS;
 }
 #endif

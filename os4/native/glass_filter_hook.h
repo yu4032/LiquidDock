@@ -61,9 +61,15 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
 #ifdef LD_GSE_ICON_IDENTITY
     if(g_ld_gse_draw_kind&&g_ld_gse_draw_kind->known&&g_ld_gse_draw_kind->kind==LD_GLASS_KIND_SMALL_ICON){
         int bg=ld_icon_bg_owner_get((uintptr_t)obj);
-        if(bg!=1||raw_scope==LD_GLASS_SCOPE_POPUP||raw_scope==LD_GLASS_SCOPE_LARGE_FOLDER||raw_scope==LD_GLASS_SCOPE_DOCK||raw_scope==LD_GLASS_SCOPE_RECENTS)
+        int other_scope=raw_scope==LD_GLASS_SCOPE_POPUP||raw_scope==LD_GLASS_SCOPE_LARGE_FOLDER||raw_scope==LD_GLASS_SCOPE_DOCK||raw_scope==LD_GLASS_SCOPE_RECENTS;
+        if(bg!=1||other_scope){
             g_ld_gse_draw_kind->icon_identity=-1;
-        else if(g_ld_gse_draw_kind->icon_identity==0)g_ld_gse_draw_kind->icon_identity=1;
+            if(g_home_options.debug_logging){
+                unsigned reasons=bg==0?LD_ICON_OWNER_MISSING:bg!=1?LD_ICON_OWNER_CONFLICT:0u;
+                if(other_scope)reasons|=LD_ICON_OWNER_SCOPE;
+                g_ld_gse_draw_kind->icon_identity_reasons|=reasons;
+            }
+        }else if(g_ld_gse_draw_kind->icon_identity==0)g_ld_gse_draw_kind->icon_identity=1;
     }
 #endif
 #ifdef LD_ICON_SF_RENDERER_H

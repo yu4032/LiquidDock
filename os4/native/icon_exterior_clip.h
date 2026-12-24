@@ -16,7 +16,10 @@ static inline struct ld_icon_clip_rect ld_icon_clip_intersect(struct ld_icon_cli
 }
 static inline int ld_icon_affine(const float *m){
     for(unsigned i=0;i<16;i++)if(!isfinite(m[i]))return 0;
-    if(fabsf(m[3])>1e-5f||fabsf(m[7])>1e-5f||fabsf(m[15]-1)>1e-5f)return 0;
+    /* Native TransformBounds divides by W. The observed animation has
+     * a positive constant W=.9999, not position-dependent perspective.
+     * Limit this to near-unit W, and reject ANY x/y projective term. */
+    if(m[3]!=0.0f||m[7]!=0.0f||m[15]<.99f||m[15]>1.01f)return 0;
     /* The attested Vulkan swapchain pre-rotation supplies a proper signed
      * axis permutation. Preserve axis-aligned clip bounds in every proper
      * quarter turn, but refuse reflections, arbitrary skews or perspective. */
@@ -31,7 +34,7 @@ static inline int ld_icon_bounds(const float *m,float l,float t,float r,float b,
     *out=(struct ld_icon_clip_rect){INFINITY,INFINITY,-INFINITY,-INFINITY};
     for(unsigned i=0;i<4;i++){
         float x=(i&1)?r:l,y=(i&2)?b:t;
-        float px=m[0]*x+m[4]*y+m[12],py=m[1]*x+m[5]*y+m[13];
+        float px=(m[0]*x+m[4]*y+m[12])/m[15],py=(m[1]*x+m[5]*y+m[13])/m[15];
         if(!isfinite(px)||!isfinite(py))return 0;
         out->l=fminf(out->l,px);out->t=fminf(out->t,py);out->r=fmaxf(out->r,px);out->b=fmaxf(out->b,py);
     }
@@ -58,7 +61,10 @@ static inline int ld_icon_clip_scissor_checked(const struct ld_icon_clip_proof *
        !ld_icon_rect_equal(ld_icon_clip_intersect(clip,parent),leaf,.75f)||
        !ld_icon_rect_equal(ld_icon_clip_intersect(body,parent),leaf,.75f))LD_ICON_MATH_DENY(42);
     if(lt!=ld_icon_scissor_xy((int32_t)floorf(leaf.l),(int32_t)floorf(leaf.t))||rb!=ld_icon_scissor_xy((int32_t)ceilf(leaf.r),(int32_t)ceilf(leaf.b)))LD_ICON_MATH_DENY(43);
-    float sx=sqrtf(m[0]*m[0]+m[1]*m[1]),sy=sqrtf(m[4]*m[4]+m[5]*m[5]),qs=gx/w;
+    /* DrawHyperMaterial supplies geometry size using the raw 3D basis
+     * norms, before the homogeneous divide. Render uses that same raw
+     * qscale to expand its quad; projected bounds then divide by W. */
+    float sx=sqrtf(m[0]*m[0]+m[1]*m[1]+m[2]*m[2]),sy=sqrtf(m[4]*m[4]+m[5]*m[5]+m[6]*m[6]),qs=gx/w;
     if(!isfinite(sx)||!isfinite(sy)||qs<.25f||qs>8||sx<=0||sy<=0||fabsf(sx-qs)>qs*.10f||fabsf(sy*h-gy)>gy*.10f||fabsf(qs-gy/h)>qs*.10f||fabsf(m[0]*m[4]+m[1]*m[5])>sx*sy*.02f)LD_ICON_MATH_DENY(44);
     float padq=pad/qs;
     if(!ld_icon_bounds(m,x-padq,y-padq,x+w+padq,y+h+padq,&expanded))LD_ICON_MATH_DENY(45);

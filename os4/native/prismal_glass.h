@@ -165,6 +165,11 @@ static void (*g_fn_devbuf_flush)(void *dev_buf, const ld_opt_range_t *opt_range)
 static volatile unsigned g_pipeline_vk_calls;
 static uint64_t g_prismal_vk_module;
 static uint64_t g_prismal_vk_device;
+/* ShaderLibraryVK returns a shared ShaderFunction. The async pipeline job
+ * and synchronous RenderPass specialization both read its module inside
+ * Create. Serialize the complete temporary substitution/restore transaction. */
+static pthread_mutex_t g_prismal_pipeline_lock=PTHREAD_MUTEX_INITIALIZER;
+static __thread unsigned g_prismal_pipeline_depth;
 
 static pthread_mutex_t g_prismal_conf_lock = PTHREAD_MUTEX_INITIALIZER;
 struct ld_prismal_baked_ubo {
@@ -1655,7 +1660,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                         if(diagnostic_reason==2u){
                             struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
                             diagnostic_reason=!draw?48u:(!draw->known||draw->kind!=LD_GLASS_KIND_SMALL_ICON)?49u:
-                                identity==0?50u:identity!=1?51u:52u;
+                                ld_icon_shadow_owner_reason(identity,draw->icon_identity_reasons);
                         }
 #endif
                         enum ld_icon_shadow_outcome outcome=!admit?LD_ICON_SHADOW_DENIED:
@@ -1755,25 +1760,62 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
 #endif
     }
 
-    int scissor_widened = 0;
+    _Static_assert(LD_GLASS_SCOPE_COUNT==LD_SHADOW_COMPONENT_SCOPES,"component scope diagnostic ABI");
+    int scissor_widened = 0,scissor_restored=0;
+    int component_candidate=expanded_geo&&!g_tls_is_small_icon&&g_tls_render_scope!=LD_GLASS_SCOPE_ICON;
+    int component_has_tracker=pass&&g_orig_set_scissor&&g_tls_scissor_pass==pass;
     uint64_t saved_sc_lt = 0, saved_sc_rb = 0;
-    if(expanded_geo&&icon_scissor_expand&&pass&&g_orig_set_scissor){
-        saved_sc_lt=g_tls_scissor_lt;saved_sc_rb=g_tls_scissor_rb;scissor_widened=1;
-        g_orig_set_scissor(pass,icon_scissor_lt,icon_scissor_rb);
-    } else if (expanded_geo && pass && g_orig_set_scissor && !g_tls_is_small_icon &&
-        g_tls_render_scope != LD_GLASS_SCOPE_ICON) {
-        if (g_tls_scissor_pass == pass) {
-            saved_sc_lt = g_tls_scissor_lt;
-            saved_sc_rb = g_tls_scissor_rb;
-            scissor_widened = 1;
+    uintptr_t saved_sc_cmd=0;
+    if (expanded_geo && pass && g_orig_set_scissor && g_tls_scissor_pass==pass) {
+        uint64_t next_lt=0,next_rb=0;
+        int tracked=1;
+        if(g_icon_clip_engine_base){
+            /* Exact RenderPassVK::SetScissor does not clamp to the target.
+             * Verify the same command buffer and its real extent before
+             * recording any temporary override, including non-icon draws. */
+            uintptr_t vt=ld_icon_clip_ptr(pass,0);
+            tracked=vt==g_icon_clip_engine_base+0x119e938u&&
+                ld_icon_clip_ptr((void*)vt,0x58)==g_icon_clip_engine_base+0xe01148u&&
+                g_tls_scissor_cmd&&ld_icon_clip_ptr(pass,0x2d0)==g_tls_scissor_cmd;
+            if(tracked){
+                uint64_t pw=ld_icon_clip_u64(pass,0x20),ph=ld_icon_clip_u64(pass,0x28);
+                tracked=pw>0&&pw<=32768&&ph>0&&ph<=32768;
+                if(tracked)next_rb=ld_icon_scissor_xy((int32_t)pw,(int32_t)ph);
+            }
+        } else {
+            /* Legacy engine: preserve the prior bounded, balanced behavior
+             * only if the same pass has a known scissor to restore. */
+            next_rb=ld_icon_scissor_xy(4096,4096);
         }
-        g_orig_set_scissor(pass, 0ull, ((uint64_t)4096u << 32) | 4096u);
+        if(tracked&&(icon_scissor_expand||
+           (!g_tls_is_small_icon&&g_tls_render_scope!=LD_GLASS_SCOPE_ICON))){
+            if(icon_scissor_expand){next_lt=icon_scissor_lt;next_rb=icon_scissor_rb;}
+            saved_sc_lt=g_tls_scissor_lt;saved_sc_rb=g_tls_scissor_rb;
+            saved_sc_cmd=g_tls_scissor_cmd;scissor_widened=1;
+            g_orig_set_scissor(pass,next_lt,next_rb);
+        }
     }
 
     uint8_t ret = g_orig_glass_contents_render(self, ctx, entity, pass);
 
-    if (scissor_widened && g_orig_set_scissor) {
-        g_orig_set_scissor(pass, saved_sc_lt, saved_sc_rb);
+    if (scissor_widened && g_orig_set_scissor &&
+        (!g_icon_clip_engine_base||ld_icon_clip_ptr(pass,0x2d0)==saved_sc_cmd)) {
+        g_orig_set_scissor(pass,saved_sc_lt,saved_sc_rb);
+        scissor_restored=1;
+        /* Nested render contexts may update the tracker. Its last actual
+         * call is now this restored outer pass, not the nested state. */
+        g_tls_scissor_pass=pass;g_tls_scissor_cmd=saved_sc_cmd;
+        g_tls_scissor_lt=saved_sc_lt;g_tls_scissor_rb=saved_sc_rb;
+    }
+
+    if(component_candidate&&g_home_options.debug_logging){
+        int rotation=-1;
+#ifdef LD_SCREEN_ROTATION_H
+        rotation=ld_screen_rotation();
+#endif
+        enum ld_component_scissor_outcome outcome=scissor_restored?LD_COMPONENT_BALANCED:
+            scissor_widened?LD_COMPONENT_CMD_CHANGED:component_has_tracker?LD_COMPONENT_BAD_TARGET:LD_COMPONENT_NO_TRACKER;
+        ld_component_scissor_record(&g_icon_shadow_diag,rotation,(unsigned)g_tls_render_scope,outcome);
     }
 
     if (expanded_alt)  memcpy((uint8_t *)self + 0x1d8u, orig_alt, sizeof orig_alt);
@@ -1997,7 +2039,7 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
                                      const void *lib, int64_t category, const void *sampler) {
     unsigned call_idx = __atomic_add_fetch(&g_pipeline_vk_calls, 1u, __ATOMIC_RELAXED);
     uintptr_t d = (uintptr_t)desc;
-    int swapped = 0;
+    int swapped = 0, family_locked = 0;
     int clip_test_cleared = 0;
     uint8_t saved_depth = 0, saved_front_stencil = 0, saved_back_stencil = 0;
     uintptr_t frag_fn = 0;
@@ -2018,7 +2060,18 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
             int prismal_on = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
             int soft_se_on = !prismal_on && __atomic_load_n(&g_soft_glass_se_active, __ATOMIC_ACQUIRE);
             int is_glass_v13 = (fname && nlen >= 12 && strncmp(fname, "mi_glass_v13", 12) == 0);
-            int is_legacy = (fname && nlen >= 18 && memcmp(fname + 12, "_f16_legacy", 11) == 0);
+            int is_legacy = (fname && nlen >= 23 && memcmp(fname + 12, "_f16_legacy", 11) == 0);
+            if(is_glass_v13){
+                /* Even stock variants must not read a module while another
+                 * thread has temporarily replaced it. No render-time lock. */
+                if(g_prismal_pipeline_depth++==0)pthread_mutex_lock(&g_prismal_pipeline_lock);
+                family_locked=1;
+                if(g_home_options.debug_logging){
+                    static unsigned logged_variants[2];
+                    if(__atomic_fetch_add(&logged_variants[!!is_legacy],1u,__ATOMIC_RELAXED)<2u)
+                        ld_blog("prismal pipeline family frag=%.*s legacy=%d prismal=%d",(int)(nlen<80u?nlen:80u),fname,is_legacy,prismal_on);
+                }
+            }
             if (is_glass_v13 && (prismal_on || (soft_se_on && !is_legacy))) {
                 const uint32_t *spv_code = prismal_on ? g_prismal_os4_spv : k_soft_glass_se_spv;
                 size_t spv_bytes = prismal_on ? sizeof g_prismal_os4_spv : sizeof k_soft_glass_se_spv;
@@ -2088,6 +2141,7 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
     if (swapped && frag_fn) {
         memcpy((void *)(frag_fn + 0x48u), &saved_mod, sizeof saved_mod);
     }
+    if(family_locked&&--g_prismal_pipeline_depth==0)pthread_mutex_unlock(&g_prismal_pipeline_lock);
     return ret;
 }
 
