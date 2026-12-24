@@ -6,6 +6,15 @@
 #include "preview_source.h"
 static void *g_orig_preview_producer __attribute__((used));
 static int g_lattice_attempted;
+static int g_preview_reference_ok;
+static float ld_preview_reference_icon(const struct ld_dart_context *c) {
+    if(!g_preview_reference_ok)return 0.f;
+    uintptr_t ft=0,controller=0;double dp=0;
+    if(!ld_read_heap(c->x[26]+0x78,&ft,8)||!ld_read_heap(ft+0x2fe8,&controller,8))return 0;
+    uintptr_t rx=ld_preview_diag_ref(c,controller,0x2f),cfg=ld_preview_diag_ref(c,rx,0x13);
+    uintptr_t icon=ld_preview_diag_ref(c,cfg,0x6b);
+    return icon&&ld_read_heap(icon+0x17,&dp,8)&&isfinite(dp)&&dp>=5.0&&dp<=256.0?(float)dp:0.f;
+}
 static void ld_preview_publish_from_ui(const struct ld_dart_context *c,uintptr_t ctrl,
                                        uintptr_t actual_list,int direction,int64_t known_id) {
     if(!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)||direction<1||direction>2)return;
@@ -22,7 +31,7 @@ static void ld_preview_publish_from_ui(const struct ld_dart_context *c,uintptr_t
     struct ld_preview_parse_probe probe;
     int parsed=ld_preview_source_page_checked(&h,ctrl,actual_list,&page,&probe);
     int fit=0;
-    if(parsed&&page.id==id){page.direction=(unsigned)direction;fit=ld_preview_lattice_publish(&page);}
+    if(parsed&&page.id==id){page.direction=(unsigned)direction;page.actual_build=actual_list!=0;page.reference_icon_dp=ld_preview_reference_icon(c);fit=ld_preview_lattice_publish(&page);}
     else ld_preview_lattice_reset(id);
     if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)){
         static unsigned reports;static __thread struct ld_preview_diag_seen samples[LD_PREVIEW_DIAG_SEEN_MAX];
@@ -110,6 +119,10 @@ static void ld_preview_lattice_install(const struct native_api *api,const ld_lib
              ld_preview_source_sig[i].sha,NULL)){
             ld_blog("preview direct source unavailable: signature +%lx",(unsigned long)ld_preview_source_sig[i].va);return;
         }
+    }
+    g_preview_reference_ok=1;
+    for(size_t i=0;i<sizeof(ld_preview_reference_sig)/sizeof(ld_preview_reference_sig[0]);i++){
+        if(!ld_preview_diag_body(lib,ld_preview_reference_sig[i].va,ld_preview_reference_sig[i].n,ld_preview_reference_sig[i].sha,NULL)){g_preview_reference_ok=0;break;}
     }
     /* Proven parent owner fallback does not depend on optional producer hook
      * installation, and failure of either leaves ordinary parent glass intact. */

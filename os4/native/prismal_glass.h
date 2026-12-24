@@ -25,6 +25,7 @@
 #include "bootlog.h"
 #include "grid_conf.h"
 #include "glass_sampling_policy.h"
+#include "preview_style.h"
 #include "hyper_engine_resolver.h"
 #include "native_api.h"
 #include "prismal_os4_spv.h"
@@ -870,6 +871,37 @@ static inline void ld_sp_release_shared(uint8_t *ctrl)
     }
 }
 
+#if defined(LD_PREVIEW_LATTICE_H) && defined(LD_GLASS_SUPERELLIPSE_H)
+static inline float ld_preview_baked_float(const uint8_t *p,unsigned off) {
+    float v;memcpy(&v,p+off,sizeof v);return v;
+}
+static inline int ld_prismal_write_preview_style(uint8_t *ubo,
+         const struct ld_prismal_baked_ubo *icon,float child_px,float ref_px,float density,
+         uint32_t *flags) {
+    if(!icon)return 0;
+    float dome=ld_preview_style_clamp(ld_preview_baked_float(icon->blk2,0x48u),0,2);
+    struct ld_preview_icon_material m={
+        .radius=(float)g_home_options.glass_icon_corner*density,
+        .edge=ld_preview_baked_float(icon->tail_icon,0x10u),
+        .highlight=ld_preview_baked_float(icon->tail_icon,0x2cu),
+        .lens=icon->lens_raw,
+        .reach=ld_preview_baked_float(icon->blk2,0x18u)*(1.0f+.55f*dome),
+        .front=ld_preview_baked_float(icon->tail_icon,0x24u),
+        .opposite=ld_preview_baked_float(icon->tail_icon,0x28u),
+        .outline=ld_preview_baked_float(icon->tail_icon,0x60u),
+        .backlit=ld_preview_baked_float(icon->tail_icon,0x64u),
+        .lx=ld_preview_baked_float(icon->blk3,0x08u),
+        .ly=ld_preview_baked_float(icon->blk3,0x0cu),
+        .continuous=(icon->flags_base&1u)!=0};
+    struct ld_preview_icon_style style;
+    if(!ld_preview_style_make(child_px,ref_px,&m,&style))return 0;
+    _Static_assert(0x164u+sizeof style==0x180u,"child style within original UBO");
+    memcpy(ubo+0x164u,&style,sizeof style);
+    if(m.continuous)*flags|=LD_PREVIEW_STYLE_CONTINUOUS;
+    return 1;
+}
+#endif
+
 static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_baked_ubo *b,
                                       float density, int has_sharp_tex,
                                       int known_kind, int has_known_kind,
@@ -974,18 +1006,68 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
             moving=until && __atomic_load_n(&g_fsp_clip_folder_id,__ATOMIC_RELAXED)==draw->folder.model &&
                 ld_fsp_now_ms()<=until;
 #endif
+#ifdef LD_PREVIEW_MOTION_H
+            if(__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))moving|=ld_preview_motion_is_tracked(draw->folder.model);
+#endif
             struct ld_preview_lattice l;
-            int status=0;
-            if (moving) status=1;
-            else if (!(isfinite(rw)&&isfinite(rh)&&rw>1.f&&rh>1.f&&
+            struct ld_preview_mini mini={0};
+            float ref_dp=0;
+            int status=0, pose=0, have_lattice=0;
+            if (!(isfinite(rw)&&isfinite(rh)&&rw>1.f&&rh>1.f&&
                        eff_gx>1.f&&eff_gy>1.f&&
                        fabsf(eff_gx*rh-eff_gy*rw)<=.035f*eff_gy*rw)) status=2;
-            else if (!ld_preview_lattice_get(draw->folder.model,rw,rh,&l)) status=3;
-            else {
+#ifdef LD_PREVIEW_MOTION_H
+            if(!status && __atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE)) {
+                struct ld_preview_motion_item item;
+                enum ld_preview_motion_status m=ld_preview_clone_lookup(draw->folder.filter,draw->folder.model,&item);
+                if(m==LD_PREVIEW_MOTION_VALID) {
+                    /* This geometry+alpha belongs to the actual operation clone,
+                     * not a newer UI page or gesture target. */
+                    if(fabs(rw-item.fw)<=.75 && fabs(rh-item.fh)<=.75) {
+                        l=item.lattice;mini=item.mini;ref_dp=item.reference_dp;pose=1;have_lattice=1;
+                    } else status=2;
+                } else if(m==LD_PREVIEW_MOTION_INVALID)status=1;
+            }
+#endif
+            if(!status&&!have_lattice) {
+                if(moving) status=1; /* Unknown scene: do not show a stale page. */
+#ifdef LD_PREVIEW_REFERENCE_DP
+                else if (!ld_preview_lattice_get_full(draw->folder.model,rw,rh,&l,&ref_dp,&mini)) status=3;
+#else
+                else if (!ld_preview_lattice_get(draw->folder.model,rw,rh,&l)) status=3;
+#endif
+                else have_lattice=1;
+            }
+            if(!status&&have_lattice) {
                 _Static_assert(sizeof(struct ld_preview_lattice)==32u,"Preview UBO ABI");
-                memcpy(ubo+0x140u,&l,sizeof l);
-                flags|=32u;
-                status=4;
+                /* The material snapshot entered by BindUBO already includes
+                 * ICON and parent scopes from the same config generation.
+                 * Child geometry comes from the verified parent lattice; no
+                 * guessed normal icon size or parent-size ratio. */
+                const struct ld_prismal_baked_ubo *icon=g_tls_prismal_depth?
+                    &g_tls_prismal_snapshot.scope[LD_GLASS_SCOPE_ICON]:NULL;
+                float child_px=fminf(l.size[0]*eff_gx,l.size[1]*eff_gy);
+                float ref_px=0.0f;
+#ifdef LD_PREVIEW_REFERENCE_DP
+                if(isfinite(ref_dp)&&ref_dp>=5&&ref_dp<=256) {
+                    /* GridConfig is the unscaled launcher icon baseline.
+                     * Workspace dimensions are later multiplied by this ratio
+                     * (non-Dock branch), and native glass adds twice its
+                     * size offset to the background's width/height. */
+                    ref_px=ld_preview_style_reference_px(ref_dp,d,
+                        g_home_options.icon_size_enabled,g_home_options.icon_size_percent,
+                        (float)g_home_options.glass_icon_size);
+                }
+#else
+                (void)ref_dp;
+#endif
+                if(ld_prismal_write_preview_style(ubo,icon,child_px,ref_px,d,&flags)) {
+                    uint32_t packed[8];
+                    if(mini.mask && ld_preview_pack_compact(&l,&mini,packed)) {
+                        memcpy(ubo+0x140u,packed,sizeof packed);flags|=256u;
+                    } else memcpy(ubo+0x140u,&l,sizeof l);
+                    flags|=32u|(pose?128u:0u);status=4;
+                } else status=5;
             }
             if (g_home_options.debug_logging) {
                 static __thread int64_t last_model[8];
@@ -996,9 +1078,9 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
                     __atomic_load_n(&reports,__ATOMIC_RELAXED)<64u) {
                     last_model[i]=draw->folder.model;last_status[i]=status;
                     if (__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<64u)
-                        ld_blog("preview grid UBO model=%lld status=%d cells=%u mask=%08x",
-                            (long long)draw->folder.model,status,status==4?l.dims:0,
-                            status==4?l.mask:0);
+                        ld_blog("preview grid UBO model=%lld status=%d cells=%u mask=%08x motion=%d mini=%x",
+                            (long long)draw->folder.model,status,status==4?(l.dims&0xffffu):0,
+                            status==4?l.mask:0,pose,status==4&&(flags&256u)?mini.mask:0);
                 }
             }
         }

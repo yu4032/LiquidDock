@@ -3,6 +3,14 @@
 int main(void) {
     uintptr_t a=0x1000,b=0x2128,c=a+8u;
     while(ld_preview_owner_bucket(c)!=ld_preview_owner_bucket(a))c+=8u;
+    assert(ld_preview_probe_once(a));
+    assert(!ld_preview_probe_once(a));
+    assert(!ld_preview_probe_once(c));
+    ld_preview_probe_erase(c);
+    assert(!ld_preview_probe_once(a));
+    ld_preview_probe_erase(a);
+    assert(ld_preview_probe_once(c));
+    ld_preview_probe_erase(c);
     ld_preview_owner_put(a,42);
     assert(!ld_preview_owner_get(a));
     __atomic_store_n(&ld_preview_owner_active,1,__ATOMIC_RELEASE);

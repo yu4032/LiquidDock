@@ -34,7 +34,7 @@ layout(set = 0, binding = 64, std140) uniform UBO {
     vec2  uInvResolution;            // 0x80
     vec2  uScale;                    // 0x88
     uint  uUseMaskTex;               // 0x90
-    uint  p_flags;                   // 0x94 (bit0=contCorners, bit1=useBlur, bit2=showNormals, bit3=hasSharpTex, bit4=inMotion, bit5=previewGrid)
+    uint  p_flags;                   // 0x94 (bit0=contCorners, bit1=useBlur, bit2=showNormals, bit3=hasSharpTex, bit4=inMotion, bit5=previewGrid, bit6=previewContinuousCorners, bit7=previewMotionAlpha, bit8=previewDualGrid)
     float p_fresnelReflect;          // 0x98
     float p_invariantFresnelR0;      // 0x9c
     vec2  p_invariantLightXY;        // 0xa0
@@ -49,10 +49,21 @@ layout(set = 0, binding = 64, std140) uniform UBO {
     vec4  p_backlitParams;           // 0x110 (backlitWidthPx, backlitStrength, backlitSideStart, backlitSideSpan)
     vec4  p_castShadowColor;         // 0x120 (r, g, b, a)
     vec4  p_castShadowParams;        // 0x130 (radiusPx, offsetYPx, lightFollow, _)
-    vec4  p_previewGrid0;            // 0x140: first center.xy, pitch.xy in unpadded parent UV
-    vec2  p_previewSize;             // 0x150: child width/height in unpadded parent UV
-    uvec2 p_previewPacked;           // 0x158: cols|(rows<<8), occupied cell mask
-    int   colorSpaceConvertMode;     // 0x160
+    // Classic: bitwise IEEE float center.xy/pitch.xy/size.xy; dimensions/mask.
+    // Dual: main origin SN16*2, pitch UN16, size UN16, dims/masks+alpha;
+    // main mask, mini origin SN16*2, mini pitch UN16, mini size UN16.
+    // Keep UINT declarations for arbitrary packed words (including NaN patterns).
+    uvec4 p_previewGrid0;            // 0x140
+    uvec2 p_previewSize;             // 0x150
+    uvec2 p_previewPacked;           // 0x158
+    int   colorSpaceConvertMode;     // 0x160 (engine owned)
+    float p_previewRadiusPx;         // 0x164
+    float p_previewEdgePx;           // 0x168
+    float p_previewLensPx;           // 0x16c
+    float p_previewReachPx;          // 0x170
+    uint  p_previewLight;            // 0x174 (front/opposite/highlight packed 10 bits)
+    uint  p_previewOutline;          // 0x178 (8.8 px width / unorm16 strength)
+    uint  p_previewDirection;        // 0x17c (unorm16 xy mapped to [-1,1])
 } ubo;
 
 layout(set = 0, binding = 65) uniform sampler2D u_blurredTexture;
@@ -321,6 +332,31 @@ vec3 optical27SevenTap(vec2 screenUv, vec2 offset, vec2 push, bool useBlur, bool
         accum.b += c.b * w;
     }
     return accum * vec3(0.5, 1.0 / 3.0, 0.5);
+}
+
+// Resolve one occupied, physically bounded cell from a verified lattice.
+// A nearest index alone is not sufficient (especially for a one-cell axis).
+// Reject outside the SDF's possible AA support before choosing a lattice.
+bool previewCell(vec2 innerUV, vec2 innerSize, vec2 origin, vec2 pitch,
+                 vec2 childSize, uint cols, uint rows, uint occupied,
+                 out vec2 childPos) {
+    childPos = vec2(0.0);
+    if (!(cols > 0u && rows > 0u && cols <= 32u && rows <= 32u &&
+          cols * rows <= 32u && occupied != 0u &&
+          all(greaterThan(pitch, vec2(0.0))) &&
+          all(greaterThan(childSize, vec2(4.0))))) return false;
+    vec2 cellFloat = floor((innerUV - origin) / pitch + 0.5);
+    if (cols == 1u) cellFloat.x = 0.0;
+    if (rows == 1u) cellFloat.y = 0.0;
+    if (!(all(greaterThanEqual(cellFloat, vec2(0.0))) &&
+          cellFloat.x < float(cols) && cellFloat.y < float(rows))) return false;
+    uvec2 cell = uvec2(cellFloat);
+    uint index = cell.y * cols + cell.x;
+    if ((occupied & (1u << index)) == 0u) return false;
+    childPos = (innerUV - (origin + vec2(cell) * pitch)) * innerSize;
+    vec2 halfSize = childSize * 0.5;
+    float aa = clamp(min(halfSize.x, halfSize.y) * 0.025, 0.75, 1.4);
+    return all(lessThanEqual(abs(childPos), halfSize + vec2(aa)));
 }
 
 void main() {
@@ -594,50 +630,90 @@ void main() {
     float previewBody = 0.0;
     float previewRim = 0.0;
     float previewFacing = 0.0;
-    if ((ubo.p_flags & 32u) != 0u && !outOfUnit && opacity > 0.001) {
-        uint cols = ubo.p_previewPacked.x & 255u;
-        uint rows = (ubo.p_previewPacked.x >> 8u) & 255u;
-        vec2 pitch = ubo.p_previewGrid0.zw;
-        vec2 childSize = ubo.p_previewSize * innerSize;
-        if (cols > 0u && rows > 0u && cols <= 32u && rows <= 32u &&
-                cols * rows <= 32u && all(greaterThan(pitch, vec2(0.0))) &&
-                all(greaterThan(childSize, vec2(4.0)))) {
-            vec2 innerUV = (cKy + halfSz) / innerSize;
-            vec2 cellFloat = floor((innerUV - ubo.p_previewGrid0.xy) / pitch + 0.5);
-            // A one-cell axis has no neighbor; the child SDF clips its extent.
-            if (cols == 1u) cellFloat.x = 0.0;
-            if (rows == 1u) cellFloat.y = 0.0;
-            if (all(greaterThanEqual(cellFloat, vec2(0.0))) &&
-                    cellFloat.x < float(cols) && cellFloat.y < float(rows)) {
-                uvec2 cell = uvec2(cellFloat);
-                uint index = cell.y * cols + cell.x;
-                if ((ubo.p_previewPacked.y & (1u << index)) != 0u) {
-                    vec2 center = ubo.p_previewGrid0.xy + vec2(cell) * pitch;
-                    vec2 childPos = (innerUV - center) * innerSize;
-                    vec2 childHalf = childSize * 0.5;
-                    float childMin = min(childHalf.x, childHalf.y);
-                    float childRadius = max(1.0, childMin * 0.42);
-                    float childSd = sdLegacyRoundedRect(childPos, childHalf, childRadius);
-                    float childAA = clamp(childMin * 0.025, 0.75, 1.4);
-                    previewBody = 1.0 - smoothstep(-childAA, childAA, childSd);
-                    // Narrow meniscus just inside/outside the actual icon rim.
-                    float rimWidth = clamp(childMin * 0.065, 1.0, 3.5);
-                    previewRim = 1.0 - smoothstep(0.0, rimWidth + childAA, abs(childSd));
-                    if (previewBody > 0.001 || previewRim > 0.001) {
-                        vec2 childNormal = normalize(gradLegacyRoundedRect(childPos, childHalf, childRadius) + vec2(1e-5));
-                        float childReach = clamp(childMin * 0.36, 2.0, 18.0);
-                        float childDepth = clamp(-childSd / childReach, 0.0, 1.0);
-                        float lensCap = min(max(ubo.p_lensRefractionPx, 0.0), childMin * 0.32);
-                        previewBendPx = -childNormal * lensCap *
-                                circleMapRealistic(1.0 - childDepth) * previewBody;
-                        previewFacing = dot(childNormal, ubo.p_invariantLightXY);
-                    }
+    float previewOutline = 0.0;
+    // Motion alpha is independent of native parent opacity. The upper 16
+    // bits are meaningful only when the CPU supplies the bit7 witness.
+    bool compactPreview = (ubo.p_flags & 256u) != 0u;
+    uint previewDimensions = compactPreview ? ubo.p_previewGrid0.w : ubo.p_previewPacked.x;
+    float previewAlpha = (ubo.p_flags & 128u) != 0u
+        ? float(previewDimensions >> 16u) / 65535.0 : 1.0;
+    if ((ubo.p_flags & 32u) != 0u && !outOfUnit && opacity > 0.001 && previewAlpha > 0.0) {
+        uint cols = compactPreview ? (previewDimensions & 31u) + 1u : previewDimensions & 255u;
+        uint rows = compactPreview ? ((previewDimensions >> 5u) & 31u) + 1u : (previewDimensions >> 8u) & 255u;
+        uint mainMask = compactPreview ? ubo.p_previewSize.x : ubo.p_previewPacked.y;
+        vec2 origin = compactPreview ? unpackSnorm2x16(ubo.p_previewGrid0.x) * 2.0 : uintBitsToFloat(ubo.p_previewGrid0.xy);
+        vec2 pitch = compactPreview ? unpackUnorm2x16(ubo.p_previewGrid0.y) : uintBitsToFloat(ubo.p_previewGrid0.zw);
+        vec2 childSize = (compactPreview ? unpackUnorm2x16(ubo.p_previewGrid0.z) : uintBitsToFloat(ubo.p_previewSize)) * innerSize;
+        vec2 innerUV = (cKy + halfSz) / innerSize;
+        // Resolve the ordinary lattice first, then the independent 2x2 mini
+        // lattice only for uncovered pixels. The CPU verifies disjoint cells;
+        // one shared shading path guarantees no double contribution.
+        vec2 childPos;
+        bool found = previewCell(innerUV, innerSize, origin, pitch, childSize,
+                                 cols, rows, mainMask, childPos);
+        float mainMin = min(childSize.x, childSize.y) * 0.5;
+        bool useMini = false;
+        if (!found && compactPreview && cols * rows <= 32u && mainMin > 2.0) {
+            uint miniMask = (previewDimensions >> 10u) & 15u;
+            vec2 miniOrigin = unpackSnorm2x16(ubo.p_previewSize.y) * 2.0;
+            vec2 miniPitch = unpackUnorm2x16(ubo.p_previewPacked.x);
+            vec2 miniSize = unpackUnorm2x16(ubo.p_previewPacked.y) * innerSize;
+            if (all(lessThanEqual(miniSize, childSize))) {
+                found = previewCell(innerUV, innerSize, miniOrigin, miniPitch, miniSize,
+                                    2u, 2u, miniMask, childPos);
+                if (found) {
+                    childSize = miniSize;
+                    useMini = true;
                 }
+            }
+        }
+        if (found) {
+            vec2 childHalf = childSize * 0.5;
+            float childMin = min(childHalf.x, childHalf.y);
+            float childStyleScale = useMini ? clamp(childMin / mainMin, 0.0, 1.0) : 1.0;
+            float childRadius = clamp(ubo.p_previewRadiusPx * childStyleScale, 0.0, childMin);
+            vec2 childGrad;
+            float childSd;
+            if ((ubo.p_flags & 64u) != 0u && childRadius > 0.001) {
+                vec2 reach = continuousGlassReach(childRadius, childHalf);
+                vec2 cgR = min(vec2(childRadius) + reach, childHalf);
+                vec2 cgN = vec2(2.0) + 0.7198 * reach / max(0.2893*childRadius, 1e-6);
+                childSd = sdContinuousGlassPre(childPos, childHalf, cgR, cgN, childGrad);
+            } else {
+                childSd = sdLegacyRoundedRect(childPos, childHalf, childRadius);
+                childGrad = gradLegacyRoundedRect(childPos, childHalf, childRadius);
+            }
+            float childAA = clamp(childMin * 0.025, 0.75, 1.4);
+            previewBody = 1.0 - smoothstep(-childAA, childAA, childSd);
+            // Local icon edge and outline widths are already scaled
+            // against the real normal workspace icon. AA remains a
+            // physical-pixel coverage, never a fixed large-folder rim.
+            float highlightScale = float((ubo.p_previewLight >> 20u) & 1023u) * (3.0/1023.0);
+            float rimWidth = clamp(ubo.p_previewEdgePx * childStyleScale * highlightScale, 0.0, childMin * 0.36);
+            if (rimWidth > 0.001)
+                previewRim = (1.0 - smoothstep(0.0, rimWidth + childAA, abs(childSd))) * previewBody;
+            float outlinePx = float(ubo.p_previewOutline & 65535u) / 256.0 * childStyleScale;
+            float outlineStrength = float(ubo.p_previewOutline >> 16u) / 65535.0;
+            if (outlinePx > 0.0 && outlineStrength > 0.0)
+                previewOutline = (1.0 - smoothstep(max(0.0, outlinePx-childAA*0.4),
+                     outlinePx+childAA*0.4, max(0.0,-childSd))) * outlineStrength * previewBody;
+            if (previewBody > 0.001) {
+                vec2 childNormal = normalize(childGrad + vec2(1e-5));
+                float childReach = max(0.0, ubo.p_previewReachPx * childStyleScale);
+                if (childReach > 0.001) {
+                    float childDepth = clamp(-childSd / childReach, 0.0, 1.0);
+                    float lensCap = min(max(ubo.p_previewLensPx * childStyleScale, 0.0), childMin * 0.32);
+                    previewBendPx = -childNormal * lensCap *
+                            circleMapRealistic(1.0 - childDepth) * previewBody;
+                }
+                vec2 lightXY = vec2(float(ubo.p_previewDirection & 65535u),
+                                   float(ubo.p_previewDirection >> 16u)) * (2.0/65535.0) - 1.0;
+                previewFacing = clamp(dot(childNormal, lightXY), -1.0, 1.0);
             }
         }
     }
 
-    vec2 baseOffset = kyToUv * (dLens * lensDir + previewBendPx);
+    vec2 baseOffset = kyToUv * (dLens * lensDir + previewBendPx * previewAlpha);
     vec2 uvCenter = backdropUv(screenUv, baseOffset);
     float avgDim = (glassSize.x + glassSize.y) * 0.5;
 
@@ -821,14 +897,22 @@ void main() {
 
     ringShadedGlass = mix(ringShadedGlass, ubo.p_baseColor.rgb, ubo.p_baseColor.a);
 
-    // A small local body tint and directional glint on the reused texture.
-    // This is nested optical styling of the same source, not a second
-    // refraction of an already-rendered folder; alpha remains the parent's.
-    if (previewBody > 0.001 || previewRim > 0.001) {
-        float lit = clamp(0.5 + previewFacing * 0.5, 0.0, 1.0);
-        ringShadedGlass = mix(ringShadedGlass, vec3(1.0), previewBody * 0.045);
-        ringShadedGlass = mix(ringShadedGlass, vec3(0.08), previewRim * (1.0 - lit) * 0.25);
-        ringShadedGlass = mix(ringShadedGlass, vec3(1.0), previewRim * lit * 0.55);
+    // A subdued local directional glint and optional icon-outline band.
+    // No constant white body wash or forced dark rim; the independent icon
+    // settings control these effects. Blend the complete local child shading
+    // once using motion alpha; the parent's opacity and texture samples are
+    // unchanged. Apply alpha after clamps so strong glints fade continuously.
+    if (previewRim > 0.001 || previewOutline > 0.001) {
+        float front = float(ubo.p_previewLight & 1023u) * (4.0/1023.0);
+        float opposite = float((ubo.p_previewLight >> 10u) & 1023u) * (4.0/1023.0);
+        float light = max(previewFacing,0.0)*front + max(-previewFacing,0.0)*opposite*0.55;
+        float glint = clamp(previewRim * light * 0.55, 0.0, 0.22);
+        float lit = clamp(0.5+previewFacing*0.5,0.0,1.0);
+        vec3 previewShadedGlass = mix(ringShadedGlass, vec3(0.10),
+                              clamp(previewOutline*(1.0-lit)*0.28,0.0,0.18));
+        previewShadedGlass = mix(previewShadedGlass, vec3(1.0),
+                              clamp(glint + previewOutline*lit*0.45,0.0,0.30));
+        ringShadedGlass = mix(ringShadedGlass, previewShadedGlass, previewAlpha);
     }
 
     if (showNormals) {

@@ -11,9 +11,23 @@ struct ld_preview_owner_slot { uintptr_t key; int64_t id; };
 static struct ld_preview_owner_slot ld_preview_owners[LD_PREVIEW_OWNER_SLOTS];
 static pthread_mutex_t ld_preview_owner_lock=PTHREAD_MUTEX_INITIALIZER;
 static int ld_preview_owner_active;
+/* Probe only once per live native filter on an otherwise eligible scene
+ * submission; clear from the same verified destruction paths. */
+static uintptr_t ld_preview_probe_keys[LD_PREVIEW_OWNER_SLOTS];
 static unsigned ld_preview_owner_bucket(uintptr_t p) {
     uintptr_t x=p>>3;
     return (unsigned)(x^(x>>12)^(x>>24))&(LD_PREVIEW_OWNER_SLOTS-1);
+}
+static inline int ld_preview_probe_once(uintptr_t p) {
+    if(!p||(p&7u))return 0;
+    uintptr_t empty=0;
+    return __atomic_compare_exchange_n(&ld_preview_probe_keys[ld_preview_owner_bucket(p)],&empty,p,0,
+                                       __ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+}
+static inline void ld_preview_probe_erase(uintptr_t p) {
+    uintptr_t expected=p;
+    if(p)__atomic_compare_exchange_n(&ld_preview_probe_keys[ld_preview_owner_bucket(p)],&expected,0,0,
+                                      __ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
 }
 static inline int64_t ld_preview_owner_get(uintptr_t p) {
     if (!p || !__atomic_load_n(&ld_preview_owner_active,__ATOMIC_ACQUIRE)) return 0;

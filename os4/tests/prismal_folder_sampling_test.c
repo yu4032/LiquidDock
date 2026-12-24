@@ -10,6 +10,7 @@ static struct ld_grid_conf g_home_options;
 static unsigned g_ld_conf_inotify_active, g_ld_conf_inotify_gen, g_dock_size_dirty;
 static int g_icon_glass_radius_installed;
 #include "preview_lattice.h"
+#include "preview_motion.h"
 #include "glass_superellipse.h"
 #include "prismal_glass.h"
 
@@ -211,33 +212,104 @@ static void test_preview_grid_ubo(void) {
     ld_prismal_bake_ubo(&baked,&o,3.0f);
     g_home_options.glass_enabled=1;g_home_options.glass_icons=1;
     g_home_options.large_folder_glass=1;g_preview_lattice_enabled=1;
+    g_home_options.glass_icon_corner=16;
+    struct ld_prismal_options scopes[LD_GLASS_SCOPE_COUNT];
+    for(int i=0;i<LD_GLASS_SCOPE_COUNT;i++)scopes[i]=o;
+    scopes[LD_GLASS_SCOPE_ICON].lens_refraction=0;
+    scopes[LD_GLASS_SCOPE_ICON].icon_backlit_enabled=0;
+    scopes[LD_GLASS_SCOPE_ICON].continuous_corners=1;
+    ld_prismal_publish_scoped_opts(&o,scopes);
+    ld_prismal_snapshot_enter();
 
     unsigned slot=ld_preview_slot(17);
     struct ld_preview_lattice l={{.15f,.30f},{.3f,.4f},{.1f,.2f},3u|(2u<<8),0x25u};
     g_preview_views[slot].direction=1;
     g_preview_views[slot].id=17;g_preview_views[slot].fw=393.0;g_preview_views[slot].fh=170.0;
+#ifdef LD_PREVIEW_REFERENCE_DP
+    g_preview_views[slot].reference_icon_dp=60;
+#endif
     g_preview_encoded[slot][0]=l;g_preview_encoded_ok[slot][0]=1;
     struct ld_gse_draw_kind draw={.kind=LD_GLASS_KIND_LARGE_FOLDER,.known=1};
     draw.folder.seen=1;draw.folder.model=17;
     draw.folder.observed_rect[2]=393;draw.folder.observed_rect[3]=170;
     g_ld_gse_draw_kind=&draw;
     uint8_t ubo[0x180]={0}; uint32_t flags;
+    ld_write_u32(ubo,0x160u,0x12345678u);
     ld_write_vec3(ubo,0x10u,1179,510,30);
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
     memcpy(&flags,ubo+0x94,4);assert(flags&32u);
     assert(!memcmp(ubo+0x140,&l,32));
+    assert(flags&LD_PREVIEW_STYLE_CONTINUOUS);
+    uint32_t native_cs;memcpy(&native_cs,ubo+0x160u,4);assert(native_cs==0x12345678u);
+    struct ld_preview_icon_style child_style;
+    memcpy(&child_style,ubo+0x164u,sizeof child_style);
+    assert(child_style.radius>0 && child_style.edge>0);
+    assert(child_style.lens==0 && child_style.outline==0); /* ICON scope, not parent */
+#ifdef LD_PREVIEW_REFERENCE_DP
+    assert(fabsf(child_style.radius-27.2f)<.1f); /* child 102px / normal 180px × 48px radius */
+#endif
+    /* A frozen motion packet is attached to this native filter operation,
+     * not a newer page's lattice. Verify actual UBO flag/packed alpha and
+     * fail-closed invalidity on the same draw. */
+    struct ld_preview_motion_item mi={.id=17,.layout_generation=42,.valid=1,.fw=393,.fh=170,
+        .reference_dp=60,.lattice=l};
+    mi.lattice.origin[0]+=.05f;mi.lattice.dims|=32768u<<16;
+    draw.folder.filter=0x1000;g_preview_motion_enabled=1;
+    assert(ld_preview_clone_store(draw.folder.filter,&mi));
+    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4); assert((flags&160u)==160u);
+    assert(!memcmp(ubo+0x140,&mi.lattice,32));
+    mi.valid=0;assert(ld_preview_clone_store(draw.folder.filter,&mi));
+    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4); assert(!(flags&160u));
+    ld_preview_clone_erase(draw.folder.filter);g_preview_motion_enabled=0;
     /* A different geometry/model or another component must not reuse a grid. */
     draw.folder.model=18;
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
-    memcpy(&flags,ubo+0x94,4);assert(!(flags&32u));
+    memcpy(&flags,ubo+0x94,4);assert(!(flags&32u)&&!(flags&LD_PREVIEW_STYLE_CONTINUOUS));
     draw.folder.model=17;
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_WIDGET,1,0);
     memcpy(&flags,ubo+0x94,4);assert(!(flags&32u));
     g_ld_gse_draw_kind=NULL;g_preview_lattice_enabled=0;
+    ld_prismal_snapshot_leave();
+    g_home_options.glass_icon_corner=0;
+    g_home_options.glass_enabled=0;g_home_options.glass_icons=0;g_home_options.large_folder_glass=0;
+}
+
+static void test_preview_mini_ubo(void) {
+    struct ld_prismal_options o,scopes[LD_GLASS_SCOPE_COUNT];struct ld_prismal_baked_ubo baked;ld_prismal_options_defaults(&o);ld_prismal_bake_ubo(&baked,&o,3);
+    for(int i=0;i<LD_GLASS_SCOPE_COUNT;i++)scopes[i]=o;
+    ld_prismal_publish_scoped_opts(&o,scopes);ld_prismal_snapshot_enter();
+    g_home_options.glass_enabled=1;g_home_options.glass_icons=1;g_home_options.large_folder_glass=1;g_preview_lattice_enabled=1;
+    struct ld_preview_view v={.id=117,.fw=100,.fh=100,.count=7,.direction=1,.seen=127,.normal=7|8|64,.reference_icon_dp=58};
+    v.rect[0]=(struct ld_preview_rect){0,0,40,40};v.rect[1]=(struct ld_preview_rect){50,0,40,40};v.rect[2]=(struct ld_preview_rect){0,50,40,40};
+    for(unsigned i=0;i<4;i++)v.rect[3+i]=(struct ld_preview_rect){50+(i&1)*20,50+(i>>1)*20,17,17};
+    assert(ld_preview_lattice_publish(&v));
+    struct ld_preview_lattice l;struct ld_preview_mini mini;float ref;uint32_t expected[8],flags=0;
+    assert(ld_preview_lattice_get_full(117,100,100,&l,&ref,&mini)&&mini.mask==9);
+    assert(ld_preview_pack_compact(&l,&mini,expected));
+    struct ld_gse_draw_kind draw={.kind=LD_GLASS_KIND_LARGE_FOLDER,.known=1};draw.folder.seen=1;draw.folder.model=117;draw.folder.filter=0x12800;
+    draw.folder.observed_rect[2]=100;draw.folder.observed_rect[3]=100;g_ld_gse_draw_kind=&draw;
+    uint8_t ubo[0x180]={0};ld_write_vec3(ubo,0x10u,300,300,30);ld_write_u32(ubo,0x160,0x1234);
+    ld_prismal_fill_ubo_baked(ubo,&baked,3,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4);assert((flags&288u)==288u);assert(!memcmp(ubo+0x140,expected,32));
+    uint32_t cs=0;memcpy(&cs,ubo+0x160,4);assert(cs==0x1234);
+    struct ld_preview_motion_item mi={.id=117,.layout_generation=20,.valid=1,.fw=100,.fh=100,.reference_dp=58,.lattice=l,.mini=mini};
+    mi.mini.origin[0]+=.1f;mi.lattice.origin[0]+=.1f;mi.lattice.dims|=32768u<<16;
+    assert(ld_preview_pack_compact(&mi.lattice,&mi.mini,expected));
+    g_preview_motion_enabled=1;assert(ld_preview_clone_store(draw.folder.filter,&mi));
+    ld_prismal_fill_ubo_baked(ubo,&baked,3,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4);assert((flags&416u)==416u);assert(!memcmp(ubo+0x140,expected,32));
+    mi.mini.mask=0;assert(ld_preview_clone_store(draw.folder.filter,&mi));
+    ld_prismal_fill_ubo_baked(ubo,&baked,3,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4);assert((flags&416u)==160u);assert(!memcmp(ubo+0x140,&mi.lattice,32));
+    ld_preview_clone_erase(draw.folder.filter);ld_preview_lattice_reset(117);ld_prismal_snapshot_leave();
+    g_ld_gse_draw_kind=NULL;g_preview_motion_enabled=0;g_preview_lattice_enabled=0;
     g_home_options.glass_enabled=0;g_home_options.glass_icons=0;g_home_options.large_folder_glass=0;
 }
 
 int main(void) {
+    test_preview_mini_ubo();
     test_preview_grid_ubo();
     (void)ld_glass_superellipse_install;
     (void)ld_soft_glass_corner_install;

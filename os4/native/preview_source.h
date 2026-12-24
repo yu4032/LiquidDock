@@ -101,10 +101,12 @@ static inline int ld_preview_source_page_checked(const struct ld_preview_heap *h
         if(ld_preview_source_cid(h,e)!=0xa9eu)continue;
         int64_t t=-1,mt=-1,isx=-1,isy=-1,id=-1;
         uintptr_t item=ld_preview_source_ref(h,e,0x1f);
+        int have_id=item&&h->read(item+h->id_off,&id,8)&&id>0;
+        if(have_id)v->item_id[i]=id;
         if(!item || ld_preview_source_cid(h,item)==0x8dau ||
            !h->read(e+0xf,&t,8)||(t!=0&&t!=1)||
            !h->read(item+h->type_off,&mt,8)||mt!=t||
-           !h->read(item+h->id_off,&id,8)||id<=0||
+           !have_id||
            !h->read(item+h->sx_off,&isx,8)||isx!=1||
            !h->read(item+h->sy_off,&isy,8)||isy!=1)continue;
         v->normal|=bit;

@@ -90,3 +90,105 @@ and getHomeRotation are attested. No global change to rotation, SurfaceFlinger o
 This repairs the coordinate-system gate for a **static destination handoff**. It cannot
 establish that Flutter renders the destination glass before the independent SF bitmap is
 released or provide live glass on that moving bitmap. Device testing remains necessary.
+
+## Deferred read-only source/ordering experiment
+
+The CI257 log reached root Canvas quarter=3 and progressed from alpha 0 through 1,
+but every target match and confirmation remained zero. This is not corrected by
+weakening geometry gates. The following optional diagnostic changes neither the
+SurfaceControl animation nor renderer inputs/outputs.
+
+With debug logging enabled **before launcher startup**, one independent observer
+can run at exact root EndReplay caller c64454, before the original EndReplay.
+Installation requires full matching EndReplay, AcquireGlassBlurTextures and
+ConsumePendingAHB bodies, in addition to the existing root/return attestation.
+The current root Canvas, screen and current fresh ordinary-return epoch must
+agree. For each epoch, at most one pre-fade, intermediate-alpha and full-alpha
+sample is taken, globally capped at 48 messages. Normal launches, nested targets,
+unknown callers and disabled logging do not inspect any fields.
+
+The exact read chain matches AcquireGlassBlurTextures c46250..c46318:
+Canvas+0 → ContentContext; ContentContext+0 → Context shared pointer;
+Context+8 → holder; holder+0x10 → PassBlurState shared pointer.
+ContextVK/GLES vtable address points are checked. State+0 is the imported Texture
+pair, +0x28 the opaque pending hardware-buffer handle (never dereferenced), and
++0x30/+0x34 the raw pending pair passed to the importer. +0x60 is the importer,
+not pending. TextureVK/GLES vtable address points and GetSize slot must match the
+attested db2860 leaf; read the two immutable dimensions at texture+0x20 directly
+via bounded, failure-returning process_vm_readv (no unchecked dereference). No
+virtual call, no pending import, no new capture, no buffer mapping, no retention,
+no copied pixels, no changes to alpha, geometry or GPU state. A changing
+publication is reported unstable, not as a usable texture. Even a valid extent
+does not prove the texture is current wallpaper or that a moving overlay is visible.
+
+Probe status values:
+0 = verified imported texture extent; 1 = Canvas read unavailable;
+2 = Context/holder read unavailable; 3 = unexpected Context type;
+4 = state read/ownership unavailable; 5 = no PassBlurState;
+6 = no imported texture; 7 = unexpected texture type/ownership/GetSize;
+8 = invalid texture extent; 9 = unstable publication.
+Pending and imported texture are separate; importer dimension values are logged
+in raw +0x30,+0x34 order, not assumed to be logical screen width/height.
+Phase 0/1/2 means alpha zero/intermediate/full on the verified return source.
+
+### Device-only SurfaceFlinger ordering trace (no new APK required)
+
+The native Rust transaction ABI is not yet independently session-attested, so
+there is deliberately no new Rust hook. A short read-only SF layers/transactions
+trace can discriminate ordering before another visual patch. First confirm these
+sources on the actual device (some vendor builds restrict tracing):
+
+```sh
+adb shell perfetto --query | grep -E 'android.surfaceflinger.(layers|transactions|frametimeline)'
+```
+
+On a device supporting both layers and transactions, save the following as
+`liquiddock-sf-return.pbtxt`. Based on the official
+[AOSP LayerTracing ACTIVE configuration](https://android.googlesource.com/platform/frameworks/native/+/cb0c1e7c7322a99dd81680b67c0bee9e1c224051/services/surfaceflinger/Tracing/LayerTracing.h)
+and [AOSP Traceur Winscope source](https://android.googlesource.com/platform/packages/apps/Traceur/+/29570fb8ada182c25f9e5bd0254993487280cd89/src_common/com/android/traceur/PerfettoUtils.java);
+the command has not been executed on the user's device. Do not enable input event,
+screen capture, or unrelated data sources.
+
+```text
+buffers { size_kb: 32768 fill_policy: RING_BUFFER }
+duration_ms: 12000
+data_sources {
+  config {
+    name: "android.surfaceflinger.layers"
+    surfaceflinger_layers_config {
+      mode: MODE_ACTIVE
+      trace_flags: TRACE_FLAG_COMPOSITION
+      trace_flags: TRACE_FLAG_BUFFERS
+    }
+  }
+}
+data_sources {
+  config {
+    name: "android.surfaceflinger.transactions"
+    surfaceflinger_transactions_config { mode: MODE_ACTIVE }
+  }
+}
+```
+
+```sh
+adb shell perfetto --txt -c - -o /data/misc/perfetto-traces/liquiddock-sf-return.pftrace < liquiddock-sf-return.pbtxt
+adb pull /data/misc/perfetto-traces/liquiddock-sf-return.pftrace
+```
+
+During the 12-second interval: launch an ordinary 1×1 workspace app icon, return
+to the home page with the usual gesture (screen orientation held fixed), and wait
+for the animation to finish. Record the same return in a device video if needed
+to establish visible timing. Trace layer IDs, parent chain, relative Z,
+visibility/alpha, matrix, position, crop, buffer dimensions and occlusion for
+the icon versus the launcher root. This metadata may reveal app names; test only
+a nonsensitive app and share only the requested trace. No settings changes,
+root grant, capture of private pixels or global animation change.
+
+Native `SfAnimScManager::apply_icon_params_to_transaction` at 736924 issues
+matrix/position/alpha/crop/corner/show transactions; measured crop and position
+must determine actual icon pose, not the app-window spring rectangle. Compare
+those layer transactions against the launcher root's visibility throughout
+the tail. Only if actual same-frame window texture and ordering are proven
+should a separate transparent moving material be designed. A plain outline
+would itself require a verified solid Paint ABI/root transform and balanced
+clip; neither is assumed or implemented here.

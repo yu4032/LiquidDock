@@ -94,7 +94,11 @@ static inline void ld_glass_filter_scope_erase(uintptr_t filter)
 {
     if (!filter || (filter & LD_FILTER_SCOPE_MASK)) return;
     ld_glass_filter_icon_clone_erase(filter);
+    ld_preview_probe_erase(filter);
     ld_preview_owner_put(filter,0);
+#ifdef LD_PREVIEW_MOTION_NATIVE_H
+    ld_preview_clone_erase(filter);
+#endif
     if (__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == 0u) return;
     int hit = 0;
     for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {

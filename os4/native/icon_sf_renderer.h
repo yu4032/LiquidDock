@@ -6,6 +6,8 @@
 #include "icon_sf_return.h"
 #include "icon_sf_diagnostics.h"
 #include "icon_sf_render_policy.h"
+#include "icon_sf_probe.h"
+#include "dart_heap.h"
 #include "hyper_engine_resolver.h"
 #include "sha256_region.h"
 
@@ -14,6 +16,10 @@ typedef void (*ld_rf_render_target_fn)(void *, void *, void *, struct ld_rf_hfa4
 typedef void (*ld_rf_dispatch_ctor_fn)(void *,void *,void *,unsigned,unsigned,unsigned,uint64_t,uint64_t);
 static ld_rf_render_target_fn g_rf_render_target_orig;
 static ld_rf_dispatch_ctor_fn g_rf_dispatch_ctor_orig;
+/* Optional debug-only observer; no change to renderer input/output/state. */
+static void (*g_rf_end_replay_orig)(void *);
+static struct ld_rf_probe_layout g_rf_probe_layout;
+static struct ld_rf_probe_budget g_rf_probe_budget;
 static uintptr_t g_rf_engine_base, g_rf_exact_dhm;
 static unsigned g_rf_root_hooks, g_rf_renderer_bound, g_rf_rotated_root_ready;
 struct ld_rf_root_draw {
@@ -138,6 +144,37 @@ static inline float ld_rf_draw_alpha(void) {
     ++root->confirmed_draws;
     return ld_rf_tail_alpha(&root->flight);
 }
+static void ld_rf_probe_end_replay(void *self) {
+    uintptr_t lr=(uintptr_t)__builtin_return_address(0);
+    struct ld_rf_root_draw *root=g_rf_root_draw;
+    if(root && ld_rf_probe_gate(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED),
+       ld_rf_renderer_ready() && ld_rf_source_ready() && ld_rf_tracking() &&
+       atomic_load_explicit(&g_ld_rf_live,memory_order_acquire),
+       root->valid,(uintptr_t)root->canvas,(uintptr_t)self,lr,g_rf_engine_base+0xc64454u,
+       root->screen,atomic_load_explicit(&g_ld_screen_state,memory_order_acquire),
+       root->flight.epoch)) {
+        unsigned phase=ld_rf_probe_phase(ld_rf_tail_alpha(&root->flight));
+        if(ld_rf_probe_available(&g_rf_probe_budget,root->flight.epoch,phase)) {
+            struct ld_rf_flight now;
+            if(ld_rf_read_root(&now,ld_rf_render_now(),root->screen,
+                               root->map.width,root->map.height) &&
+               now.epoch==root->flight.epoch &&
+               root->screen==atomic_load_explicit(&g_ld_screen_state,memory_order_acquire)) {
+                phase=ld_rf_probe_phase(ld_rf_tail_alpha(&now));
+                if(ld_rf_probe_claim(&g_rf_probe_budget,now.epoch,phase)) {
+                    struct ld_rf_probe_sample sample;
+                    enum ld_rf_probe_code status=ld_rf_probe_inspect(
+                        (uintptr_t)self,&g_rf_probe_layout,ld_read_heap,&sample);
+                    ld_blog("icon SF return source probe epoch=%llu phase=%u status=%u texture=%u verified_extent=%u size=%ux%u pending=%u pending_extent=%u pending_pair30_34=%ux%u",
+                        (unsigned long long)now.epoch,phase,(unsigned)status,
+                        sample.texture_present,sample.texture_extent,sample.width,sample.height,
+                        sample.pending,sample.pending_extent,sample.pending_a,sample.pending_b);
+                }
+            }
+        }
+    }
+    g_rf_end_replay_orig(self);
+}
 static inline int ld_rf_engine_hash(const struct ld_hyper_engine_info *eng,
         uintptr_t va,size_t len,const char *expected) {
     uintptr_t p=eng->elf_base+va;
@@ -186,6 +223,13 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
        ld_rf_engine_hash(&eng,0xf48c3c,9256,"59231e591c892f51da300a76be007b1185844ea85f2b82eee6a99491c4cc8fea") &&
        ld_rf_engine_hash(&eng,0x1152cc8,8,"ab5676fabe1aa1ce05c9bb5fc068b24745d58cd9d010af728bcd7674f0fed1fb");
     ld_blog("icon SF return verified Vulkan pre-rotation=%u",g_rf_rotated_root_ready);
+    /* Probe-only attestation is independent of the functional renderer.
+     * Acquire's chain and Consume's pending/texture fields are checked
+     * before their own hooks install; nothing is called by the probe. */
+    int probe_verified=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
+       ld_rf_engine_hash(&eng,0xc4d868,5272,"6619aa38d3e1ec76ad000671e2becb95cf2589d67c7bd44ba06b9ada5bc59420") &&
+       ld_rf_engine_hash(&eng,0xc45964,11624,"5d93f3fee620a6d9af51305ab3f54625321fbea0fd71cf5ce47ffb4e746cba82") &&
+       ld_rf_engine_hash(&eng,0xc3be0c,596,"05ab94794d0b647aa2b37d55d516a097f2fc0913030a71eff97cda8524583981");
     g_rf_engine_base=eng.elf_base;
     g_rf_exact_dhm=eng.elf_base+0xc3c20cu;
     void *ctor=(void*)(eng.elf_base+0xc5cc9cu),*render=(void*)(eng.elf_base+0xc621dcu);
@@ -195,6 +239,16 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
     if(api->hook(render,(void*)ld_rf_render_target,(void**)&g_rf_render_target_orig)!=0||!g_rf_render_target_orig) {
         ld_blog("icon SF return renderer skipped: root hook failed");return;
     }
+    if(probe_verified) {
+        g_rf_probe_layout=(struct ld_rf_probe_layout){
+            eng.elf_base+0x119d7c0u, eng.elf_base+0x119c1b8u,
+            eng.elf_base+0x119f270u, eng.elf_base+0x119cc50u,
+            eng.elf_base+0xdb2860u};
+        void *end=(void*)(eng.elf_base+0xc4d868u);
+        int rc=api->hook(end,(void*)ld_rf_probe_end_replay,(void**)&g_rf_end_replay_orig);
+        ld_blog("icon SF return read-only source probe installed=%d",rc==0&&g_rf_end_replay_orig!=NULL);
+    } else if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED))
+        ld_blog("icon SF return read-only source probe skipped: body attestation");
     __atomic_store_n(&g_rf_root_hooks,1u,__ATOMIC_RELEASE);
     ld_blog("icon SF return root renderer hooks installed; awaiting exact DrawHyperMaterial");
 }

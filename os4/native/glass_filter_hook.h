@@ -13,6 +13,8 @@ static void *g_orig_glass_shared __attribute__((used));
 static int g_glass_shared_scope_ready;
 #endif
 static uintptr_t g_glass_vt_expect;
+static uintptr_t g_preview_scene_shared_entry __attribute__((unused));
+static int g_preview_scene_native_size_ready __attribute__((unused));
 static uintptr_t g_glass_eng_base;
 static int g_ld_glass_sampling_path_ready __attribute__((used));
 
@@ -221,7 +223,7 @@ static void *ld_unwrap_glass_hook(void *filter, int depth)
  * Call the verified original with its own return storage, then propagate
  * only identity metadata; do not keep a borrowed pointer or retain a ref. */
 __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
-        const void *src, struct ld_cpp_shared_ptr *out)
+        const void *src, struct ld_cpp_shared_ptr *out, uintptr_t caller_lr)
 {
     register const void *x0_arg __asm__("x0") = src;
     register void *x8_ret __asm__("x8") = out;
@@ -246,6 +248,9 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
         ((uintptr_t)out->ptr & LD_FILTER_SCOPE_MASK)) {
         ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
         ld_preview_owner_put((uintptr_t)out->ptr,0);
+#ifdef LD_PREVIEW_MOTION_NATIVE_H
+        ld_preview_clone_erase((uintptr_t)out->ptr);
+#endif
         return;
     }
     /* Both objects are live during this verified native copy call; avoid
@@ -255,9 +260,17 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
     if (!srcvt || srcvt!=dstvt) {
         ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
         ld_preview_owner_put((uintptr_t)out->ptr,0);
+#ifdef LD_PREVIEW_MOTION_NATIVE_H
+        ld_preview_clone_erase((uintptr_t)out->ptr);
+#endif
         return;
     }
     ld_preview_owner_copy((uintptr_t)src,(uintptr_t)out->ptr);
+#ifdef LD_PREVIEW_MOTION_NATIVE_H
+    ld_preview_motion_clone_bind((uintptr_t)src,(uintptr_t)out->ptr,caller_lr,ld_preview_owner_get((uintptr_t)out->ptr));
+#else
+    (void)caller_lr;
+#endif
     if ((ld_glass_sampling_current() & (LD_SAMPLING_OVERRIDE_ENABLED|LD_SAMPLING_ICON_ENABLED))
             == (LD_SAMPLING_OVERRIDE_ENABLED|LD_SAMPLING_ICON_ENABLED))
         ld_glass_filter_scope_clone((uintptr_t)src,(uintptr_t)out->ptr);
@@ -275,6 +288,7 @@ __attribute__((naked,used)) static void ld_glass_shared_scope_hook(void)
 {
     __asm__ volatile(
         "mov x1, x8\n"
+        "mov x2, x30\n"
         "b ld_glass_shared_scope_impl\n");
 }
 
@@ -434,6 +448,16 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             int rc=api->hook((void *)shared_addr,(void *)ld_glass_shared_scope_hook,&g_orig_glass_shared);
             /* A returned trampoline is retained even on an uncertain result:
              * forward stock behavior, never publish metadata on failure. */
+            if(rc==0 && g_orig_glass_shared) {
+                __atomic_store_n(&g_preview_scene_shared_entry,shared_addr,__ATOMIC_RELEASE);
+                /* Optional old no-rect scene branch: exact FFI dispatcher
+                 * stores actual width/height as float2 at filter+0x10. */
+                static const uint32_t size_words[]={0xf9401808u,0xb4000248u,0x6e180420u,0x2f044401u,0xd2effe09u,0x6f07e7e2u,0x2ea0f824u,0x0e616803u,0x6ee0f842u,0x2ea4e465u,0x4e221c00u,0x4e080d22u,0x2ee51c64u,0x2ea3e425u,0x4ee23c00u,0x0ea12800u,0x2ee51c81u,0x2e611c60u,0xfd000900u,0xd65f03c0u};
+                uintptr_t sf=ld_he_resolve_sym_prefix(&eng,"_ZN5tonic13FfiDispatcherIN7flutter11ImageFilterEMS2_FvddEXadL_ZNS2_13setActualSizeEddEEE4Call");
+                uint32_t w[sizeof size_words/sizeof size_words[0]];
+                int size_ok=sf>=eng.text_start&&sf<=eng.text_end&&eng.text_end-sf>=sizeof w&&ld_read_heap(sf,w,sizeof w)&&!memcmp(w,size_words,sizeof w);
+                __atomic_store_n(&g_preview_scene_native_size_ready,size_ok,__ATOMIC_RELEASE);
+            }
             __atomic_store_n(&g_glass_shared_scope_ready,rc==0 && g_orig_glass_shared,__ATOMIC_RELEASE);
             ld_blog("glass shared scope hook result=%d ready=%d",rc,g_glass_shared_scope_ready);
         } else {

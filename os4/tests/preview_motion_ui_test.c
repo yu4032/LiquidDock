@@ -1,0 +1,132 @@
+/* Mock live heap, exact 1383 offsets, native hook boundary not executed. */
+#include "preview_motion.h"
+#include <assert.h>
+#include <stddef.h>
+#include <stdarg.h>
+struct ld_dart_context{uint64_t x[31];};
+struct ld_ws_ctx{uint64_t x[31];};
+struct {unsigned item_id,item_type_id,item_span_x,item_span_y;}g_ld_off={7,0xf,0x1f,0x27};
+struct native_api{int(*hook)(void*,void*,void**);};typedef int ld_lib_info;
+static uint64_t g_fsp_clip_until_ms=1200,now=100;
+static unsigned g_fsp_ctrl_cid=0x996,g_fsp_model_cid=0x8d9;
+static unsigned g_fsp_singl_ft_off=0x40,g_fsp_dep_off=0x1b;
+static int g_diag_logging;
+enum {LD_FSP_GEST_IDLE=0,LD_FSP_GEST_LOCKED=2};
+static struct {int state;int64_t folder_id;} g_fsp_gest;
+static __thread const struct ld_preview_scene_packet *g_preview_motion_ui;
+#define BASE UINT64_C(0x100000000)
+#define OBJ(o) (BASE+(o)+1u)
+static unsigned char mem[16384];
+static int ld_read_heap(uintptr_t p,void *out,size_t n){
+    if(p<BASE||p-BASE>sizeof mem||n>sizeof mem-(p-BASE))return 0;
+    memcpy(out,mem+p-BASE,n);return 1;
+}
+static void w32(uintptr_t p,uint32_t x){memcpy(mem+p-BASE,&x,4);}
+static void w64(uintptr_t p,uint64_t x){memcpy(mem+p-BASE,&x,8);}
+static void wd(uintptr_t p,double x){memcpy(mem+p-BASE,&x,8);}
+static void cid(uintptr_t p,unsigned x){w32(p-1,x<<12);}
+static void ref(uintptr_t p,uintptr_t q){w32(p,(uint32_t)q);}
+#include "preview_source.h"
+static uintptr_t ld_preview_diag_ref(const struct ld_dart_context*c,uintptr_t p,unsigned off){
+    struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};return ld_preview_source_ref(&h,p,off);
+}
+static unsigned ld_preview_diag_cid(uintptr_t p){struct ld_preview_heap h={.read=ld_read_heap};return ld_preview_source_cid(&h,p);}
+static int ld_preview_diag_model(uintptr_t b,uintptr_t nul,uintptr_t p,int64_t*id,int64_t*x,int64_t*y){
+    struct ld_preview_heap h={.base=b,.null_obj=nul,.read=ld_read_heap};uintptr_t m=ld_preview_source_ref(&h,p,0x83);
+    return m&&ld_read_heap(m+7,id,8)&&ld_read_heap(m+0x1f,x,8)&&ld_read_heap(m+0x27,y,8);
+}
+static uint64_t ld_fsp_now_ms(void){return now;}
+static int ld_fsp_is_editing_or_dragging(const struct ld_dart_context*c){(void)c;return 0;}
+static int ld_preview_diag_claim(unsigned*p,unsigned n,unsigned lim){(void)p;(void)n;(void)lim;return 0;}
+static void ld_blog(const char*f,...){(void)f;}
+static int ld_preview_diag_body(const ld_lib_info*l,uintptr_t a,size_t n,const unsigned char*h,uintptr_t*r){(void)l;(void)a;(void)n;(void)h;(void)r;return 1;}
+static int ld_vaddr_to_runtime(const ld_lib_info*l,uintptr_t a,uintptr_t*r){(void)l;*r=a;return 1;}
+static int ld_hook_site_safe(uintptr_t a,const char*n){(void)a;(void)n;return 1;}
+static int ld_pin_code_pages_soft(uintptr_t a,size_t n){(void)a;(void)n;return 1;}
+#define LD_DART_OBSERVER(name,cb,orig) static void name(void){struct ld_dart_context c={0};cb(&c);(void)orig;}
+#define LD_WS_PRE_POST_OBSERVER_GC_SAFE(name,pre,post,orig) static void name(void){struct ld_ws_ctx c={0};pre(&c);post(&c);(void)orig;}
+#include "preview_motion_ui.h"
+int main(void){
+    (void)ld_preview_motion_ui_install;
+    uintptr_t ctrl=OBJ(256),model=OBJ(1024),map=OBJ(1280),data=OBJ(1536),rx=OBJ(1792),list=OBJ(2048),fp=BASE+12288;
+    cid(ctrl,g_fsp_ctrl_cid);cid(model,g_fsp_model_cid);cid(data,0x5a);cid(list,0x5a);
+    ref(ctrl+0x83,model);w64(model+7,117);w64(model+0x1f,2);w64(model+0x27,2);
+    ref(ctrl+0x1a7,map);ref(map+0xf,data);w32(data+0xb,12);w32(map+0x13,8);
+    /* unused capacity has stale key0/other value; must ignore beyond used */
+    w32(data+0x1f,0);ref(data+0x23,OBJ(3456));
+    ref(ctrl+0x163,rx);ref(rx+0xf,list);w32(list+0xb,4);
+    struct ld_dart_context c={0};c.x[22]=OBJ(32);c.x[28]=1;c.x[29]=fp;
+    struct ld_preview_view v={.id=117,.fw=170,.fh=170,.ph=20,.pv=20,.direction=1,.actual_build=1,.count=2,.seen=3,.normal=3,.reference_icon_dp=70};
+    for(unsigned i=0;i<2;i++){
+        uintptr_t entry=OBJ(2304+i*128),app=OBJ(2816+i*128),anim=OBJ(3328+i*128),orig=OBJ(3840+i*128),ctx=OBJ(4352+i*128),widget=OBJ(4864+i*128),offset=OBJ(5376+i*128);
+        cid(entry,0xa9e);cid(app,0x8da);ref(entry+0x1f,app);w64(app+7,200+i);ref(list+0xf+i*4,entry);
+        cid(anim,0xaab);ref(anim+7,ctrl);w64(anim+0xb,i);w32(data+0xf+8*i,2*i);ref(data+0x13+8*i,anim);
+        cid(orig,0x237f);ref(orig+0xf,ctrl);w64(orig+0x13,i);ref(orig+0x1b,c.x[22]+0x30);
+        ref(ctx+0xf,orig);ref(ctx+0x13,anim);cid(widget,0x216d);cid(offset,0x27e9);
+        ref(widget+0x17,offset);wd(widget+0xf,.5);wd(widget+0x1b,1);wd(offset+7,-16);wd(offset+0xf,0);
+        v.rect[i]=(struct ld_preview_rect){30+i*70,30,50,50};v.item_id[i]=200+i;
+    }
+    __atomic_store_n(&g_preview_lattice_enabled,1,__ATOMIC_RELEASE);__atomic_store_n(&g_preview_motion_enabled,1,__ATOMIC_RELEASE);
+    assert(ld_preview_lattice_publish(&v));
+    ld_preview_motion_track(117,now);assert(ld_preview_motion_is_tracked(117));
+    for(unsigned i=0;i<2;i++){w64(fp-0x10,OBJ(4352+i*128));c.x[0]=OBJ(4864+i*128);ld_preview_motion_child(&c);}
+    struct ld_ws_ctx w={0};memcpy(w.x,c.x,sizeof w.x);w.x[30]=g_preview_motion_render_return=0xcafe;
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->count==1&&g_preview_motion_ui->item[0].valid);
+    assert(fabs(g_preview_motion_ui->item[0].lattice.origin[0]-19.0/170)<.00001);
+    assert(g_preview_motion_ui->item[0].lattice.dims>>16==32768);
+    ld_preview_motion_render_post(&w);assert(!g_preview_motion_ui);
+    /* Timer expiry during a locked hold is not a static scene. */
+    now=4000;g_fsp_gest.state=LD_FSP_GEST_LOCKED;g_fsp_gest.folder_id=117;
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->item[0].valid);ld_preview_motion_render_post(&w);
+    g_fsp_gest.state=0;
+    /* Next-frame stale animation controller is rejected, even if its ctrl
+     * and slot fields still look valid. */
+    ref(data+0x13,OBJ(3456));w64(fp-0x10,OBJ(4352));c.x[0]=OBJ(4864);ld_preview_motion_child(&c);
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&!g_preview_motion_ui->item[0].valid);ld_preview_motion_render_post(&w);
+    /* Timeout is not proof of settling, old tracked owner stays fail-closed. */
+    now=4000;ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&!g_preview_motion_ui->item[0].valid);ld_preview_motion_render_post(&w);
+    assert(ld_preview_motion_is_tracked(117));
+    ld_preview_motion_track(1,now);assert(ld_preview_motion_is_tracked(117)&&ld_preview_motion_is_tracked(1));
+    /* A real fresh settled pose after release retires only this model. */
+    ref(data+0x13,OBJ(3328));
+    for(unsigned i=0;i<2;i++){wd(OBJ(5376+i*128)+7,0);wd(OBJ(4864+i*128)+0xf,1);w64(fp-0x10,OBJ(4352+i*128));c.x[0]=OBJ(4864+i*128);ld_preview_motion_child(&c);}
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->item[0].valid);ld_preview_motion_render_post(&w);
+    assert(!ld_preview_motion_is_tracked(117)&&ld_preview_motion_is_tracked(1));
+    w.x[30]=0xdead;ld_preview_motion_render_pre(&w);assert(!g_preview_motion_ui);ld_preview_motion_render_post(&w);
+    /* Fresh live registry and full source page, now no constructed-child
+     * witness for this new semantic generation. Include an occupied mini
+     * ordinary cell: static main fit alone cannot authorize recovery. */
+    uintptr_t thread=BASE+10000,ft=BASE+10200,registry=OBJ(11000),rdata=OBJ(11200),dep=OBJ(11400),strat=OBJ(6000),geos=OBJ(6400);
+    c.x[26]=thread;w.x[26]=thread;w.x[30]=g_preview_motion_render_return;
+    w64(thread+0x78,ft);w64(ft+g_fsp_singl_ft_off,registry);ref(registry+0xf,rdata);w32(registry+0x13,4);
+    cid(rdata,0x5a);w32(rdata+0xb,4);ref(rdata+0xf,OBJ(11600));ref(rdata+0x13,dep);ref(dep+g_fsp_dep_off,ctrl);
+    ref(ctrl+0x1a3,strat);wd(strat+0xf,v.fw);wd(strat+0x17,v.fh);wd(strat+0x37,v.ph);wd(strat+0x2f,v.pv);
+    ref(strat+0x4b,geos);cid(geos,0x5a);w32(geos+0xb,4);
+    v.rect[1].w=20;v.rect[1].h=20;
+    for(unsigned i=0;i<2;i++){
+        uintptr_t entry=OBJ(2304+i*128),app=OBJ(2816+i*128),anim=OBJ(3328+i*128),geo=OBJ(6656+i*128);
+        cid(app,0x8d9);w64(entry+0xf,0);w64(app+0xf,0);w64(app+0x1f,1);w64(app+0x27,1);
+        cid(geo,0xa99);ref(geos+0xf+4*i,geo);wd(geo+7,v.rect[i].w);wd(geo+0xf,v.rect[i].h);wd(geo+0x17,v.rect[i].x);wd(geo+0x1f,v.rect[i].y);
+        for(unsigned k=0;k<4;k++){
+            uintptr_t r=OBJ(7000+(i*4+k)*96),val=OBJ(8000+(i*4+k)*96);
+            cid(val,0x3e);ref(anim+0x23+4*k,r);ref(r+0x13,val);wd(val+7,k>=2?1:0);
+        }
+    }
+    assert(ld_preview_lattice_publish(&v));ld_preview_motion_track(117,now);now+=3500;
+    assert(ld_preview_ui_settled_rx(&c,&v));
+    wd(OBJ(8000+4*96)+7,5); /* mini x is still moving */
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&!g_preview_motion_ui->item[0].valid);
+    g_preview_motion_ui=NULL;ld_preview_motion_render_post(&w);assert(ld_preview_motion_is_tracked(117));
+    wd(OBJ(8000+4*96)+7,0);now+=250;
+    /* Merely preparing a settled frame is not a native submission. */
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&!g_preview_motion_ui->item[0].valid);
+    ld_preview_motion_render_post(&w);assert(ld_preview_motion_is_tracked(117));
+    now+=250;
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&!g_preview_motion_ui->item[0].valid);
+    g_preview_motion_ui=NULL;ld_preview_motion_render_post(&w);assert(ld_preview_motion_is_tracked(117));
+    ++now;
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->item[0].valid);
+    assert(ld_preview_motion_is_tracked(117));g_preview_motion_ui=NULL;ld_preview_motion_render_post(&w);
+    assert(!ld_preview_motion_is_tracked(117)&&ld_preview_motion_is_tracked(1));
+    return 0;
+}
