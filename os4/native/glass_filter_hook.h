@@ -56,6 +56,17 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     if (vt != expect) return LD_GLASS_ACQUIRE_NATIVE;
     int prismal_active = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
     int raw_scope = ld_glass_filter_scope_lookup((uintptr_t)obj);
+#ifdef LD_ICON_SF_RENDERER_H
+    if (g_ld_gse_draw_kind && g_ld_gse_draw_kind->rf_match) {
+        /* Scope 0 by geometry alone is never an ordinary-icon identity.
+         * The verified clone metadata path is permitted. Any contradictory
+         * filter observation invalidates the entire current draw. */
+        if (!ld_glass_filter_is_icon((uintptr_t)obj,raw_scope))
+            g_ld_gse_draw_kind->rf_identity=-1;
+        else if (g_ld_gse_draw_kind->rf_identity==0)
+            g_ld_gse_draw_kind->rf_identity=1;
+    }
+#endif
     int scope = raw_scope;
     uint8_t window_blur;
     memcpy(&window_blur, (const uint8_t *)obj + 0x38u, sizeof window_blur);

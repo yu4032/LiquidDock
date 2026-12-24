@@ -9,14 +9,14 @@ tests=(
   grid_conf folder_size_policy glass_light_sample hm_transition
   screen_rotation_cal screen_rotation_math layout_memory layout_changes layout_recovery_checkpoint
   layout_load layout_runtime layout_cold_reflow_checkpoint frb_layout_isolation
-  glass_filter_lifetime prismal_glass prismal_folder_sampling
+  glass_filter_lifetime prismal_glass prismal_folder_sampling icon_sf_render_policy icon_sf_return icon_sf_source
 )
 for test in "${tests[@]}"; do
   sources=("os4/tests/${test}_test.c")
   if [[ "$test" == process_gate ]]; then sources+=(os4/native/process_gate.c); fi
   flags=()
   case "$test" in
-    frb_layout_isolation|glass_filter_lifetime|prismal_glass|prismal_folder_sampling) flags+=(-O2 -pthread) ;;
+    frb_layout_isolation|glass_filter_lifetime|prismal_glass|prismal_folder_sampling|icon_sf_return|icon_sf_source) flags+=(-O2 -pthread) ;;
   esac
   echo "=== ${test}_test ==="
   "${CC:-cc}" -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -Ios4/native \

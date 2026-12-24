@@ -1,0 +1,167 @@
+#ifndef LD_ICON_SF_RENDERER_H
+#define LD_ICON_SF_RENDERER_H
+/* Exact 1383 engine adapter. No new surface, capture, or forced animation.
+ * A root framebuffer render owns a bounded transient flight snapshot.
+ * No native or Dart address is retained across a render invocation. */
+#include "icon_sf_return.h"
+#include "icon_sf_render_policy.h"
+#include "hyper_engine_resolver.h"
+#include "sha256_region.h"
+
+struct ld_rf_hfa4 { float x,y,r,b; };
+typedef void (*ld_rf_render_target_fn)(void *, void *, void *, struct ld_rf_hfa4, unsigned, const float *);
+typedef void (*ld_rf_dispatch_ctor_fn)(void *,void *,void *,unsigned,unsigned,unsigned,uint64_t,uint64_t);
+static ld_rf_render_target_fn g_rf_render_target_orig;
+static ld_rf_dispatch_ctor_fn g_rf_dispatch_ctor_orig;
+static uintptr_t g_rf_engine_base, g_rf_exact_dhm;
+static unsigned g_rf_root_hooks, g_rf_renderer_bound;
+struct ld_rf_root_draw {
+    void *canvas;
+    struct ld_rf_flight flight;
+    uint64_t screen;
+    int valid;
+    unsigned candidate_matches, confirmed_draws;
+};
+static __thread struct ld_rf_root_draw *g_rf_root_draw;
+static __thread struct ld_rf_render_guard g_rf_root_guard;
+static inline int ld_rf_renderer_ready(void) {
+    return __atomic_load_n(&g_rf_renderer_bound,__ATOMIC_ACQUIRE)!=0;
+}
+static inline uint64_t ld_rf_render_now(void) {
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+    return (uint64_t)t.tv_sec*UINT64_C(1000000000)+t.tv_nsec;
+}
+static void ld_rf_dispatch_ctor(void *self,void *context,void *target,unsigned a,unsigned b,
+                               unsigned blend,uint64_t rect0,uint64_t rect1) {
+    uintptr_t lr=(uintptr_t)__builtin_return_address(0);
+    g_rf_dispatch_ctor_orig(self,context,target,a,b,blend,rect0,rect1);
+    if (g_rf_root_draw && g_rf_root_draw->valid &&
+        lr==g_rf_engine_base+0xc63218u && self) {
+        if (g_rf_root_draw->canvas) g_rf_root_draw->valid=0;
+        else g_rf_root_draw->canvas=(uint8_t*)self+0x1d0u;
+    }
+}
+static void ld_rf_render_target(void *context,void *target,void *list,
+        struct ld_rf_hfa4 rect,unsigned flag,const float *matrix) {
+    uintptr_t lr=(uintptr_t)__builtin_return_address(0);
+    struct ld_rf_root_draw root={0};
+    struct ld_rf_root_draw *prior=g_rf_root_draw;
+    if (!prior && (!ld_rf_renderer_ready() || !ld_rf_source_ready() || !ld_rf_tracking())) {
+        g_rf_render_target_orig(context,target,list,rect,flag,matrix);
+        return;
+    }
+    if (!prior && ld_rf_renderer_ready() && ld_rf_source_ready() && ld_rf_tracking() &&
+        (lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||
+         lr==g_rf_engine_base+0xf4d2d0u)) {
+        root.screen=atomic_load_explicit(&g_ld_screen_state,memory_order_acquire);
+        float r[4]={rect.x,rect.y,rect.r,rect.b};
+        if (ld_rf_render_full_root(root.screen,r,matrix) &&
+            ld_rf_read(&root.flight,ld_rf_render_now(),root.screen) && root.flight.has_rect) {
+            root.valid=1;
+            ld_rf_render_begin(&g_rf_root_guard,root.flight.epoch);
+        }
+    }
+    /* Unknown/nested targets must not inherit an outer canvas. */
+    g_rf_root_draw=&root;
+    g_rf_render_target_orig(context,target,list,rect,flag,matrix);
+    g_rf_root_draw=prior;
+    if (root.valid) {
+        ld_rf_render_end(&g_rf_root_guard);
+        /* Small, opt-in persistent breadcrumbs for test devices. No per-icon
+         * logging, frame capture, names, pointers or coordinates. */
+        if (__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) {
+            static __thread uint64_t last_epoch,last_ns;
+            static __thread unsigned reports;
+            uint64_t now=ld_rf_render_now();
+            if(last_epoch!=root.flight.epoch) {last_epoch=root.flight.epoch;last_ns=0;reports=0;}
+            if(reports<14u && (!last_ns || now-last_ns>=UINT64_C(100000000))) {
+                ++reports;last_ns=now;
+                ld_blog("icon SF return root epoch=%llu canvas=%d matches=%u confirmed=%u ambiguous=%u alpha=%.4f",
+                    (unsigned long long)root.flight.epoch,root.canvas!=NULL,
+                    root.candidate_matches,root.confirmed_draws,g_rf_root_guard.ambiguous,
+                    ld_rf_tail_alpha(&root.flight));
+            }
+        }
+    }
+}
+static inline int ld_rf_draw_matches(void *canvas,const float rect[4],const float m[16],
+                                     const float top_matrix[16]) {
+    struct ld_rf_root_draw *root=g_rf_root_draw;
+    if (!root || !root->valid || root->canvas!=canvas ||
+        root->screen!=atomic_load_explicit(&g_ld_screen_state,memory_order_acquire)) return 0;
+    /* A later transform can change the clip's meaning; decline such cases. */
+    for(unsigned i=0;i<16;i++) if(!(fabsf(m[i]-top_matrix[i])<=.0001f)) return 0;
+    struct ld_rf_render_rect observed;
+    if(!ld_rf_render_transform(rect,m,&observed)) return 0;
+    struct ld_rf_render_rect dest={root->flight.end.cx,root->flight.end.cy,
+                                  root->flight.end.w,root->flight.end.h};
+    int match=ld_rf_render_match(observed,dest);
+    if(match) ++root->candidate_matches;
+    return match;
+}
+static inline float ld_rf_draw_alpha(void) {
+    struct ld_rf_root_draw *root=g_rf_root_draw;
+    if (!root || !root->valid ||
+        root->screen!=atomic_load_explicit(&g_ld_screen_state,memory_order_acquire) ||
+        !ld_rf_render_candidate(&g_rf_root_guard)) return 1.0f;
+    ++root->confirmed_draws;
+    return ld_rf_tail_alpha(&root->flight);
+}
+static inline int ld_rf_engine_hash(const struct ld_hyper_engine_info *eng,
+        uintptr_t va,size_t len,const char *expected) {
+    uintptr_t p=eng->elf_base+va;
+    if(p<eng->text_start||p>=eng->text_end||len>eng->text_end-p) return 0;
+    struct ld_sha256 sha;
+    unsigned char digest[32];
+    static const char hex[]="0123456789abcdef";
+    ld_sha256_init(&sha);ld_sha256_update(&sha,(const void*)p,len);ld_sha256_final(&sha,digest);
+    for(unsigned i=0;i<32;i++)
+        if(expected[i*2]!=hex[digest[i]>>4]||expected[i*2+1]!=hex[digest[i]&15]) return 0;
+    return expected[64]==0;
+}
+static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
+    static int attempted;
+    if(!enabled||attempted||!api||!api->hook) return;
+    struct ld_hyper_engine_info eng;
+    if(!ld_hyper_engine_locate(&eng)) return;
+    attempted=1;
+    /* Full bodies + exact leaf clip producer and three caller instructions.
+     * No version-dependent fallback: unknown build retains legacy fallback. */
+    if(!ld_rf_engine_hash(&eng,0xc621dc,0x5ee4,"d6c9314a0eeaa8eab4aad2617fdc71615c2983c483a279771ec023fbb4351bcd")||
+       !ld_rf_engine_hash(&eng,0xc5cc9c,0x518,"a9dbc7f9680914efef0d20bda8de3577aeef191a595294fbec4050369e38f20b")||
+       !ld_rf_engine_hash(&eng,0xc3c20c,0x5834,"d898880c9060e1e07fbb4831fd4736d95a067eb0dc4ab2602784fd8ff2b29de7")||
+       !ld_rf_engine_hash(&eng,0xc3aac8,0x64,"eef61d0fd2209cdee5a65dca0d1886ffc9d464bc6ac80a90e8331cf84fcb9b90")) {
+        ld_blog("icon SF return renderer skipped: engine body mismatch");
+        return;
+    }
+    static const uintptr_t sites[]={0xf4881c,0xf4bb88,0xf4d2cc};
+    for(unsigned i=0;i<3;i++) {
+        uint32_t ins=0;uintptr_t p=eng.elf_base+sites[i];
+        if(p<eng.text_start||p>eng.text_end-4u) return;
+        memcpy(&ins,(void*)p,4);
+        uint32_t expected=UINT32_C(0x94000000)|((uint32_t)((INT64_C(0xc621dc)-(int64_t)sites[i])/4)&0x03ffffffu);
+        if(ins!=expected) {ld_blog("icon SF return renderer skipped: caller mismatch");return;}
+    }
+    g_rf_engine_base=eng.elf_base;
+    g_rf_exact_dhm=eng.elf_base+0xc3c20cu;
+    void *ctor=(void*)(eng.elf_base+0xc5cc9cu),*render=(void*)(eng.elf_base+0xc621dcu);
+    if(api->hook(ctor,(void*)ld_rf_dispatch_ctor,(void**)&g_rf_dispatch_ctor_orig)!=0||!g_rf_dispatch_ctor_orig) {
+        ld_blog("icon SF return renderer skipped: dispatcher hook failed");return;
+    }
+    if(api->hook(render,(void*)ld_rf_render_target,(void**)&g_rf_render_target_orig)!=0||!g_rf_render_target_orig) {
+        ld_blog("icon SF return renderer skipped: root hook failed");return;
+    }
+    __atomic_store_n(&g_rf_root_hooks,1u,__ATOMIC_RELEASE);
+    ld_blog("icon SF return root renderer hooks installed; awaiting exact DrawHyperMaterial");
+}
+static inline int ld_rf_root_hooks_ready(void) {
+    return __atomic_load_n(&g_rf_root_hooks,__ATOMIC_ACQUIRE)!=0;
+}
+static inline void ld_rf_renderer_bind_dhm(uintptr_t dhm) {
+    if(ld_rf_root_hooks_ready()&&dhm==g_rf_exact_dhm) {
+        __atomic_store_n(&g_rf_renderer_bound,1u,__ATOMIC_RELEASE);
+        ld_blog("icon SF return renderer ready: exact root canvas and clip path");
+    }
+}
+#endif

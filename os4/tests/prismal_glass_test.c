@@ -12,7 +12,17 @@ static void ld_blog(const char *fmt, ...) { (void)fmt; }
 static struct ld_grid_conf g_home_options;
 static unsigned g_ld_conf_inotify_active, g_ld_conf_inotify_gen, g_dock_size_dirty;
 static int g_icon_glass_radius_installed;
+#include <time.h>
+static int64_t test_monotonic_ns;
+static int render_test_clock(clockid_t clk, struct timespec *ts) {
+    if (clk != CLOCK_MONOTONIC || !test_monotonic_ns) return clock_gettime(clk, ts);
+    ts->tv_sec = (time_t)(test_monotonic_ns / 1000000000LL);
+    ts->tv_nsec = (long)(test_monotonic_ns % 1000000000LL);
+    return 0;
+}
+#define clock_gettime render_test_clock
 #include "prismal_glass.h"
+#undef clock_gettime
 
 static float read_f32(const uint8_t *buf, size_t off) {
     float v = 0.0f;
@@ -65,20 +75,16 @@ static uint8_t fade_render_fixture(void *self, const void *ctx, const void *enti
     (void)entity;
     assert(g_tls_is_small_icon);
     if (fade_enabled_expected) {
-        float expected_scale = fade_nested_depth ? 0.6f : 0.8f;
         float expected_tx = fade_nested_depth ? 25.0f : 100.0f;
-        assert(fabsf(g_tls_icon_scale - expected_scale) < 1e-5f);
         assert(g_tls_entity_tx == expected_tx);
         if (!fade_nested_depth) {
             fade_nested_depth++;
             assert(repl_glass_contents_render(self, ctx, fade_inner_matrix, pass));
             fade_nested_depth--;
-            assert(fabsf(g_tls_icon_scale - expected_scale) < 1e-5f);
             assert(g_tls_entity_tx == expected_tx);
         }
     } else {
         assert(g_tls_entity_tx == 0.0f && g_tls_entity_ty == 0.0f);
-        assert(g_tls_icon_scale == 1.0f);
     }
     memset(draw_ubo, 0, sizeof draw_ubo);
     ld_write_vec2(draw_ubo, 0x00u, 17.0f, 19.0f);
@@ -111,16 +117,13 @@ static void test_fade_work_is_scoped(void) {
         o.icon_return_fade = enabled;
         fade_enabled_expected = enabled;
         ld_prismal_publish_scoped_opts(&o, NULL);
-        g_tls_icon_scale = 0.9f;
         g_tls_entity_tx = 9.0f; g_tls_entity_ty = 10.0f;
         g_tls_ubo_orig_ox = 11.0f; g_tls_ubo_orig_oy = 12.0f;
         /* Keep the old fade detector disarmed; this tests state computation,
          * not a synthetic animation or changed visual calibration. */
         g_tls_fade_armed_until_ns = 0;
-        g_tls_close_fade_start_ns = 0;
         for (int i = 0; i < LD_ICON_FADE_MAX; ++i) g_tls_icon_fades[i].active = 0;
         assert(repl_glass_contents_render(contents, NULL, matrix, NULL));
-        assert(fabsf(g_tls_icon_scale - 0.9f) < 1e-5f);
         assert(g_tls_entity_tx == 9.0f && g_tls_entity_ty == 10.0f);
         assert(g_tls_ubo_orig_ox == 11.0f && g_tls_ubo_orig_oy == 12.0f);
     }
@@ -226,7 +229,54 @@ static void test_icon_sampling_quality(void) {
     ld_glass_sampling_publish(0, 1, 1.0);
 }
 
+/* Actual render entry: driver reuses one pass address over multiple draws.
+ * Static workspace zoom during an opening flight is not a home-return signal. */
+static uint8_t sample_reused_pass(void *self,const void *ctx,const void *entity,void *pass) {
+    (void)self;(void)ctx;(void)entity;(void)pass;
+    memset(draw_ubo, 0, sizeof draw_ubo);
+    ld_write_vec2(draw_ubo,0x00u,17,19);
+    ld_write_vec3(draw_ubo,0x10u,160,160,30);
+    ld_write_f32(draw_ubo,0x7cu,0.75f);
+    bind_test_ubo();
+    return 1;
+}
+static void test_reused_pass_and_app_open(void) {
+    _Alignas(16) uint8_t contents[0x200] = {0};
+    _Alignas(16) float matrix[16] = {0.8f,0,0,0, 0,0.8f,0,0, 0,0,1,0, 100,200,0,1};
+    int pass, next;
+    ld_write_vec2(contents,0x1c8u,160,160);
+    ld_write_vec4(contents,0x1d8u,0,0,60,60);
+    struct ld_prismal_options o;
+    ld_prismal_options_defaults(&o);
+    o.icon_return_fade=1;
+    ld_prismal_publish_scoped_opts(&o,NULL);
+    g_prismal_glass_active=1;
+    g_orig_glass_contents_render=sample_reused_pass;
+    g_fn_devbuf_get_contents=map_ubo;
+    g_orig_bind_ubo=bind_ok;
+    test_monotonic_ns=1000000000;
+    assert(repl_glass_contents_render(contents,NULL,matrix,&pass));
+    assert(g_tls_fade_frame_ns==test_monotonic_ns);
+    test_monotonic_ns+=16700000; /* next 60 Hz frame; exactly same address */
+    assert(repl_glass_contents_render(contents,NULL,matrix,&pass));
+    assert(g_tls_fade_frame_ns==test_monotonic_ns);
+    assert(!g_prismal_in_motion); /* do not change pass-based downsampling */
+    /* A single fallback already started at this screen position: its age
+     * must progress even if all subsequent frames share the pass address. */
+    g_tls_icon_fades[0]=(struct ld_icon_fade){117.0f,219.0f,test_monotonic_ns,1};
+    test_monotonic_ns+=60000000;
+    assert(repl_glass_contents_render(contents,NULL,matrix,&pass));
+    assert(fabsf(read_f32(draw_ubo,0x7cu)-0.375f)<1e-5f);
+    test_monotonic_ns+=60000000;
+    assert(repl_glass_contents_render(contents,NULL,matrix,&pass));
+    assert(read_f32(draw_ubo,0x7cu)==0.75f);
+    test_monotonic_ns+=300000000; /* genuinely new pass + workspace zoom on launch */
+    assert(repl_glass_contents_render(contents,NULL,matrix,&next));
+    assert(read_f32(draw_ubo,0x7cu)==0.75f);
+    test_monotonic_ns=0;
+}
 int main(void) {
+    test_reused_pass_and_app_open();
     test_popup_compose_isolation();
     test_icon_sampling_quality();
     assert(ld_sampling_capability(0, 0, 0) == LD_SAMPLING_NOT_CHECKED);

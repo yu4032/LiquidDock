@@ -193,7 +193,6 @@ static __thread int g_tls_render_scope;
 static __thread int g_tls_render_kind;
 static __thread int g_tls_render_kind_known;
 
-static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns);
 static volatile float g_prismal_lf_bg_off_2x1_x;
 static volatile float g_prismal_lf_bg_off_2x1_y;
 static volatile float g_prismal_lf_bg_off_2x2_x;
@@ -253,12 +252,10 @@ static void ld_prismal_update_motion(void *pass)
     int64_t dt_ns = now_ns - last_frame_ns;
     if (last_frame_ns == 0) {
         last_frame_ns = now_ns;
-        ld_prismal_fade_begin_frame(now_ns, 100000000LL);
         return;
     }
     if (dt_ns < 4000000LL) return; /* same frame (multiple RenderPasses within 4ms) */
     last_frame_ns = now_ns;
-    ld_prismal_fade_begin_frame(now_ns, dt_ns);
     if (dt_ns < 40000000LL) {
         if (consec_fast < 4) consec_fast++;
         if (consec_fast >= 2) {
@@ -283,8 +280,8 @@ static __thread void *g_tls_scissor_pass;
 static __thread uint64_t g_tls_scissor_lt;
 static __thread uint64_t g_tls_scissor_rb;
 
-/* 2.7.9-style smoothstep fade-in at the tail of an icon return animation (CLOSE_TO_HOME).
- * Runs exclusively on the Impeller raster thread via __thread state (zero locks). */
+/* Raster-only fallback for an individual workspace icon reappearing after idle.
+ * This is not the animation clock for an SF-owned moving bitmap. */
 enum { LD_ICON_TRACK_MAX = 64, LD_ICON_FADE_MAX = 8 };
 struct ld_icon_pos { float x, y; };
 struct ld_icon_fade { float x, y; int64_t start_ns; int active; };
@@ -295,11 +292,9 @@ static __thread int g_tls_cur_icon_n;
 static __thread struct ld_icon_fade g_tls_icon_fades[LD_ICON_FADE_MAX];
 static __thread int64_t g_tls_fade_frame_ns;
 static __thread int64_t g_tls_fade_armed_until_ns;
-static __thread int64_t g_tls_close_fade_start_ns;
 static __thread int g_tls_fade_consec_frames;
 static __thread int g_tls_fade_new_this_frame;
 static __thread int g_tls_fade_scroll_detected;
-static __thread float g_tls_icon_scale = 1.0f;
 
 static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns)
 {
@@ -308,7 +303,6 @@ static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns)
             /* Launcher just resumed from background / app: arm close-to-home fade detector. */
             g_tls_fade_armed_until_ns = now_ns + 1800000000LL;
         }
-        g_tls_close_fade_start_ns = 0;
         g_tls_fade_consec_frames = 0;
         g_tls_prev_icon_n = 0;
         g_tls_cur_icon_n = 0;
@@ -330,8 +324,18 @@ static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns)
 
 static float ld_prismal_icon_return_fade(float sx, float sy)
 {
-    int64_t now_ns = g_tls_fade_frame_ns;
-    if (now_ns <= 0 || !isfinite(sx) || !isfinite(sy)) return 1.0f;
+    /* RenderPass addresses are pooled and can repeat across hundreds of ms on
+     * 1383. Only enabled icon binds read the clock. Coalesce position history
+     * in 4-ms buckets as before, but never key animation age to pass identity. */
+    struct timespec ts;
+    if (!isfinite(sx) || !isfinite(sy) || clock_gettime(CLOCK_MONOTONIC, &ts))
+        return 1.0f;
+    int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    if (now_ns <= 0 || now_ns < g_tls_fade_frame_ns) return 1.0f;
+    int64_t dt_ns = now_ns - g_tls_fade_frame_ns;
+    if (!g_tls_fade_frame_ns || dt_ns >= 4000000LL)
+        ld_prismal_fade_begin_frame(now_ns, g_tls_fade_frame_ns ? dt_ns : 100000000LL);
+    now_ns = g_tls_fade_frame_ns;
 
     if (g_tls_cur_icon_n < LD_ICON_TRACK_MAX) {
         g_tls_cur_icons[g_tls_cur_icon_n].x = sx;
@@ -339,29 +343,8 @@ static float ld_prismal_icon_return_fade(float sx, float sy)
         g_tls_cur_icon_n++;
     }
 
-    /* 0. Close-to-home workspace zoom fade-in (starts during the close animation itself,
-     * triggered when resuming from background with workspace zoom scale < 0.985). */
-    if (g_tls_close_fade_start_ns == 0 &&
-        now_ns <= g_tls_fade_armed_until_ns &&
-        g_tls_fade_consec_frames <= 12 &&
-        g_tls_icon_scale > 0.3f && g_tls_icon_scale < 0.985f) {
-        g_tls_close_fade_start_ns = now_ns;
-        g_tls_fade_armed_until_ns = 0;
-    }
-    float close_alpha = 1.0f;
-    if (g_tls_close_fade_start_ns > 0) {
-        int64_t elapsed = now_ns - g_tls_close_fade_start_ns;
-        /* 80ms initial hold while app shrinks, then 220ms smoothstep fade-in during close anim. */
-        if (elapsed >= 300000000LL) {
-            g_tls_close_fade_start_ns = 0;
-        } else if (elapsed <= 80000000LL) {
-            close_alpha = 0.0f;
-        } else {
-            float p = (float)(elapsed - 80000000LL) / 220000000.0f;
-            close_alpha = p * p * (3.0f - 2.0f * p);
-        }
-    }
-
+    /* A zoomed workspace is also drawn while OPENING an app. Never apply
+     * an idle + scale trigger (or its timer) to the whole icon grid. */
     /* 1. Continue an active per-icon fade matching this icon's position. */
     for (int i = 0; i < LD_ICON_FADE_MAX; i++) {
         if (!g_tls_icon_fades[i].active) continue;
@@ -373,11 +356,11 @@ static float ld_prismal_icon_return_fade(float sx, float sy)
             int64_t elapsed = now_ns - g_tls_icon_fades[i].start_ns;
             if (elapsed >= 120000000LL) {
                 g_tls_icon_fades[i].active = 0;
-                return close_alpha;
+                return 1.0f;
             }
             float phase = elapsed > 0 ? (float)elapsed / 120000000.0f : 0.0f;
             float a = phase * phase * (3.0f - 2.0f * phase);
-            return a < close_alpha ? a : close_alpha;
+            return a;
         }
     }
 
@@ -405,7 +388,7 @@ static float ld_prismal_icon_return_fade(float sx, float sy)
                     }
                 }
             }
-            return close_alpha;
+            return 1.0f;
         }
         g_tls_fade_new_this_frame++;
         if (g_tls_fade_new_this_frame >= 3) {
@@ -414,7 +397,7 @@ static float ld_prismal_icon_return_fade(float sx, float sy)
                     g_tls_icon_fades[i].active = 0;
                 }
             }
-            return close_alpha;
+            return 1.0f;
         }
         for (int i = 0; i < LD_ICON_FADE_MAX; i++) {
             if (!g_tls_icon_fades[i].active) {
@@ -427,7 +410,7 @@ static float ld_prismal_icon_return_fade(float sx, float sy)
             }
         }
     }
-    return close_alpha;
+    return 1.0f;
 }
 
 static void repl_set_scissor(void *pass, uint64_t lt, uint64_t rb)
@@ -668,12 +651,15 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
     out->icon_return_fade = opt->icon_return_fade ? 1 : 0;
 }
 
+#include "icon_sf_return.h"
+
 static void ld_prismal_publish_opts_locked(const struct ld_prismal_options *src,
                                            const struct ld_prismal_options *scopes)
 {
     float d = ld_prismal_get_density();
     for (int s = 0; s < LD_GLASS_SCOPE_COUNT; ++s)
         ld_prismal_bake_ubo(&g_prismal_published.scope[s], scopes ? &scopes[s] : src, d);
+    ld_rf_live_update(g_prismal_published.scope[LD_GLASS_SCOPE_ICON].icon_return_fade);
     __atomic_add_fetch(&g_prismal_generation, UINT64_C(1), __ATOMIC_RELEASE);
 }
 
@@ -942,9 +928,27 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
     ld_write_f32(ubo, 0x4cu, lens_px);
 
     if (is_small_icon && b->icon_return_fade) {
-        float fade_a = ld_prismal_icon_return_fade(
-            g_tls_ubo_orig_ox + g_tls_entity_tx,
-            g_tls_ubo_orig_oy + g_tls_entity_ty);
+        float fade_a=1.0f;
+#ifdef LD_ICON_SF_RENDERER_H
+        if (ld_rf_renderer_ready() && ld_rf_source_ready()) {
+            /* A verified SF session owns the decision. Missing evidence
+             * retains the ordinary alpha, never the idle/reappearance guess. */
+            struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+            if (draw && draw->rf_match && draw->rf_identity==1 &&
+                kind==LD_GLASS_KIND_SMALL_ICON) {
+                if (!draw->rf_decided) {
+                    draw->rf_alpha=ld_rf_draw_alpha();
+                    draw->rf_decided=1;
+                }
+                fade_a=draw->rf_alpha;
+            }
+        } else
+#endif
+        {
+            fade_a=ld_prismal_icon_return_fade(
+                g_tls_ubo_orig_ox + g_tls_entity_tx,
+                g_tls_ubo_orig_oy + g_tls_entity_ty);
+        }
         if (fade_a < 0.999f) {
             float cur_alpha = 1.0f;
             memcpy(&cur_alpha, ubo + 0x7cu, sizeof cur_alpha);
@@ -1258,7 +1262,6 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     float prev_pad_px = g_tls_expand_pad_px;
     float prev_tx = g_tls_entity_tx, prev_ty = g_tls_entity_ty;
     float prev_ox = g_tls_ubo_orig_ox, prev_oy = g_tls_ubo_orig_oy;
-    float prev_icon_scale = g_tls_icon_scale;
     int prev_small = g_tls_is_small_icon;
     int prev_icon_shadow = g_tls_icon_shadow_draw;
     int prev_scope = g_tls_render_scope;
@@ -1271,7 +1274,6 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_entity_ty = 0.0f;
     g_tls_ubo_orig_ox = 0.0f;
     g_tls_ubo_orig_oy = 0.0f;
-    g_tls_icon_scale = 1.0f;
     g_tls_is_small_icon = 0;
     g_tls_icon_shadow_draw = 0;
     g_tls_render_scope = LD_GLASS_SCOPE_GLOBAL;
@@ -1328,37 +1330,17 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
 #endif
         snapshot = ld_prismal_snapshot_enter();
         const struct ld_prismal_baked_ubo *material = &snapshot->scope[g_tls_render_scope];
-        /* Entity translation and zoom are used only by return fade. Use
-         * the same material snapshot as the nested UBO bind. The independent
-         * exterior shadow admission still checks its own entity transform. */
+        /* Only the per-icon raster fallback consumes translation; workspace
+         * scale cannot distinguish launching from returning. */
         if (g_tls_is_small_icon && material->icon_return_fade && entity) {
-            float m[16];
-            memcpy(m, entity, sizeof m);
-            if (isfinite(m[12]) && isfinite(m[13]) && fabsf(m[15] - 1.0f) < 0.05f) {
-                g_tls_entity_tx = m[12];
-                g_tls_entity_ty = m[13];
-                if (g_tls_is_small_icon) {
-                    float sx = sqrtf(m[0] * m[0] + m[1] * m[1]);
-                    float sy = sqrtf(m[4] * m[4] + m[5] * m[5]);
-                    float sc = fminf(sx, sy);
-                    g_tls_icon_scale = (isfinite(sc) && sc > 0.1f && sc < 4.0f) ? sc : 1.0f;
-                } else {
-                    g_tls_icon_scale = 1.0f;
-                }
-            } else {
-                g_tls_icon_scale = 1.0f;
+            float tx, ty, w;
+            memcpy(&tx, (const uint8_t *)entity + 12 * sizeof(float), sizeof tx);
+            memcpy(&ty, (const uint8_t *)entity + 13 * sizeof(float), sizeof ty);
+            memcpy(&w,  (const uint8_t *)entity + 15 * sizeof(float), sizeof w);
+            if (isfinite(tx) && isfinite(ty) && fabsf(w - 1.0f) < 0.05f) {
+                g_tls_entity_tx = tx;
+                g_tls_entity_ty = ty;
             }
-            if (g_tls_is_small_icon) {
-                float alt_w = orig_alt[2];
-                if (isfinite(alt_w) && alt_w > 10.0f && alt_w < 200.0f) {
-                    float geo_sc = orig_geo[0] / (alt_w * d);
-                    if (isfinite(geo_sc) && geo_sc > 0.1f && geo_sc < g_tls_icon_scale) {
-                        g_tls_icon_scale = geo_sc;
-                    }
-                }
-            }
-        } else {
-            g_tls_icon_scale = 1.0f;
         }
         float pad_dp = material->pad_dp;
         int icon_scope = g_tls_render_kind_known && g_tls_render_scope == LD_GLASS_SCOPE_ICON;
@@ -1603,7 +1585,6 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_entity_ty = prev_ty;
     g_tls_ubo_orig_ox = prev_ox;
     g_tls_ubo_orig_oy = prev_oy;
-    g_tls_icon_scale = prev_icon_scale;
     g_tls_expand_pad_px = prev_pad_px;
     g_tls_bound_sharp_tex = prev_sharp;
     g_tls_glass_contents = prev;

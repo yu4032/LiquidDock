@@ -133,6 +133,10 @@ struct ld_gse_folder_trace {
 struct ld_gse_draw_kind {
     enum ld_glass_kind kind;
     int known;
+#ifdef LD_ICON_SF_RENDERER_H
+    int rf_match, rf_identity, rf_decided;
+    float rf_alpha;
+#endif
     struct ld_gse_folder_trace folder;
 };
 static __thread struct ld_gse_draw_kind *g_ld_gse_draw_kind;
@@ -435,12 +439,18 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
     int prev_known = g_ld_gse_tls_kind_known;
     enum ld_glass_kind glass_kind = LD_GLASS_KIND_NONE;
     int kind_known = 0;
+#ifdef LD_ICON_SF_RENDERER_H
+    int rf_match=0;
+#endif
     {
         unsigned call = __atomic_fetch_add(&g_ld_gse_calls, 1u, __ATOMIC_RELAXED);
         uintptr_t canvas = (uintptr_t)self;
         uint8_t *rec = NULL;
         unsigned kind = 0;
         uint64_t base_idx = 0, count = 0;
+#ifdef LD_ICON_SF_RENDERER_H
+        int rf_top_record=0;
+#endif
         float rect[4] = {0, 0, 0, 0};
         float rad[2] = {0, 0};
         float quad[4] = {0, 0, 0, 0};
@@ -464,6 +474,9 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
                     memcpy(crad, cand + LD_GSE_OFF_RADII, sizeof crad);
                     if (step == 0 || (ckind == 1 && (crad[0] > 0.5f || crad[1] > 0.5f))) {
                         rec = cand;
+#ifdef LD_ICON_SF_RENDERER_H
+                        rf_top_record=(step==0);
+#endif
                         kind = ckind;
                         memcpy(rect, rec + LD_GSE_OFF_RECT, sizeof rect);
                         memcpy(rad, crad, sizeof rad);
@@ -484,6 +497,15 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
             float wg_c = g_ld_gse_widget_corner;
             glass_kind = ld_gse_classify_rect(w, h, rad[0], rad[1], dock, wg_c);
             kind_known = 1;
+#ifdef LD_ICON_SF_RENDERER_H
+            if (rf_top_record && glass_kind==LD_GLASS_KIND_SMALL_ICON &&
+                g_rf_root_draw && g_rf_root_draw->valid && g_rf_root_draw->canvas==self) {
+                float clip_matrix[16],current_matrix[16];
+                memcpy(clip_matrix,rec+0x8cu,sizeof clip_matrix);
+                memcpy(current_matrix,rec,sizeof current_matrix);
+                rf_match=ld_rf_draw_matches(self,rect,clip_matrix,current_matrix);
+            }
+#endif
             if (!g_ld_gse_logonly) {
                 float min_dim = fminf(w, h);
                 float max_dim = fmaxf(w, h);
@@ -546,6 +568,9 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
     }
 
     struct ld_gse_draw_kind draw_kind = {.kind = glass_kind, .known = kind_known};
+#ifdef LD_ICON_SF_RENDERER_H
+    draw_kind.rf_match=rf_match;
+#endif
     struct ld_gse_draw_kind *previous_draw = g_ld_gse_draw_kind;
     g_ld_gse_draw_kind = &draw_kind;
     void *ret = NULL;
@@ -570,6 +595,9 @@ static void ld_glass_superellipse_install(const struct native_api *api, int enab
     g_ld_gse_small_folder_corner = small_folder_corner;
     int need_hook = enabled || track_popup || large_folder_corner > 0.0f || large_folder_2x1_corner > 0.0f ||
                     widget_corner > 0.0f || small_folder_corner > 0.0f;
+#ifdef LD_ICON_SF_RENDERER_H
+    need_hook |= ld_rf_root_hooks_ready();
+#endif
     static int state;
     if (state || !api || !api->hook) return;
     if (!need_hook && access(LD_GSE_MARKER, F_OK) != 0) return;
@@ -602,6 +630,9 @@ static void ld_glass_superellipse_install(const struct native_api *api, int enab
     if (api->hook((void *)dhm, (void *)ld_gse_draw_hyper_material, &backup) == 0
         && backup) {
         g_ld_gse_orig_dhm = (ld_gse_dhm_fn)backup;
+#ifdef LD_ICON_SF_RENDERER_H
+        ld_rf_renderer_bind_dhm(dhm);
+#endif
         state = 1;
         ld_blog("glass superellipse: installed dhm=%p (off=0x%lx) compute=%p (off=0x%lx) walk=%p logonly=%d",
                 (void *)dhm, (unsigned long)(dhm - eng.elf_base),

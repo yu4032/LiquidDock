@@ -49,6 +49,7 @@ static volatile int g_diag_logging; /* settings log switch for optional diagnost
 static volatile int g_grid_rows;
 static volatile int g_count_cols,g_count_rows;
 static struct ld_grid_conf g_home_options;
+#include "icon_sf_renderer.h"
 /* Folder capture tracing reads the published native settings. */
 #include "glass_superellipse.h"
 static double ld_ws_icon_ratio(int *out_pct);
@@ -565,6 +566,8 @@ static void install_layout_observers(const struct native_api *api, ld_lib_info *
     }
 }
 
+#include "icon_sf_return_source.h"
+
 static void install_grid_hook_unlocked(const struct native_api *api)
 {
     if (!api || !api->hook) return;
@@ -636,6 +639,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_folder_grid_install(api,&lib,g_home_options.folder_grid_cols,g_home_options.folder_grid_rows);
     ld_folder_size_install(api,&lib,&g_home_options);
     ld_install_icon_materials(api,&lib);
+    ld_rf_install_source(api,&lib);
     ld_install_os4_glass_filter_and_scope(api,&lib);
     ld_widget_inventory_reset_once();
     (void)ld_maml_install(api);
@@ -671,6 +675,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         g_home_options.widget_4x2_bg_offset_x, g_home_options.widget_4x2_bg_offset_y,
         g_home_options.widget_4x4_bg_offset_x, g_home_options.widget_4x4_bg_offset_y);
     ld_superellipse_blur_install(se_on);
+    ld_rf_renderer_install(api, g_home_options.glass_enabled && g_home_options.glass_icons);
     ld_glass_superellipse_install(api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                   (float)g_home_options.large_folder_corner,
                                   (float)g_home_options.large_folder_2x1_corner,
@@ -1048,6 +1053,7 @@ static void on_library_loaded(const char *name, void *handle)
                                             g_home_options.prismal.continuous_corners);
             ld_soft_glass_corner_install(g_api, soft_corner_on);
             ld_superellipse_blur_install(se_on);
+            ld_rf_renderer_install(g_api, g_home_options.glass_enabled && g_home_options.glass_icons);
             ld_glass_superellipse_install(g_api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                           (float)g_home_options.large_folder_corner,
                                           (float)g_home_options.large_folder_2x1_corner,
