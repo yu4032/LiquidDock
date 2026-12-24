@@ -62,6 +62,26 @@ static void test_clone_collision_and_contention(struct ld_preview_view *v){
     for(unsigned i=0;i<9;i++)ld_preview_clone_erase(keys[i]);
 }
 
+
+static void test_pose_collision(void){
+    struct ld_preview_view a=fixture(1),b=fixture(65);
+    assert(ld_preview_motion_pose_index(a.id)==ld_preview_motion_pose_index(b.id));
+    struct ld_preview_motion_item a0=make_item(&a,101,-10,.3),b0=make_item(&b,102,10,.7),x;
+    assert(ld_preview_motion_build(&a,101,48,&x)==LD_PREVIEW_MOTION_VALID&&x.lattice.dims==a0.lattice.dims);
+    assert(ld_preview_motion_build(&b,102,48,&x)==LD_PREVIEW_MOTION_VALID&&x.lattice.dims==b0.lattice.dims);
+    __atomic_store_n(&g_preview_lattice_enabled,1,__ATOMIC_RELEASE);
+    ld_preview_motion_track(a.id,100);
+    for(int64_t id=129;id<=257;id+=64){b=fixture(id);(void)make_item(&b,(uint64_t)id,0,.5);}
+    assert(ld_preview_motion_build(&a,101,48,&x)==LD_PREVIEW_MOTION_VALID);
+    b=fixture(65);assert(ld_preview_motion_build(&b,102,48,&x)==LD_PREVIEW_MOTION_INVALID);
+    for(int64_t id=129;id<=257;id+=64)ld_preview_motion_track(id,100);
+    ld_preview_motion_begin(321,321);
+    assert(!ld_preview_motion_observe(321,321,1,0,0,0,1,1,1));
+    assert(ld_preview_motion_build(&a,101,48,&x)==LD_PREVIEW_MOTION_VALID);
+    for(int64_t id=129;id<=257;id+=64){b=fixture(id);assert(ld_preview_motion_build(&b,(uint64_t)id,48,&x)==LD_PREVIEW_MOTION_VALID);}
+    for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)ld_preview_motion_untrack(i);
+}
+
 int main(void){
     struct ld_preview_view v=fixture(11);
     assert(ld_preview_motion_normal_slots(&v)==3);
@@ -143,5 +163,6 @@ int main(void){
     assert(ld_preview_scene_lookup(0x10000+8*LD_PREVIEW_SCENES,root,&r)&&r.generation==1000+LD_PREVIEW_SCENES);
     for(unsigned i=0;i<LD_PREVIEW_SCENES+1;i++)ld_preview_scene_erase(0x10000+8*i);
     test_clone_collision_and_contention(&v);
+    test_pose_collision();
     puts("preview motion tests passed");return 0;
 }

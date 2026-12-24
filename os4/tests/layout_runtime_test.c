@@ -112,6 +112,20 @@ int main(void) {
  ld_load_items(&load_ctx);
  assert(g_load_prepared);
  g_initial_restore=0; g_initial_restore_mask=0; /* startup completed */
+ /* Full HOME must not persist a requested target or bypass vendor transform
+  * when a changed model is readonly. The surviving cells must remain intact. */
+ struct ld_layout_memory before_ro,after_ro;
+ assert(ld_layout_load(LD_LAYOUT_FILE,&before_ro));
+ g_ld_dart_ro_state=2;g_ld_dart_ro_count=1;
+ g_ld_dart_ro_start[0]=obj[15]-1;g_ld_dart_ro_end[0]=obj[15]+0x100;
+ ld_observe_process(&c);ld_process_mid(&c);
+ assert(!g_restore_ready&&g_process_mid_next==g_orig_process_mid);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&after_ro)&&!memcmp(&before_ro,&after_ro,sizeof before_ro));
+ for(int i=0;i<3;i++){
+  assert(ld_heap_i64(obj[12+i],0xb)==source[i].x&&ld_heap_i64(obj[12+i],0x13)==source[i].y);
+  assert(ld_heap_i64(obj[15+i],0x37)==source[i].x&&ld_heap_i64(obj[15+i],0x3f)==source[i].y);
+ }
+ g_ld_dart_ro_count=0;
  assert(!g_restore_ready); ld_observe_process(&c); assert(g_restore_ready);
  for(int i=0;i<3;i++) {
   assert(ld_heap_i64(obj[12+i],11)==target[i].x && ld_heap_i64(obj[12+i],19)==target[i].y);

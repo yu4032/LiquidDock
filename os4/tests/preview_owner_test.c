@@ -108,6 +108,10 @@ int main(void) {
     ld_preview_probe_erase(a);assert(ld_preview_probe_due(a,4000));ld_preview_probe_erase(a);
     ld_preview_owner_put(a,42);
     assert(!ld_preview_owner_get(a));
+    /* Probe state exists before owner activation and must be erased in
+     * the same lifetime cleanup even when no owner is published. */
+    assert(ld_preview_probe_once(a));ld_preview_owner_erase(a);
+    assert(ld_preview_probe_once(a));ld_preview_owner_erase(a);
     __atomic_store_n(&ld_preview_owner_active,1,__ATOMIC_RELEASE);
     ld_preview_owner_put(a,42);
     ld_preview_owner_copy(a,b);
@@ -123,8 +127,10 @@ int main(void) {
     assert(ld_preview_owner_get(c)==-1); /* same live key, two owners */
     ld_preview_owner_copy(c,b);
     assert(ld_preview_owner_get(b)==-1);
-    ld_preview_owner_put(c,0);
-    assert(!ld_preview_owner_get(c));
+    assert(ld_preview_probe_once(c));
+    ld_preview_owner_erase(c);
+    assert(!ld_preview_owner_get(c)&&ld_preview_probe_once(c));
+    ld_preview_owner_erase(c);
     assert(ld_icon_bg_owner_get(a)==0);
     ld_icon_bg_owner_mark(a,1);assert(ld_icon_bg_owner_get(a)==1);
     ld_icon_bg_owner_copy(a,b);assert(ld_icon_bg_owner_get(b)==1);

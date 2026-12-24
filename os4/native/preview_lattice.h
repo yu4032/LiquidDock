@@ -6,6 +6,9 @@
 #include <pthread.h>
 #include <time.h>
 #define LD_PREVIEW_LATTICE_SLOTS 64u
+#define LD_PREVIEW_MODEL_WAYS 4u
+_Static_assert((LD_PREVIEW_LATTICE_SLOTS&(LD_PREVIEW_LATTICE_SLOTS-1u))==0 &&
+               LD_PREVIEW_LATTICE_SLOTS%LD_PREVIEW_MODEL_WAYS==0,"preview model buckets must be power-of-two");
 #define LD_PREVIEW_REFERENCE_DP 1
 #define LD_PREVIEW_LATTICE_CHILDREN 32u
 struct ld_preview_lattice {
@@ -75,7 +78,22 @@ static inline unsigned ld_preview_direction_result(uintptr_t null_value,uintptr_
     return 0;
 }
 static inline unsigned ld_preview_slot(int64_t id) {
-    return (unsigned)((uint64_t)id ^ ((uint64_t)id>>9))&(LD_PREVIEW_LATTICE_SLOTS-1u);
+    unsigned hash=(unsigned)((uint64_t)id ^ ((uint64_t)id>>9));
+    return (hash&(LD_PREVIEW_LATTICE_SLOTS/LD_PREVIEW_MODEL_WAYS-1u))*LD_PREVIEW_MODEL_WAYS;
+}
+/* Caller owns g_preview_views_lock. Keep exact models in separate ways
+ * without growing cache or LayerTree packets. Only when a bucket is full,
+ * discard its oldest untracked snapshot; never displace an animating model. */
+static inline unsigned ld_preview_find_slot_locked(int64_t id,int create){
+    if(id<=0)return LD_PREVIEW_LATTICE_SLOTS;
+    unsigned base=ld_preview_slot(id),vacant=LD_PREVIEW_LATTICE_SLOTS,oldest=LD_PREVIEW_LATTICE_SLOTS;
+    for(unsigned i=base;i<base+LD_PREVIEW_MODEL_WAYS;i++){
+        const struct ld_preview_view *v=&g_preview_views[i];
+        if(v->id==id)return i;
+        if(!v->id&&vacant==LD_PREVIEW_LATTICE_SLOTS)vacant=i;
+        else if(create&&v->id&&!ld_preview_motion_is_tracked(v->id)&&(oldest==LD_PREVIEW_LATTICE_SLOTS||v->generation<g_preview_views[oldest].generation))oldest=i;
+    }
+    return create?(vacant<LD_PREVIEW_LATTICE_SLOTS?vacant:oldest):LD_PREVIEW_LATTICE_SLOTS;
 }
 static inline uint32_t ld_preview_bits(unsigned n) {
     return n>=32?UINT32_MAX:(1u<<n)-1u;
@@ -83,8 +101,12 @@ static inline uint32_t ld_preview_bits(unsigned n) {
 static inline void ld_preview_lattice_reset(int64_t id) {
     if (id<=0 || !__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)) return;
     pthread_mutex_lock(&g_preview_views_lock);
-    struct ld_preview_view *v=&g_preview_views[ld_preview_slot(id)];
-    if (v->id==id) { memset(v,0,sizeof *v); memset(g_preview_encoded_ok[ld_preview_slot(id)],0,sizeof(g_preview_encoded_ok[0])); }
+    unsigned slot=ld_preview_find_slot_locked(id,0);
+    if(slot<LD_PREVIEW_LATTICE_SLOTS){
+        memset(&g_preview_views[slot],0,sizeof g_preview_views[slot]);
+        memset(g_preview_encoded_ok[slot],0,sizeof g_preview_encoded_ok[slot]);
+        memset(&g_preview_encoded_mini[slot],0,sizeof g_preview_encoded_mini[slot]);
+    }
     pthread_mutex_unlock(&g_preview_views_lock);
 }
 static inline int ld_preview_axis(const double values[32],unsigned n,
@@ -210,8 +232,8 @@ static inline int ld_preview_encode(const struct ld_preview_view *v,int directio
     double xs[32],ys[32];unsigned n=0;
     for(unsigned i=0;i<v->count;i++) if(v->normal&(1u<<i)) {
         const struct ld_preview_rect *r=&v->rect[i];
-        /* Mini-thumbnail cluster intentionally excluded. Nonuniform full-size
-         * items are unsupported until a second independently observed lattice. */
+        /* The mini-thumbnail cluster is encoded independently; this lattice
+         * contains only uniform, full-size child bodies. */
         if(r->w*r->h<biggest*0.49) continue;
         if(fabs(r->w-w)>0.25||fabs(r->h-h)>0.25) return 0;
         double x=r->x-v->ph,y=r->y-v->pv;
@@ -247,12 +269,13 @@ static inline int ld_preview_view_equal(const struct ld_preview_view *a,const st
 }
 static inline int ld_preview_lattice_publish(const struct ld_preview_view *v) {
     if(v->id<=0||v->direction<1||v->direction>2)return 0;
-    unsigned slot=ld_preview_slot(v->id);
     struct ld_preview_lattice l;
     int fit=ld_preview_encode(v,(int)v->direction,(float)v->fw,(float)v->fh,&l);
     struct ld_preview_mini mini;ld_preview_encode_mini(v,&mini,NULL);
     if(mini.mask&&(!fit||!ld_preview_groups_disjoint(&l,&mini,v->fw,v->fh)))mini.mask=0;
     pthread_mutex_lock(&g_preview_views_lock);
+    unsigned slot=ld_preview_find_slot_locked(v->id,1);
+    if(slot==LD_PREVIEW_LATTICE_SLOTS){pthread_mutex_unlock(&g_preview_views_lock);return 0;}
     uint64_t gen=g_preview_views[slot].generation;
     if(!gen||!ld_preview_view_equal(&g_preview_views[slot],v)){gen=++g_preview_layout_generation;if(!gen)gen=++g_preview_layout_generation;}
     g_preview_views[slot]=*v;g_preview_views[slot].generation=gen;g_preview_encoded_mini[slot]=mini;
@@ -267,8 +290,9 @@ static inline int ld_preview_lattice_capture(int64_t id,struct ld_preview_view *
                                                struct ld_preview_lattice *lattice,float *reference_dp){
     memset(view,0,sizeof *view);memset(lattice,0,sizeof *lattice);if(reference_dp)*reference_dp=0.f;
     if(id<=0||!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)||pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
-    unsigned s=ld_preview_slot(id);const struct ld_preview_view *v=&g_preview_views[s];int fit=0;
-    if(v->id==id&&v->generation){
+    unsigned s=ld_preview_find_slot_locked(id,0);int fit=0;
+    const struct ld_preview_view *v=s<LD_PREVIEW_LATTICE_SLOTS?&g_preview_views[s]:NULL;
+    if(v&&v->generation){
         *view=*v;if(reference_dp)*reference_dp=v->reference_icon_dp;
         unsigned d=v->direction;
         if(d>=1&&d<=2&&g_preview_encoded_ok[s][d-1]){*lattice=g_preview_encoded[s][d-1];fit=1;}
@@ -277,9 +301,9 @@ static inline int ld_preview_lattice_capture(int64_t id,struct ld_preview_view *
 }
 static inline int ld_preview_lattice_has_snapshot(int64_t id) {
     if(pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
-    unsigned slot=ld_preview_slot(id);
-    const struct ld_preview_view *v=&g_preview_views[slot];
-    int has=v->id==id&&v->direction>=1&&v->direction<=2&&g_preview_encoded_ok[slot][v->direction-1];
+    unsigned slot=ld_preview_find_slot_locked(id,0);
+    const struct ld_preview_view *v=slot<LD_PREVIEW_LATTICE_SLOTS?&g_preview_views[slot]:NULL;
+    int has=v&&v->direction>=1&&v->direction<=2&&g_preview_encoded_ok[slot][v->direction-1];
     pthread_mutex_unlock(&g_preview_views_lock);
     return has;
 }
@@ -303,10 +327,10 @@ static inline int ld_preview_lattice_get_full(int64_t id,float rw,float rh,struc
     /* The writer precomputes encoding outside the mutex. Only a bounded
      * POD snapshot is copied inside; contention is not missing geometry. */
     if(pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
-    unsigned slot=ld_preview_slot(id);
-    const struct ld_preview_view *v=&g_preview_views[slot];
-    int dir=(int)v->direction;
-    int ok=dir>=1&&dir<=2&&v->id==id&&isfinite(rw)&&isfinite(rh)&&
+    unsigned slot=ld_preview_find_slot_locked(id,0);
+    const struct ld_preview_view *v=slot<LD_PREVIEW_LATTICE_SLOTS?&g_preview_views[slot]:NULL;
+    int dir=v?(int)v->direction:0;
+    int ok=dir>=1&&dir<=2&&isfinite(rw)&&isfinite(rh)&&
            fabs(rw-v->fw)<=0.75&&fabs(rh-v->fh)<=0.75&&g_preview_encoded_ok[slot][dir-1];
     if(ok){*out=g_preview_encoded[slot][dir-1];if(reference_dp)*reference_dp=v->reference_icon_dp;if(mini)*mini=g_preview_encoded_mini[slot];}
     pthread_mutex_unlock(&g_preview_views_lock);

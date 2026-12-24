@@ -21,8 +21,8 @@ static __thread struct ld_preview_ui_arm_state g_preview_ui_arm_states[LD_PREVIE
 static void ld_preview_ui_forget(int64_t id){
     if(id<=0)return;
     pthread_mutex_lock(&ld_preview_motion_lock);
-    struct ld_preview_pose *p=&ld_preview_motion_poses[ld_preview_motion_pose_index(id)];
-    if(p->id==id)memset(p,0,sizeof *p);
+    struct ld_preview_pose *p=ld_preview_pose_find_locked(id,0);
+    if(p)memset(p,0,sizeof *p);
     pthread_mutex_unlock(&ld_preview_motion_lock);
 }
 static unsigned ld_preview_ui_find(int64_t id){
@@ -43,8 +43,8 @@ static void ld_preview_ui_sync_arm(unsigned i){
 static int ld_preview_ui_fresh(const struct ld_preview_view *v,uint64_t epoch,unsigned *seen){
     uint32_t mask=ld_preview_motion_witness_slots(v);*seen=0;int fresh=0;
     if(pthread_mutex_trylock(&ld_preview_motion_lock)!=0)return 0;
-    const struct ld_preview_pose *p=&ld_preview_motion_poses[ld_preview_motion_pose_index(v->id)];
-    if(p->id==v->id&&p->generation==v->generation){
+    const struct ld_preview_pose *p=ld_preview_pose_find_locked(v->id,0);
+    if(p&&p->generation==v->generation){
         *seen=(unsigned)__builtin_popcount(p->seen&mask);
         for(unsigned i=0;i<v->count;i++)if((mask&(1u<<i))&&(p->seen&(1u<<i))&&p->slot[i].frame_epoch>=epoch)fresh=1;
     }
@@ -169,14 +169,8 @@ static void ld_preview_motion_child_inner(struct ld_dart_context *c){
     struct ld_preview_view v;struct ld_preview_lattice l;float ref;
     if(!ld_preview_lattice_capture(id,&v,&l,&ref)||!v.actual_build||
        !(ld_preview_motion_witness_slots(&v)&(1u<<(unsigned)index)))return;
-    /* An unrelated stationary folder sharing this bounded pose-table bucket
-     * must not evict a currently tracked folder's live witness. */
-    if(arm>=LD_PREVIEW_ARM_SLOTS){
-        pthread_mutex_lock(&ld_preview_motion_lock);
-        int64_t resident=ld_preview_motion_poses[ld_preview_motion_pose_index(id)].id;
-        pthread_mutex_unlock(&ld_preview_motion_lock);
-        if(resident!=id&&ld_preview_motion_is_tracked(resident))return;
-    }
+    /* Bounded pose-cache selection preserves every tracked model even when
+     * unrelated stationary folders hash to the same bucket. */
     ld_preview_motion_begin(id,v.generation);
     if(!dir||v.direction!=dir||!ld_preview_ui_anim_current(c,ctrl,anim,(unsigned)index)||
        !ld_preview_ui_slot_current(c,ctrl,&v,(unsigned)index)){

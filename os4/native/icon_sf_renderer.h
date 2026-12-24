@@ -9,7 +9,7 @@
 #include "icon_sf_probe.h"
 #include "dart_heap.h"
 #include "hyper_engine_resolver.h"
-#include "sha256_region.h"
+#include "engine_1383_regions.h"
 #include "icon_exterior_clip.h"
 static uintptr_t g_ld_icon_rect_witness_base;
 
@@ -195,18 +195,6 @@ static void ld_rf_probe_end_replay(void *self) {
     }
     g_rf_end_replay_orig(self);
 }
-static inline int ld_rf_engine_hash(const struct ld_hyper_engine_info *eng,
-        uintptr_t va,size_t len,const char *expected) {
-    uintptr_t p=eng->elf_base+va;
-    if(p<eng->text_start||p>=eng->text_end||len>eng->text_end-p) return 0;
-    struct ld_sha256 sha;
-    unsigned char digest[32];
-    static const char hex[]="0123456789abcdef";
-    ld_sha256_init(&sha);ld_sha256_update(&sha,(const void*)p,len);ld_sha256_final(&sha,digest);
-    for(unsigned i=0;i<32;i++)
-        if(expected[i*2]!=hex[digest[i]>>4]||expected[i*2+1]!=hex[digest[i]&15]) return 0;
-    return expected[64]==0;
-}
 /* The exact FillRect geometry is the sole exception to the no-GPU
  * ancestor rule. Observe the native append, not merely a matching AABB. */
 typedef void (*ld_icon_clip_geometry_fn)(void*,const void*,unsigned,bool,bool);
@@ -256,10 +244,7 @@ static void ld_icon_clip_geometry(void *canvas,const void *geometry,unsigned op,
 }
 static void ld_icon_rect_witness_install(const struct native_api *api,const struct ld_hyper_engine_info *eng){
     if(g_ld_icon_clip_geometry_orig||!api||!api->hook||
-       !ld_rf_engine_hash(eng,0xc394ec,0x1c4c,"d5560b111561f1cc1332c7f58300a58bd827c709ac176cc915a3899772b36d92")||
-       !ld_rf_engine_hash(eng,0xc50c54,0x58,"cbd27383578dc73108df13b84439e4dde667bf74ff6ba0b055657678a592c6e4")||
-       !ld_rf_engine_hash(eng,0xd80dfc,0xf4,"1d826bfd0585efe241c400469a193756071d10738943ef1b4a945796d7d9cf66")||
-       !ld_rf_engine_hash(eng,0xc50cf8,1416,"caa77ef21f6f8ac37c27071bbca7de2f70f855c5d683e05bf719624867d5bbf8"))return;
+       !ld_engine_1383_match(eng,LD_ENGINE_1383_FILL_RECT,"icon FillRect witness"))return;
     uintptr_t base=eng->elf_base;
     if(api->hook((void*)(base+0xc394ecu),(void*)ld_icon_clip_geometry,(void**)&g_ld_icon_clip_geometry_orig)==0&&g_ld_icon_clip_geometry_orig){
         __atomic_store_n(&g_ld_icon_rect_witness_base,base,__ATOMIC_RELEASE);
@@ -274,17 +259,7 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
     attempted=1;
     /* Full bodies + exact leaf clip producer and three caller instructions.
      * No version-dependent fallback: unknown build retains legacy fallback. */
-    if(!ld_rf_engine_hash(&eng,0xc621dc,0x5ee4,"d6c9314a0eeaa8eab4aad2617fdc71615c2983c483a279771ec023fbb4351bcd")||
-       !ld_rf_engine_hash(&eng,0xc5cc9c,0x518,"a9dbc7f9680914efef0d20bda8de3577aeef191a595294fbec4050369e38f20b")||
-       !ld_rf_engine_hash(&eng,0xc3c20c,0x5834,"d898880c9060e1e07fbb4831fd4736d95a067eb0dc4ab2602784fd8ff2b29de7")||
-       !ld_rf_engine_hash(&eng,0xdb2860,0xc,"555f60d5f2bd8c2d583a7065ec07d06b98fa39a0689e802817a023473f32e91d")||
-       !ld_rf_engine_hash(&eng,0xf48760,392,"e0e2d7bebc09a3629d2d9d2d63d58ef344544fc9603ab41bf399f0fc2baa3bab")||
-       !ld_rf_engine_hash(&eng,0xf4bafc,340,"3a90d2dc7e31c9d2d3688c233a5ebd0501bbdc65545a313fe18243b2636825fa")||
-       !ld_rf_engine_hash(&eng,0xf4bf4c,5304,"334066265a47c5263fc9e9cf750c0b495612c1f1e108f9914ae69d8ea13b9c55")||
-       !ld_rf_engine_hash(&eng,0xc3aac8,0x64,"eef61d0fd2209cdee5a65dca0d1886ffc9d464bc6ac80a90e8331cf84fcb9b90")) {
-        ld_blog("icon SF return renderer skipped: engine body mismatch");
-        return;
-    }
+    if(!ld_engine_1383_match(&eng,LD_ENGINE_1383_ROOT_RENDER,"icon SF root renderer"))return;
     static const uintptr_t sites[]={0xf4881c,0xf4bb88,0xf4d2cc};
     for(unsigned i=0;i<3;i++) {
         uint32_t ins=0;uintptr_t p=eng.elf_base+sites[i];
@@ -296,19 +271,13 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
     /* Pre-rotation only: attest the producers of captured logical extent
      * and angle, plus the out-of-line 90-degree matrix constant-load thunk.
      * On mismatch the previously proven identity-only path remains available. */
-    g_rf_rotated_root_ready=
-       ld_rf_engine_hash(&eng,0xe05e78,9788,"c7fe149cd58310cb92dc2ce48f5f0b87cb99a075a3d92031c61e284ec6209311") &&
-       ld_rf_engine_hash(&eng,0xe09680,4352,"22e68ab164dfa1af8dfc1364cbf9610401acb79da2803b1a2d7f92089443758b") &&
-       ld_rf_engine_hash(&eng,0xf48c3c,9256,"59231e591c892f51da300a76be007b1185844ea85f2b82eee6a99491c4cc8fea") &&
-       ld_rf_engine_hash(&eng,0x1152cc8,8,"ab5676fabe1aa1ce05c9bb5fc068b24745d58cd9d010af728bcd7674f0fed1fb");
+    g_rf_rotated_root_ready=ld_engine_1383_match(&eng,LD_ENGINE_1383_PRE_ROTATION,"icon SF pre-rotation");
     ld_blog("icon SF return verified Vulkan pre-rotation=%u",g_rf_rotated_root_ready);
     /* Probe-only attestation is independent of the functional renderer.
      * Acquire's chain and Consume's pending/texture fields are checked
      * before their own hooks install; nothing is called by the probe. */
-    int probe_verified=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
-       ld_rf_engine_hash(&eng,0xc4d868,5272,"6619aa38d3e1ec76ad000671e2becb95cf2589d67c7bd44ba06b9ada5bc59420") &&
-       ld_rf_engine_hash(&eng,0xc45964,11624,"5d93f3fee620a6d9af51305ab3f54625321fbea0fd71cf5ce47ffb4e746cba82") &&
-       ld_rf_engine_hash(&eng,0xc3be0c,596,"05ab94794d0b647aa2b37d55d516a097f2fc0913030a71eff97cda8524583981");
+    int probe_verified=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)&&
+        ld_engine_1383_match(&eng,LD_ENGINE_1383_RETURN_PROBE,"icon SF source probe");
     g_rf_engine_base=eng.elf_base;
     g_rf_exact_dhm=eng.elf_base+0xc3c20cu;
     void *ctor=(void*)(eng.elf_base+0xc5cc9cu),*render=(void*)(eng.elf_base+0xc621dcu);

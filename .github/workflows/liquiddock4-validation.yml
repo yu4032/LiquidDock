@@ -2,16 +2,22 @@ name: LiquidDock4 isolated foundation
 
 on:
   push:
-    branches: [liquiddock4, fix/os4-27d78f8-audit]
+    # liquiddock4 pushes are already covered by LiquidDock Build.
+    branches: [fix/os4-27d78f8-audit]
   pull_request:
     branches: [liquiddock4]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -22,15 +28,14 @@ jobs:
       - name: Compile actual ARM64 native backend
         run: |
           set -euo pipefail
-          NDK="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -1 || true)"
-          if [[ -z "$NDK" ]]; then
+          NDK="$ANDROID_HOME/ndk/28.2.13676358"
+          if [[ ! -d "$NDK" ]]; then
             SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)"
             [[ -n "$SDKMANAGER" ]] || { echo 'Android SDK manager unavailable' >&2; exit 1; }
             "$SDKMANAGER" --install "ndk;28.2.13676358" >/dev/null
-            NDK="$ANDROID_HOME/ndk/28.2.13676358"
           fi
           ANDROID_NDK_HOME="$NDK" bash os4/native/build.sh
-          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -Ws os4/out/libliquiddock4.so | grep ' native_init$'
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" --dyn-syms --wide os4/out/libliquiddock4.so | grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +native_init$'
       - name: Android and compatibility policy tests
         run: |
           chmod +x gradlew

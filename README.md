@@ -136,9 +136,13 @@
 
 ## 本地构建
 
+需安装 Java 17、Android SDK（compileSdk 37）及 NDK 28.2.13676358；设置 `ANDROID_HOME`、`ANDROID_NDK_HOME`。
+
 ```bash
 bash scripts/build_os4_apk.sh debug
 ```
+
+Debug APK 使用与 CI 一致的公开测试签名。正式发布构建使用 `release` 参数生成未签名 APK，签名应在[独立签名环境](docs/release-signing.md)完成。Linux 主机测试：`bash scripts/test_os4_host.sh`。
 
 ## 致谢
 

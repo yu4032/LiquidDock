@@ -59,6 +59,34 @@ static int ld_layout_write_verified(const uintptr_t *cells, const uintptr_t *mod
     return 1;
 }
 
+/* Publish a HOME placement only after both actual coordinate owners agree
+ * with the source and every target write is witnessed. This is shared by
+ * complete and transient-subset restores; a failed durable save rolls back
+ * the actual cells/models and never authorizes the vendor continuation. */
+static int ld_layout_publish_verified_locked(int slot,const char *path,
+        const struct ld_layout_memory *memory,const uintptr_t *cells,const uintptr_t *models,
+        const struct ld_layout_item *source,const struct ld_layout_item *target,size_t n)
+{
+    if(!n)return 0;
+    unsigned cell_cid=ld_layout_object_cid(cells[0]);
+    if(!cell_cid)return 0;
+    for(size_t i=0;i<n;i++) {
+        if(ld_layout_object_cid(cells[i])!=cell_cid||!ld_layout_object_cid(models[i]))return 0;
+        if((source[i].x!=target[i].x||source[i].y!=target[i].y)&&
+           (ld_dart_is_ro_addr(cells[i])||ld_dart_is_ro_addr(models[i])))return 0;
+    }
+    if(!ld_layout_write_verified(cells,models,source,n))return 0;
+    ld_layout_write_items(cells,models,target,n);
+    if(!ld_layout_write_verified(cells,models,target,n)||!ld_layout_save(path,memory)) {
+        ld_layout_write_items(cells,models,source,n);
+        ld_blog("layout transaction rolled back: readback or save failed (source=%d)",
+                ld_layout_write_verified(cells,models,source,n));
+        return 0;
+    }
+    ld_layout_invalidate_pending_locked(slot);
+    return 1;
+}
+
 /* A rotating HOME can temporarily omit a wide widget from the occupied-cell
  * list. Do not re-plan the survivors (which would consume the widget's slot),
  * nor synthesize a cell for the detached widget. A complete, identical-ID,
@@ -281,29 +309,17 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
             g_runtime_columns==cols && g_runtime_rows==rows && oldcols==rows && oldrows==cols;
         if(slot==LD_SLOT_NORMAL_HOME && actual_rotation &&
            ld_layout_rotation_subset(memory,source,count,direction,oldcols,oldrows,cols,rows,target)) {
-            unsigned cell_cid=ld_layout_object_cid(cells[0]);
-            int verified=cell_cid!=0;
-            for(size_t i=0;verified && i<count;i++) {
-                verified=ld_layout_object_cid(cells[i])==cell_cid && ld_layout_object_cid(models[i])!=0 &&
-                    !ld_dart_is_ro_addr(cells[i]) && !ld_dart_is_ro_addr(models[i]);
+            size_t missing=memory->count[direction]-count;
+            memory->active_direction=direction; /* retain both complete arrays */
+            if(ld_layout_publish_verified_locked(slot,layout_file,memory,cells,models,source,target,count)) {
+                pthread_mutex_unlock(&g_layout_io_lock);
+                free(memory);
+                g_restore_ready=1;
+                ld_blog("layout rotation subset restored live=%zu reserved=%zu to %dx%d; vendor occupancy continuation",
+                        count,missing,cols,rows);
+                goto done;
             }
-            if(verified && ld_layout_write_verified(cells,models,source,count)) {
-                ld_layout_write_items(cells,models,target,count);
-                size_t missing=memory->count[direction]-count;
-                memory->active_direction=direction; /* retain both complete arrays */
-                if(ld_layout_write_verified(cells,models,target,count) && ld_layout_save(layout_file,memory)) {
-                    ld_layout_invalidate_pending_locked(slot);
-                    pthread_mutex_unlock(&g_layout_io_lock);
-                    free(memory);
-                    g_restore_ready=1;
-                    ld_blog("layout rotation subset restored live=%zu reserved=%zu to %dx%d; vendor occupancy continuation",
-                            count,missing,cols,rows);
-                    goto done;
-                }
-                memory->active_direction=1-direction;
-                ld_layout_write_items(cells,models,source,count);
-                ld_blog("layout rotation subset rolled back: readback or save failed");
-            }
+            memory->active_direction=1-direction;
         }
         /* If the evidence is insufficient, do not invent missing items or
          * suppress arbitrary future user edits. Preserve the last good image
@@ -366,20 +382,10 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     memory->active_direction=direction;
     /* Let the original Dart continuation publish through the launcher's own
      * database engine. Never open or rewrite its live database here. */
-    int saved = ld_layout_save(layout_file,memory);
-    if(saved) ld_layout_invalidate_pending_locked(slot);
+    int saved=ld_layout_publish_verified_locked(slot,layout_file,memory,cells,models,source,target,count);
     pthread_mutex_unlock(&g_layout_io_lock);
     free(memory);
     if(!saved) goto done;
-    for(size_t i=0;i<count;i++) {
-        int64_t x=target[i].x,y=target[i].y;
-        if (!ld_dart_is_ro_addr(cells[i])) {
-            memcpy((void *)(cells[i]+0xb),&x,8); memcpy((void *)(cells[i]+0x13),&y,8);
-        }
-        if (!ld_dart_is_ro_addr(models[i])) {
-            memcpy((void *)(models[i]+0x37),&x,8); memcpy((void *)(models[i]+0x3f),&y,8);
-        }
-    }
     g_restore_ready=1;
     if(initial) {
         int rem = __atomic_and_fetch(&g_initial_restore_mask, ~bit, __ATOMIC_ACQ_REL);

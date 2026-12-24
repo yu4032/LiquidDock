@@ -78,6 +78,15 @@ static inline void ld_preview_owner_put(uintptr_t p,int64_t id) {
     ld_preview_owner_write_locked(p,id,0);
     pthread_mutex_unlock(&ld_preview_owner_lock);
 }
+/* One cleanup transaction removes every owner/probe record for the exact
+ * lifetime, including probes created before the first owner was published. */
+static inline void ld_preview_owner_erase(uintptr_t p){
+    if(!p||(p&7u))return;
+    pthread_mutex_lock(&ld_preview_owner_lock);
+    ld_preview_probe_erase_locked(p);
+    ld_preview_owner_write_locked(p,0,0);
+    pthread_mutex_unlock(&ld_preview_owner_lock);
+}
 static inline void ld_preview_owner_copy(uintptr_t src,uintptr_t dst) {
     if(!dst||(dst&7u)||src==dst||!__atomic_load_n(&ld_preview_owner_active,__ATOMIC_ACQUIRE))return;
     /* Both filters live during the verified shared() copy. Atomically link

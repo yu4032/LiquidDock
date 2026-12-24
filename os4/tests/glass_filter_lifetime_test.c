@@ -64,6 +64,19 @@ static void test_widget(void) {
     previous_filter = 0;
 }
 static void test_scope(void) {
+    /* Unrecorded deeper frames must never inherit the last saved scope.
+     * Unwinding restores the exact previous frame, not a guessed identity. */
+    for(unsigned i=0;i<LD_GLASS_SCOPE_STACK_MAX;i++)ld_glass_scope_push(LD_GLASS_SCOPE_ICON);
+    assert(ld_glass_scope_top()==LD_GLASS_SCOPE_ICON);
+    ld_glass_scope_push(LD_GLASS_SCOPE_POPUP);
+    assert(ld_glass_scope_top()==LD_GLASS_SCOPE_GLOBAL);
+    ld_glass_scope_push(LD_GLASS_SCOPE_WIDGET);
+    assert(ld_glass_scope_top()==LD_GLASS_SCOPE_GLOBAL);
+    ld_glass_scope_pop();assert(ld_glass_scope_top()==LD_GLASS_SCOPE_GLOBAL);
+    ld_glass_scope_pop();assert(ld_glass_scope_top()==LD_GLASS_SCOPE_ICON);
+    for(unsigned i=0;i<LD_GLASS_SCOPE_STACK_MAX;i++)ld_glass_scope_pop();
+    assert(ld_glass_scope_top()==LD_GLASS_SCOPE_GLOBAL);
+
     unsigned base_active = __atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE);
     _Alignas(8) uint8_t filter[8];
     uintptr_t key = (uintptr_t)filter;
@@ -445,8 +458,8 @@ static void test_clone_scope_lifetime(void) {
     ld_glass_filter_scope_erase(parent);
     assert(ld_glass_filter_scope_lookup(parent)==LD_GLASS_SCOPE_GLOBAL);
 
-    /* Clone capacity cannot displace original scopes. A collision only
-     * loses an icon exemption, and erasing the old key is harmless. */
+    /* Independent live sampling clones must not silently lose their
+     * downsample exemption when native allocator addresses collide. */
     ld_glass_filter_scope_put(parent,LD_GLASS_SCOPE_ICON);
     ld_glass_filter_scope_put(unknown,LD_GLASS_SCOPE_POPUP);
     uintptr_t same_slot=child+8;
@@ -454,7 +467,18 @@ static void test_clone_scope_lifetime(void) {
         same_slot+=8;
     ld_glass_filter_scope_clone(parent,child);
     ld_glass_filter_scope_clone(parent,same_slot);
-    assert(!ld_glass_filter_icon_clone_lookup(child));
+    assert(ld_glass_filter_icon_clone_lookup(child));
+    assert(ld_glass_filter_icon_clone_lookup(same_slot));
+    uintptr_t keys[9]={child,same_slot};
+    for(unsigned i=2;i<9;i++){keys[i]=keys[i-1]+8;while(ld_glass_icon_clone_slot(keys[i])!=ld_glass_icon_clone_slot(child))keys[i]+=8;}
+    for(unsigned i=2;i<8;i++)ld_glass_filter_scope_clone(parent,keys[i]);
+    ld_glass_filter_scope_clone(parent,keys[8]);
+    for(unsigned i=0;i<8;i++)assert(ld_glass_filter_icon_clone_lookup(keys[i]));
+    assert(!ld_glass_filter_icon_clone_lookup(keys[8]));
+    ld_glass_filter_icon_clone_erase(keys[4]);
+    ld_glass_filter_scope_clone(parent,keys[8]);
+    assert(!ld_glass_filter_icon_clone_lookup(keys[4]));
+    assert(ld_glass_filter_icon_clone_lookup(keys[8]));
     ld_glass_filter_icon_clone_erase(child);
     assert(ld_glass_filter_icon_clone_lookup(same_slot));
     for(uintptr_t copy=0x200000;copy<0x200000+4096u*8u;copy+=8)

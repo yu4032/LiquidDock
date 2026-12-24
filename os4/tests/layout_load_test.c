@@ -39,6 +39,17 @@ int main(void) {
   assert(ld_layout_load(LD_LAYOUT_FILE,&check) && !memcmp(&check,&memory,sizeof check));
  }
  number(list,0xb,3); word(array,0xf,(uint32_t)a);
+ /* A failed heap read is not an integer zero. A changed readonly DTO
+  * cannot authorize durable startup completion. */
+ assert(ld_dto_number(&c,1,7)==INT64_MIN);
+ g_ld_dart_ro_state=2;g_ld_dart_ro_count=1;
+ g_ld_dart_ro_start[0]=b-1;g_ld_dart_ro_end[0]=b+0x80;
+ ld_load_items(&c);
+ assert(!g_load_prepared&&!g_initial_restore&&!g_initial_restore_mask);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&check)&&!memcmp(&check,&memory,sizeof check));
+ assert(ld_dto_number(&c,a,0x23)==1&&ld_dto_number(&c,a,0x27)==10);
+ assert(ld_dto_number(&c,b,0x23)==7&&ld_dto_number(&c,b,0x27)==10);
+ g_ld_dart_ro_count=0;
  ld_load_items(&c);
  assert(g_load_prepared && g_initial_restore==1 && g_initial_columns==4 && g_initial_rows==8);
  assert(ld_dto_number(&c,a,0x23)==1 && ld_dto_number(&c,a,0x27)==3);

@@ -260,12 +260,7 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
         (uintptr_t)out->ptr - (uintptr_t)out->ctrl != 0x18u ||
         ((uintptr_t)src & LD_FILTER_SCOPE_MASK) ||
         ((uintptr_t)out->ptr & LD_FILTER_SCOPE_MASK)) {
-        ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
-        ld_icon_bg_owner_erase((uintptr_t)out->ptr);
-        ld_preview_owner_put((uintptr_t)out->ptr,0);
-#ifdef LD_PREVIEW_MOTION_NATIVE_H
-        ld_preview_clone_erase((uintptr_t)out->ptr);
-#endif
+        ld_glass_filter_scope_erase((uintptr_t)out->ptr);
         return;
     }
     /* Both objects are live during this verified native copy call; avoid
@@ -273,12 +268,7 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
     memcpy(&srcvt,src,sizeof srcvt);
     memcpy(&dstvt,out->ptr,sizeof dstvt);
     if (!srcvt || srcvt!=dstvt) {
-        ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
-        ld_icon_bg_owner_erase((uintptr_t)out->ptr);
-        ld_preview_owner_put((uintptr_t)out->ptr,0);
-#ifdef LD_PREVIEW_MOTION_NATIVE_H
-        ld_preview_clone_erase((uintptr_t)out->ptr);
-#endif
+        ld_glass_filter_scope_erase((uintptr_t)out->ptr);
         return;
     }
     ld_preview_owner_copy((uintptr_t)src,(uintptr_t)out->ptr);

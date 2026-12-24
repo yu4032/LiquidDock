@@ -25,6 +25,37 @@ static void test_busy_lock_is_not_missing(void){
     pthread_mutex_unlock(&read_test_lock);pthread_mutex_unlock(&g_preview_views_lock);
     assert(!pthread_join(reader,NULL));assert(read_ok);
 }
+
+/* Two independently observed models may share a model-ID hash. A subsequent
+ * page publish or clear must not erase the other model's actual snapshot. */
+static void test_model_collision(void){
+    struct ld_preview_view a={.id=1,.fw=100,.fh=100,.count=1,.seen=1,.normal=1,.direction=1,.actual_build=1,
+        .rect={{10,10,40,40}},.item_id={10001}};
+    struct ld_preview_view b=a;b.id=65;b.item_id[0]=20001;b.rect[0].x=20;
+    assert(ld_preview_slot(a.id)==ld_preview_slot(b.id));
+    assert(ld_preview_lattice_publish(&a)&&ld_preview_lattice_publish(&b));
+    struct ld_preview_lattice l;struct ld_preview_view v;float ref;
+    assert(ld_preview_lattice_capture(a.id,&v,&l,&ref)&&v.item_id[0]==10001);
+    uint64_t gen=v.generation;
+    assert(ld_preview_lattice_capture(b.id,&v,&l,&ref)&&v.item_id[0]==20001);
+    b.rect[0].x=30;assert(ld_preview_lattice_publish(&b));
+    assert(ld_preview_lattice_capture(a.id,&v,&l,&ref)&&v.generation==gen&&v.rect[0].x==10);
+    ld_preview_lattice_reset(b.id);assert(!ld_preview_lattice_capture(b.id,&v,&l,&ref));
+    assert(ld_preview_lattice_capture(a.id,&v,&l,&ref)&&v.item_id[0]==10001);
+    /* At capacity replace only the oldest untracked snapshot; never
+     * invalidate the four active model identities to admit a fifth. */
+    ld_preview_motion_track(a.id,100);
+    for(int64_t id=65;id<=257;id+=64){b=a;b.id=id;b.item_id[0]=id+9000;assert(ld_preview_lattice_publish(&b));}
+    assert(ld_preview_lattice_capture(a.id,&v,&l,&ref)&&v.generation==gen);
+    assert(!ld_preview_lattice_capture(65,&v,&l,&ref));
+    for(int64_t id=129;id<=257;id+=64)ld_preview_motion_track(id,100);
+    b.id=321;assert(!ld_preview_lattice_publish(&b)&&!ld_preview_lattice_capture(321,&v,&l,&ref));
+    assert(ld_preview_lattice_capture(a.id,&v,&l,&ref));
+    for(int64_t id=129;id<=257;id+=64)assert(ld_preview_lattice_capture(id,&v,&l,&ref)&&v.id==id);
+    for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)ld_preview_motion_untrack(i);
+    for(int64_t id=1;id<=321;id+=64)ld_preview_lattice_reset(id);
+}
+
 int main(void) {
     assert(ld_preview_direction_result(0x1001,0x1021)==2);
     assert(ld_preview_direction_result(0x1001,0x1031)==1);
@@ -65,4 +96,5 @@ int main(void) {
     g_preview_views[ld_preview_slot(1)]=v;
     ld_preview_lattice_reset(1);
     assert(!ld_preview_lattice_get(1,400,180,&l));
+    test_model_collision();
 }

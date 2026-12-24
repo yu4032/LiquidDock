@@ -150,9 +150,9 @@ struct ld_gse_draw_kind {
 };
 static __thread struct ld_gse_draw_kind *g_ld_gse_draw_kind;
 
-/* Debug-only, synchronous observations owned by the current draw, not a
- * persistent UI-mode flag. A folder draw with unwrap>0/acquire=0 may have
- * been satisfied by the engine cache before AcquireGlassBlurTextures. */
+/* Synchronous draw-local observations. The exact model/filter association
+ * feeds preview material selection; counters and capture log are optional
+ * diagnostics. Neither persists a UI-mode flag. */
 static inline int ld_gse_preview_active(void) {
 #ifdef LD_PREVIEW_LATTICE_H
     return __atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE);
@@ -216,7 +216,7 @@ static inline void ld_gse_log_folder_trace(const struct ld_gse_folder_trace *t, 
             t->observed_rect[0], t->observed_rect[1],
             t->observed_rect[2], t->observed_rect[3], (long long)t->model);
 #ifdef LOGI
-    /* The investigative APK collects all three boundaries in one logcat. */
+    /* Keep the optional logcat and persistent capture records consistent. */
     LOGI("preview diag folder-draw scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u rect=%.3f,%.3f,%.3f,%.3f model_id=%lld",
          t->scope, t->rate, t->window_blur, t->group, t->unwraps, t->acquisitions,
          t->compositions, t->snap, t->wp, t->observed_rect[0], t->observed_rect[1],

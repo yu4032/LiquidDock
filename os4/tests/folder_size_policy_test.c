@@ -92,6 +92,19 @@ int main(void)
     for (int i=9;i<13;i++) stock[i]=(struct ld_folder_preview_rect){20+(i%5)*72,20+(i/5)*72,60,60};
     ld_fls_adjust_preview_rects(stock,13,393,170,20,60,1,0,80,target);
     assert(fabs(target[9].width-48)<1e-6 && fabs(target[0].width-48)<1e-6);
+    /* Mini/full configurations can coexist under one class. Neither an
+     * unrelated cache key nor a full cache may authorize foreign geometry. */
+    struct ld_fls_preview_slot cache[2]={
+        {.valid=1,.cid=12,.big_mask=0x1ff,.len=13,.written_valid=1},
+        {.valid=1,.cid=12,.big_mask=0x3ff,.len=13,.written_valid=1}};
+    for(unsigned i=0;i<13;i++)cache[0].written[i]=scaled[i];
+    assert(ld_fls_get_preview_slot(cache,2,12,0x3ff)==&cache[1]);
+    assert(ld_fls_get_preview_slot(cache,2,44,0x1ff)==NULL);
+    assert(ld_fls_preview_was_written(&cache[0],12,0x1ff,scaled,13));
+    assert(!ld_fls_preview_was_written(&cache[0],44,0x1ff,scaled,13));
+    assert(!ld_fls_preview_was_written(&cache[0],12,0x3ff,scaled,13));
+    scaled[5].x+=2;
+    assert(!ld_fls_preview_was_written(&cache[0],12,0x1ff,scaled,13));
     puts("PASS: 4x2 extent and preview inset policy");
     return 0;
 }

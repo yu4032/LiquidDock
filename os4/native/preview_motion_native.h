@@ -101,14 +101,7 @@ static int ld_preview_motion_native_install(const struct native_api *api,int sha
     struct ld_hyper_engine_info eng;
     if(!ld_hyper_engine_locate(&eng))return 0;
     attempted=1;
-    if(!ld_rf_engine_hash(&eng,0xf336a4,0x5ac,"9963190eb4bf260313536c69214f375b0ed57fb60da838d4bd14959bed18e5e4")||
-       !ld_rf_engine_hash(&eng,0xe2c964,0x5c4,"d34750ddfb2d02ecdf0a83f0f025cbb06978c7e8911886a6ea052dbcdbf8dee8")||
-       !ld_rf_engine_hash(&eng,0xb30bb8,0x3cc,"a6ddacaf88655c1b4b66472476008150b58f481b3a55f1e71264a62871867249")||
-       !ld_rf_engine_hash(&eng,0xb230b4,0x1aec,"0152727ff48c37dcc612fad3bf6fce20d63136df81a175e2ab07855e2c9db28c")||
-       !ld_rf_engine_hash(&eng,0xe36e44,0x27d4,"74f0d3dc5068be8bacd1b18102e903954ebe2537d1a12ab53e1db98dfd83eb5e")||
-       !ld_rf_engine_hash(&eng,0x7db8b4,0xa58,"848c534aba9b21aa28c44ad8b92dfe49f66077ccf97ed42f1b8bd4011be152fa")) {
-        ld_blog("preview motion native skipped: scene ABI mismatch");return 0;
-    }
+    if(!ld_engine_1383_match(&eng,LD_ENGINE_1383_PREVIEW_SCENE,"folder preview scene transport"))return 0;
     g_preview_motion_engine_base=eng.elf_base;
     void *r=(void*)(eng.elf_base+0xe2c964u),*p=(void*)(eng.elf_base+0xb230b4u);
     if(api->hook(r,(void*)ld_preview_engine_render,(void**)&g_orig_preview_engine_render)!=0||!g_orig_preview_engine_render||

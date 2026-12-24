@@ -1,4 +1,8 @@
-# 1383 folder preview motion: static proof and integration limits
+# 8.01.03.1383 folder preview motion: native proof and integration limits
+
+The CI observations below identify historical evidence for the native ABI and
+scene contract, not a current release gate. Verify support against the current
+source and its pinned fingerprints.
 
 CI258 device log attested that current-page list parsing now works for model 1
 (4×2, 13 slots) and model 117 (2×2, 7 slots), including page replacement. The

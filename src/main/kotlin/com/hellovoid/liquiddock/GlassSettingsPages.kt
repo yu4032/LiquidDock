@@ -78,7 +78,7 @@ internal fun SoftGlassPage(
                     if (liquidGlass) {
                         "原取消下采样开关。具体倍率在液态玻璃的采样页面设置。"
                     } else {
-                        "禁用桌面原生在玻璃静止时的采样降级与下采样，保持完整采样分辨率。"
+                        "跳过已适配桌面的原生静止模糊降级；柔光玻璃不使用液态玻璃的自定义采样倍率。重启桌面生效。"
                     },
                     masterEnabled && (softGlass || liquidGlass),
                 )

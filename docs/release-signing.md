@@ -11,7 +11,7 @@ LiquidDock 公共仓库只负责：
 - 生成 **unsigned Release APK**；
 - 不保存、不下载、不读取 Release keystore、Release 密码或私钥仓库内容。
 
-Debug 签名仅用于 CI 和真机测试，不代表正式发布身份。
+Debug 签名仅用于 CI 和真机测试，不代表正式发布身份。PR 中使用固定 Debug key 签名的优化 Release variant 也仅供真机测试。
 
 ## Release 签名边界
 
@@ -80,7 +80,7 @@ workflow 会在构建开始时立即把 ref 解析为不可变 commit SHA，之�
 
 ## 本地签名
 
-本地也应先运行测试与 `assembleRelease`，待 unsigned APK 构建完成后，再在独立签名步骤中执行 `zipalign` 和 `apksigner`。签名步骤只处理 APK 和签名材料，不运行项目构建脚本。私有 key 应存放在源码目录之外，目录权限设为 700，凭据文件权限设为 600，密码通过环境变量传入工具，避免写入命令行或日志。
+本地运行 `bash scripts/build_os4_apk.sh release`，生成包含 OS4 后端并已按 16 KiB 对齐的未签名 APK（`build/outputs/os4/LiquidDock-release-unsigned.apk`）。项目脚本不读取 Release 密钥或密码。签名仍在独立环境中完成，使用支持 16 KiB 页对齐的工具，签名前后校验 APK 对齐与负载完整性。签名步骤只处理 APK 和签名材料，不运行项目构建脚本。私有 key 应存放在源码目录之外，目录权限设为 700，凭据文件权限设为 600，密码通过环境变量传入工具，避免写入命令行或日志。
 
 完成后核对 `apksigner verify --print-certs` 的证书 SHA-256 与 keystore、上一正式发布 APK 一致，并记录源码提交及 APK SHA-256。`main` 的版本号可能尚未递增，因此不能仅凭 versionName 判断 APK 是否与已发布版本相同。
 

@@ -9,6 +9,32 @@ import com.hellovoid.liquiddock.config.ConfigSchema
 
 class Os4NativeConfTest {
     @Test
+    fun `published scoped values and folder corners must match native schema`() {
+        val liquid = Os4MainScreenOptions(glassEnabled = true, glassLargeFolder = false)
+        val defaults = Os4NativeConfPublisher.buildConf(null, null, liquid)!!
+        assertTrue(defaults.contains("large_folder_corner=0.0\n"))
+        assertTrue(defaults.contains("large_folder_2x1_corner=0.0\n"))
+        assertNull(Os4NativeConfPublisher.buildConf(null, null, liquid.copy(glassLargeFolderCorner = -1.0)))
+        assertNull(Os4NativeConfPublisher.buildConf(null, null, liquid.copy(glassLargeFolderCorner = 129.0)))
+        assertNull(Os4NativeConfPublisher.buildConf(null, null, liquid.copy(glassLargeFolder2x1Corner = Double.NaN)))
+        assertTrue(Os4NativeConfPublisher.buildConf(null, null,
+            liquid.copy(glassEnabled = false, glassLargeFolder2x1Corner = Double.NaN)) != null)
+        for (bad in listOf(
+            mapOf("unrecognized" to mapOf("prismal_blur" to 10.0)),
+            mapOf("icon" to mapOf("unrecognized" to 10.0)),
+            mapOf("large_folder" to mapOf("prismal_outer_shadow_radius" to 25.0)),
+            mapOf("dock" to mapOf("prismal_backlit_strength" to Double.NaN)),
+        )) {
+            assertNull(Os4NativeConfPublisher.buildConf(null, null, liquid.copy(prismalScopeOverrides = bad)))
+        }
+        val valid = liquid.copy(prismalScopeOverrides = mapOf(
+            "large_folder" to mapOf("prismal_outer_shadow_radius" to 7.5),
+        ))
+        assertTrue(Os4NativeConfPublisher.buildConf(null, null, valid)!!
+            .contains("prismal_scope_large_folder_outer_shadow_radius=7.5\n"))
+    }
+
+    @Test
     fun `stationary scale publishes only with Prismal material`() {
         val overrideKey = ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE.name()
         val scaleKey = ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name()
@@ -26,7 +52,14 @@ class Os4NativeConfTest {
                 val soft = Os4MainScreenOptions.fromPreferences(base + (scaleKey to 65))!!
                 assertTrue(soft.contains("soft_glass_enabled=1\n"))
                 assertFalse(soft.contains("prismal_stationary_sampling_scale="))
-                assertFalse(soft.contains("prismal_disable_stationary_downsample="))
+                assertTrue(soft.contains("prismal_disable_stationary_downsample=1\n"))
+                val off = Os4MainScreenOptions.fromPreferences(base + mapOf(
+                    overrideKey to false, scaleKey to 65,
+                ))!!
+                assertTrue(off.contains("prismal_disable_stationary_downsample=0\n"))
+                assertFalse(off.contains("prismal_stationary_sampling_scale="))
+                val absent = Os4MainScreenOptions.fromPreferences(base - overrideKey)!!
+                assertFalse(absent.contains("prismal_disable_stationary_downsample="))
                 continue
             }
             assertTrue(legacy.contains("prismal_disable_stationary_downsample=1\n"))
@@ -42,6 +75,19 @@ class Os4NativeConfTest {
             assertTrue(disabled.contains("prismal_stationary_sampling_scale=0.65\n"))
             assertNull(Os4MainScreenOptions.fromPreferences(base + (scaleKey to 24)))
             assertNull(Os4MainScreenOptions.fromPreferences(base + (scaleKey to 101)))
+        }
+    }
+
+    @Test
+    fun `stock soft glass publisher keeps boolean independent from Prismal ratio`() {
+        for (enabled in listOf(0.0, 1.0)) {
+            val options = Os4MainScreenOptions(softGlassEnabled = true, prismalOverrides = mapOf(
+                "prismal_disable_stationary_downsample" to enabled,
+                "prismal_stationary_sampling_scale" to 0.65,
+            ))
+            val conf = Os4NativeConfPublisher.buildConf(null, null, options)!!
+            assertTrue(conf.contains("prismal_disable_stationary_downsample=${enabled.toInt()}\n"))
+            assertFalse(conf.contains("prismal_stationary_sampling_scale="))
         }
     }
 

@@ -1,4 +1,7 @@
-# CI258: initial folder glass association (1383)
+# Initial folder glass association (8.01.03.1383)
+
+This is the version-specific native owner proof. The opening CI258 observation
+and final device-validation status are historical, not a current release gate.
 
 CI258 confirmed the real preview-list parser and geometry: model 1/117 both
 published `parsed=1 fit=1`; internal pagination published a changed mask. The
@@ -61,13 +64,13 @@ lattice snapshot, not an extra independent read or UBO layout expansion.
 
 ## Limits
 
-Host fixtures verify the same-root two folders sharing a recipe but using
-different layers, stale parent exclusion, wrong recipe rejection, unknown
+At the time of this investigation, host fixtures verified two folders in the
+same root sharing a recipe but using different layers, stale parent exclusion, wrong recipe rejection, unknown
 visitor fail-closed, native pointer collision/destructor cleanup, and atomic
 reference-geometry retrieval. These tests do not execute Flutter or prove
 cold-start visual behavior. Unknown tree path, absent valid layout, native
 ABI mismatch or traversal budget exhaustion leaves ordinary parent material
-unchanged. No background texture, scope classification, capture rate, or
-shader sample count is changed by this branch. Real device acceptance still
-requires the known 2x2/4x2 folders to show child glass directly at startup,
-without the shortcut-menu rebuild.
+unchanged. The association repair did not change background textures, scope
+classification, capture rate or shader sample count. The original real-device
+acceptance criterion was that the known 2x2/4x2 folders show child glass directly
+at startup, without the shortcut-menu rebuild.
