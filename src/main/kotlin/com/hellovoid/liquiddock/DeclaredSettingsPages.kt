@@ -148,6 +148,8 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
             val scopeNote = when {
                 global -> "各组件可继承全局参数或独立调整。"
                 scope == GlassEdgeEffects.ICON -> "未设置的参数继承全局；外阴影仅在图标渲染区域有足够空间时绘制，避免投影被硬裁切。"
+                scope == GlassEdgeEffects.FOLDER -> "未设置的参数继承全局；HyperOS 4 桌面支持大文件夹作用域。"
+                scope == GlassEdgeEffects.POPUP -> "HyperOS 4 桌面长按快捷菜单；未设置的参数继承全局。"
                 else -> "本页未单独设置的参数继承全局默认。"
             }
             add(SettingsBlock.Info("edge.intro", "$label · 设置液态玻璃的 Prismal 外阴影，以及沿玻璃轮廓的折射描边。仅在对应组件启用液态玻璃时生效。$scopeNote"))

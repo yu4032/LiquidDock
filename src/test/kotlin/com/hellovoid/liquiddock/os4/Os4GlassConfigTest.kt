@@ -9,50 +9,59 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Os4GlassConfigTest {
-    @Test fun iconEdgeFieldsPublishOnlyToIconScopeAndResetInherits() {
+    @Test fun componentEdgeFieldsPublishOnlyToChosenScopeAndResetInherits() {
         val base = mapOf<String, Any>(
             ConfigSchema.Glass.ENABLED.name() to true,
             ConfigSchema.Dock.ENABLED.name() to false,
             ConfigSchema.Glass.OUTER_SHADOW_RADIUS.name() to 5,
             ConfigSchema.Glass.BACKLIT_STRENGTH.name() to 20,
         )
-        val scope = GlassEdgeEffects.ICON
-        val overrides = buildMap<String, Any> {
-            for (key in GlassEdgeEffects.KEYS) {
-                val local = GlassEdgeEffects.key(scope, key)
-                assertTrue(Os4MainScreenOptions.watchedKeys.contains(local))
-                if (key == ConfigSchema.Glass.OUTER_SHADOW_RADIUS) {
-                    assertTrue(Os4MainScreenOptions.watchedKeys.contains(local + "_tenths"))
-                    put(local + "_tenths", 75)
-                } else if (key == ConfigSchema.Glass.BACKLIT_WIDTH) {
-                    put(local + "_tenths", 12)
-                } else if (key == ConfigSchema.Glass.OUTER_SHADOW_OFFSET_Y) {
-                    put(local, 3)
-                } else if (key == ConfigSchema.Glass.OUTER_SHADOW_ENABLED ||
-                    key == ConfigSchema.Glass.BACKLIT_ENABLED) {
-                    put(local, true)
-                } else {
-                    put(local, 50)
+        val edgeScopes = mapOf(
+            GlassEdgeEffects.DOCK to "dock",
+            GlassEdgeEffects.ICON to "icon",
+            GlassEdgeEffects.WIDGET to "widget",
+            GlassEdgeEffects.FOLDER to "large_folder",
+            GlassEdgeEffects.POPUP to "popup",
+        )
+        val expectedSuffixes = setOf(
+            "backlit_enabled=1", "backlit_width=1.2",
+            "backlit_strength=0.5", "backlit_extent=0.5",
+            "backlit_softness=0.5", "outer_shadow_enabled=1",
+            "outer_shadow_radius=7.5", "outer_shadow_offset_y=3.0",
+            "outer_shadow_r=50.0", "outer_shadow_g=50.0",
+            "outer_shadow_b=50.0", "outer_shadow_a=50.0",
+            "outer_shadow_light_follow=0.5",
+        )
+        for ((scope, nativeScope) in edgeScopes) {
+            val overrides = buildMap<String, Any> {
+                for (key in GlassEdgeEffects.KEYS) {
+                    val local = GlassEdgeEffects.key(scope, key)
+                    assertTrue(Os4MainScreenOptions.watchedKeys.contains(local))
+                    if (key == ConfigSchema.Glass.OUTER_SHADOW_RADIUS) {
+                        assertTrue(Os4MainScreenOptions.watchedKeys.contains(local + "_tenths"))
+                        put(local + "_tenths", 75)
+                    } else if (key == ConfigSchema.Glass.BACKLIT_WIDTH) {
+                        put(local + "_tenths", 12)
+                    } else if (key == ConfigSchema.Glass.OUTER_SHADOW_OFFSET_Y) {
+                        put(local, 3)
+                    } else if (key == ConfigSchema.Glass.OUTER_SHADOW_ENABLED ||
+                        key == ConfigSchema.Glass.BACKLIT_ENABLED) {
+                        put(local, true)
+                    } else {
+                        put(local, 50)
+                    }
                 }
             }
+            val conf = Os4MainScreenOptions.fromPreferences(base + overrides)!!
+            val prefix = "prismal_scope_${nativeScope}_"
+            val actual = conf.lineSequence().filter { it.startsWith("prismal_scope_") }.toSet()
+            assertEquals(expectedSuffixes.map { prefix + it }.toSet(), actual)
+            assertTrue(conf.contains("prismal_outer_shadow_radius=5.0\n"))
+            assertTrue(conf.contains("prismal_backlit_strength=0.2\n"))
+            assertFalse(conf.contains("prismal_icon_outer_shadow_enabled="))
         }
-        val conf = Os4MainScreenOptions.fromPreferences(base + overrides)!!
-        val actual = conf.lineSequence().filter { it.startsWith("prismal_scope_icon_") }.toSet()
-        assertEquals(setOf(
-            "prismal_scope_icon_backlit_enabled=1", "prismal_scope_icon_backlit_width=1.2",
-            "prismal_scope_icon_backlit_strength=0.5", "prismal_scope_icon_backlit_extent=0.5",
-            "prismal_scope_icon_backlit_softness=0.5", "prismal_scope_icon_outer_shadow_enabled=1",
-            "prismal_scope_icon_outer_shadow_radius=7.5", "prismal_scope_icon_outer_shadow_offset_y=3.0",
-            "prismal_scope_icon_outer_shadow_r=50.0", "prismal_scope_icon_outer_shadow_g=50.0",
-            "prismal_scope_icon_outer_shadow_b=50.0", "prismal_scope_icon_outer_shadow_a=50.0",
-            "prismal_scope_icon_outer_shadow_light_follow=0.5",
-        ), actual)
-        assertTrue(conf.contains("prismal_outer_shadow_radius=5.0\n"))
-        assertTrue(conf.contains("prismal_backlit_strength=0.2\n"))
-        assertFalse(conf.contains("prismal_icon_outer_shadow_enabled="))
-        assertFalse(conf.contains("prismal_scope_dock_outer_shadow"))
         val reset = Os4MainScreenOptions.fromPreferences(base)!!
-        assertFalse(reset.contains("prismal_scope_icon_"))
+        assertFalse(reset.contains("prismal_scope_"))
         assertTrue(reset.contains("prismal_outer_shadow_radius=5.0\n"))
     }
 

@@ -352,9 +352,9 @@ internal fun SettingsSearchScreen(
         )
     }
     val visibleCatalog = remember(catalog, availability) {
-        if (!availability.isOs4Launcher()) catalog
-        else catalog.filter { item ->
-            availability.allows(item.page) && (item.key == null || item.key !in os4HiddenKeys)
+        catalog.filter { item ->
+            availability.allows(item.page) &&
+                (!availability.isOs4Launcher() || item.key == null || item.key !in os4HiddenKeys)
         }
     }
     val results = remember(query, visibleCatalog) { filterSettingsSearch(visibleCatalog, query) }

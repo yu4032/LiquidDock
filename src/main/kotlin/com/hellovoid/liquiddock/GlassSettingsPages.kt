@@ -520,16 +520,15 @@ internal fun GlassWidgetsPage(
                 IntSetting(prefs, widgetCornerRadiusSpec, masterEnabled && liquidEnabled && widgetGlass)
             }
         }
-        if (!os4Launcher) {
-            item(key = "widget-edge") {
-                SettingsCard {
-                    ArrowPreference(
-                        title = "阴影",
-                        summary = "Prismal 外阴影与描边可独立设置，未调整时继承全局",
-                        enabled = masterEnabled && liquidEnabled && widgetGlass,
-                        onClick = { open(Page.WidgetEdge) },
-                    )
-                }
+        item(key = "widget-edge") {
+            SettingsCard {
+                ArrowPreference(
+                    title = if (os4Launcher) "阴影与描边" else "阴影",
+                    summary = if (os4Launcher) "小组件 Prismal 外阴影与描边独立设置；未调整时继承全局"
+                    else "Prismal 外阴影与描边可独立设置，未调整时继承全局",
+                    enabled = masterEnabled && (if (os4Launcher) useLiquidGlass else liquidEnabled) && widgetGlass,
+                    onClick = { open(Page.WidgetEdge) },
+                )
             }
         }
         item(key = "widget-related-heading") { SmallTitle("独立外观与组件管理") }
@@ -701,17 +700,18 @@ internal fun GlassFoldersPage(
                 IntSetting(prefs, largeFolderCornerRadiusSpec, masterEnabled && liquidEnabled && (os4Launcher || largeFolderGlass))
             }
         }
-        if (!os4Launcher) {
-            item(key = FolderGlassCell.SHADOW_HEADING.id) { SmallTitle("玻璃阴影") }
-            item(key = FolderGlassCell.SHADOW.id) {
-                SettingsCard {
-                    ArrowPreference(
-                        title = "阴影",
-                        summary = "桌面与展开文件夹的 Prismal 阴影独立设置",
-                        enabled = masterEnabled && liquidEnabled,
-                        onClick = { open(Page.FolderEdge) },
-                    )
-                }
+        item(key = FolderGlassCell.SHADOW_HEADING.id) {
+            SmallTitle(if (os4Launcher) "玻璃阴影与描边" else "玻璃阴影")
+        }
+        item(key = FolderGlassCell.SHADOW.id) {
+            SettingsCard {
+                ArrowPreference(
+                    title = if (os4Launcher) "阴影与描边" else "阴影",
+                    summary = if (os4Launcher) "桌面大文件夹 Prismal 外阴影与描边；未调整时继承全局"
+                    else "桌面与展开文件夹的 Prismal 阴影独立设置",
+                    enabled = masterEnabled && (if (os4Launcher) useLiquidGlass else liquidEnabled),
+                    onClick = { open(Page.FolderEdge) },
+                )
             }
         }
     }
