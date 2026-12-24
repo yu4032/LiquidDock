@@ -32,6 +32,13 @@ class SettingsGuiOrganizationContractTest {
         Page.Data, Page.Logs, Page.About,
     )
 
+    @Test fun iconEdgeExposesAllIndependentFields() {
+        val rows = declared.getValue(Page.IconEdge).blocks.filterIsInstance<SettingsBlock.Row>()
+        assertEquals(GlassEdgeEffects.KEYS.map { GlassEdgeEffects.key(GlassEdgeEffects.ICON, it) }.toSet(),
+            rows.map { it.key }.toSet())
+        assertTrue(rows.all { !it.os4Unavailable && it.scope == GlassEdgeEffects.ICON })
+    }
+
     @Test fun everyPageHasExactlyOneDeclaredOrCustomGuiOwner() {
         assertEquals(declaredRoutes, declared.keys)
         assertTrue(declaredRoutes.intersect(customRoutes).isEmpty())

@@ -418,9 +418,8 @@ internal fun GlassIconsPage(
                 )
                 ModernListDivider()
                 ArrowPreference(
-                    title = "阴影",
-                    summary = if (os4Launcher) "独立开关图标折射描边与外阴影（数值参数继承全局）"
-                    else "独立设置 Prismal 外阴影与边缘描边",
+                    title = "阴影与描边",
+                    summary = "独立设置 Prismal 外阴影与边缘描边；未设置参数继承全局",
                     enabled = masterEnabled && liquidEnabled,
                     onClick = { open(Page.IconEdge) },
                 )

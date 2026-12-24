@@ -314,10 +314,9 @@ data class Os4MainScreenOptions(
                 }
                 add(com.hellovoid.liquiddock.ScopedGlassOptics.normalsKey(scope))
             }
-            add(GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.BACKLIT_ENABLED))
-            add(GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.OUTER_SHADOW_ENABLED))
             listOf(
                 GlassEdgeEffects.DOCK,
+                GlassEdgeEffects.ICON,
                 GlassEdgeEffects.WIDGET,
                 GlassEdgeEffects.FOLDER,
                 GlassEdgeEffects.POPUP,
@@ -451,6 +450,7 @@ data class Os4MainScreenOptions(
                 val softGlassEnabled = boolean(ConfigSchema.Glass.SOFT_GLASS_ENABLED)
                 fun edgeEffectScope(scope: String): String? = when (scope) {
                     com.hellovoid.liquiddock.ScopedGlassOptics.DOCK -> GlassEdgeEffects.DOCK
+                    com.hellovoid.liquiddock.ScopedGlassOptics.ICON -> GlassEdgeEffects.ICON
                     com.hellovoid.liquiddock.ScopedGlassOptics.WIDGET -> GlassEdgeEffects.WIDGET
                     com.hellovoid.liquiddock.ScopedGlassOptics.LARGE_FOLDER -> GlassEdgeEffects.FOLDER
                     com.hellovoid.liquiddock.ScopedGlassOptics.POPUP -> GlassEdgeEffects.POPUP
@@ -498,16 +498,6 @@ data class Os4MainScreenOptions(
                                 require(v.isFinite() && v in spec.min..spec.max)
                                 put(spec.confKey, v)
                             }
-                        }
-                    }
-                    if (scope == null) {
-                        val iconBacklitKey = GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.BACKLIT_ENABLED)
-                        (values[iconBacklitKey] as? Boolean)?.let {
-                            put("prismal_icon_backlit_enabled", if (it) 1.0 else 0.0)
-                        }
-                        val iconShadowKey = GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.OUTER_SHADOW_ENABLED)
-                        (values[iconShadowKey] as? Boolean)?.let {
-                            put("prismal_icon_outer_shadow_enabled", if (it) 1.0 else 0.0)
                         }
                     }
                 }

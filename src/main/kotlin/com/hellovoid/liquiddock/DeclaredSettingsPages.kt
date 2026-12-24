@@ -130,7 +130,6 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
     glassEdgePageScopes.forEach { (p, scope) ->
         val label = glassEdgeScopeLabels.getValue(scope)
         val global = scope == GlassEdgeEffects.GLOBAL
-        val iconNumbersOs4Unavailable = scope == GlassEdgeEffects.ICON
         fun edgeNumber(config: ConfigKey<Int>, title: String, unit: String = ""): SettingsBlock.Row {
             val spec = IntSpec(config, title, unit)
             val key = if (global) config.name() else GlassEdgeEffects.key(scope, config)
@@ -138,7 +137,6 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
                 key, key, title, spec.summary,
                 number = spec,
                 scope = if (global) null else scope,
-                os4Unavailable = iconNumbersOs4Unavailable,
             )
         }
         fun edgeToggle(config: ConfigKey<Boolean>, title: String, summary: String): SettingsBlock.Row {
@@ -148,7 +146,7 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
         val blocks = buildList {
             val scopeNote = when {
                 global -> "各组件可继承全局参数或独立调整。"
-                scope == GlassEdgeEffects.ICON -> "当前仅支持独立开关折射描边与外阴影，其余数值参数继承全局默认。"
+                scope == GlassEdgeEffects.ICON -> "未设置的参数继承全局；外阴影仅在图标渲染区域有足够空间时绘制，避免投影被硬裁切。"
                 else -> "本页未单独设置的参数继承全局默认。"
             }
             add(SettingsBlock.Info("edge.intro", "$label · 设置液态玻璃的 Prismal 外阴影，以及沿玻璃轮廓的折射描边。仅在对应组件启用液态玻璃时生效。$scopeNote"))

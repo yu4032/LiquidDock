@@ -172,7 +172,7 @@ struct ld_prismal_baked_ubo {
     uint8_t tail_norm[144];      /* 0xb0..0x13f (small_icon == 0) */
     uint8_t tail_icon[144];      /* 0xb0..0x13f (small_icon == 1) */
     float lens_raw;
-    float pad_dp, blur_dp, blur_px;
+    float pad_dp, icon_shadow_pad_dp, blur_dp, blur_px;
     uint32_t flags_base;         /* bit0 contCorners | bit1 useBlur | bit2 showNormals */
     float target_corner_px[8];   /* indexed by enum ld_glass_kind */
     int small_folder_corner_active;
@@ -279,6 +279,7 @@ static __thread float g_tls_entity_ty;
 static __thread float g_tls_ubo_orig_ox;
 static __thread float g_tls_ubo_orig_oy;
 static __thread int g_tls_is_small_icon;
+static __thread int g_tls_icon_shadow_draw;
 static __thread void *g_tls_scissor_pass;
 static __thread uint64_t g_tls_scissor_lt;
 static __thread uint64_t g_tls_scissor_rb;
@@ -504,6 +505,18 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
         if (st > pad_dp) pad_dp = fminf(st, 10.0f);
     }
     out->pad_dp = pad_dp;
+    /* The icon pad is deliberately independent of the large-component cap.
+     * The shader halo extends 2*radius plus its directional projection and
+     * Y offset. Never emit a partially padded exterior icon shadow. */
+    int icon_shadow_on = (opt->icon_outer_shadow_enabled >= 0)
+        ? opt->icon_outer_shadow_enabled : opt->outer_shadow_enabled;
+    if (icon_shadow_on && opt->outer_shadow_radius > 0.0 && opt->outer_shadow_a > 0.0) {
+        out->icon_shadow_pad_dp = (float)(opt->outer_shadow_radius *
+            (2.0 + 0.42 * ld_clampf((float)opt->outer_shadow_light_follow, 0.0f, 1.0f))
+            + fabs(opt->outer_shadow_offset_y) + 2.0);
+        if (opt->backlit_enabled && opt->backlit_strength > 0.0)
+            out->icon_shadow_pad_dp = fmaxf(out->icon_shadow_pad_dp, (float)opt->backlit_width + 2.0f);
+    }
     out->blur_dp = (float)opt->blur;
     out->blur_px = fmaxf(0.0f, out->blur_dp * d);
     float ior = ld_clampf((float)opt->ior, 1.0f, 3.0f);
@@ -635,9 +648,9 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
                   (float)opt->outer_shadow_r / 255.0f,
                   (float)opt->outer_shadow_g / 255.0f,
                   (float)opt->outer_shadow_b / 255.0f,
-                  0.0f);
+                  icon_shadow_on ? (float)opt->outer_shadow_a / 255.0f : 0.0f);
     ld_write_vec4(ti, 0x80u,
-                  0.0f,
+                  icon_shadow_on ? (float)opt->outer_shadow_radius * d : 0.0f,
                   (float)opt->outer_shadow_offset_y * d,
                   ld_clampf((float)opt->outer_shadow_light_follow, 0.0f, 1.0f),
                   0.0f);
@@ -947,7 +960,17 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
     ld_write_u32(ubo, 0x94u, flags);
     memcpy(ubo + 0x98u, b->blk3, sizeof b->blk3);
     ld_write_f32(ubo, 0xacu, orig_edge_px);
-    memcpy(ubo + 0xb0u, is_small_icon ? b->tail_icon : b->tail_norm, 144u);
+    int icon_tail = is_small_icon;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+    icon_tail |= has_known_kind && known_kind == LD_GLASS_KIND_SMALL_ICON;
+#endif
+    memcpy(ubo + 0xb0u, icon_tail ? b->tail_icon : b->tail_norm, 144u);
+    if (icon_tail && !g_tls_icon_shadow_draw) {
+        /* The same render invocation must have admitted the complete quad.
+         * A tight/unknown clip retains the original in-quad contour. */
+        ld_write_f32(ubo, 0x12cu, 0.0f);
+        ld_write_f32(ubo, 0x130u, 0.0f);
+    }
     ld_write_f32(ubo, 0x13cu, pad_px);
 }
 
@@ -1169,6 +1192,49 @@ static void repl_make_tinted_from_base(ld_sp_t *sret, void *ctx, const ld_sp_t *
     g_orig_make_tinted_from_base(sret, ctx, base_tex, refract_tex, tint_cfg, size, cmd_buf, blur);
 }
 
+/* The existing SaveLayer policy can leave a genuine standalone icon on
+ * a larger pass, but it must never serve as proof that the layer was elided
+ * (recording and rasterization are distinct). Require a matching observed
+ * pass scissor and an affine entity transform consistent with the physical
+ * geometry before expanding the quad. Never widen a small-icon scissor. */
+static inline int ld_prismal_icon_pad_fits(const void *entity, void *pass,
+                                          float x, float y, float w, float h,
+                                          float gx, float gy, float pad_px)
+{
+    if (!entity || !pass || !g_orig_set_scissor || g_tls_scissor_pass != pass ||
+        !isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) ||
+        !isfinite(gx) || !isfinite(gy) || !isfinite(pad_px) ||
+        w <= 8.0f || h <= 8.0f || gx <= 8.0f || gy <= 8.0f || pad_px <= 0.0f)
+        return 0;
+    float m[16];
+    memcpy(m, entity, sizeof m);
+    for (int i = 0; i < 16; ++i) if (!isfinite(m[i])) return 0;
+    if (fabsf(m[3]) > 1e-5f || fabsf(m[7]) > 1e-5f || fabsf(m[15] - 1.0f) > 1e-5f)
+        return 0;
+    float sx = hypotf(m[0], m[1]), sy = hypotf(m[4], m[5]);
+    float qs = gx / w;
+    if (qs < 0.25f || qs > 8.0f || sx <= 0.0f || sy <= 0.0f ||
+        fabsf(sx - qs) > qs * 0.10f || fabsf(sy * h - gy) > gy * 0.10f ||
+        fabsf(gx / w - gy / h) > qs * 0.10f ||
+        fabsf(m[0] * m[4] + m[1] * m[5]) > sx * sy * 0.02f)
+        return 0;
+    float pad_q = pad_px / qs;
+    float left = (float)(int32_t)(uint32_t)g_tls_scissor_lt;
+    float top = (float)(int32_t)(g_tls_scissor_lt >> 32);
+    float right = (float)(int32_t)(uint32_t)g_tls_scissor_rb;
+    float bottom = (float)(int32_t)(g_tls_scissor_rb >> 32);
+    if (right <= left || bottom <= top) return 0;
+    for (int i = 0; i < 4; ++i) {
+        float qx = (i & 1) ? x + w + pad_q : x - pad_q;
+        float qy = (i & 2) ? y + h + pad_q : y - pad_q;
+        float px = m[0] * qx + m[4] * qy + m[12];
+        float py = m[1] * qx + m[5] * qy + m[13];
+        if (!isfinite(px) || !isfinite(py) ||
+            px < left || px > right || py < top || py > bottom) return 0;
+    }
+    return 1;
+}
+
 static uint8_t repl_glass_contents_render(void *self, const void *ctx, const void *entity, void *pass)
 {
     uintptr_t prev = g_tls_glass_contents;
@@ -1176,6 +1242,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     float prev_pad_px = g_tls_expand_pad_px;
     float prev_tx = g_tls_entity_tx, prev_ty = g_tls_entity_ty;
     int prev_small = g_tls_is_small_icon;
+    int prev_icon_shadow = g_tls_icon_shadow_draw;
     int prev_scope = g_tls_render_scope;
     int prev_kind = g_tls_render_kind;
     int prev_kind_known = g_tls_render_kind_known;
@@ -1185,6 +1252,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_entity_tx = 0.0f;
     g_tls_entity_ty = 0.0f;
     g_tls_is_small_icon = 0;
+    g_tls_icon_shadow_draw = 0;
     g_tls_render_scope = LD_GLASS_SCOPE_GLOBAL;
     g_tls_render_kind = 0;
     g_tls_render_kind_known = 0;
@@ -1267,7 +1335,10 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
         } else {
             g_tls_icon_scale = 1.0f;
         }
-        float pad_dp = snapshot->scope[g_tls_render_scope].pad_dp;
+        const struct ld_prismal_baked_ubo *material = &snapshot->scope[g_tls_render_scope];
+        float pad_dp = material->pad_dp;
+        int icon_scope = g_tls_render_kind_known && g_tls_render_scope == LD_GLASS_SCOPE_ICON;
+        if (icon_scope) pad_dp = material->icon_shadow_pad_dp;
         float taskbar_lr_ov_dp = 0.0f;
         float taskbar_b_ov_dp = 0.0f;
         float lf_bg_off_x_dp = 0.0f;
@@ -1375,10 +1446,27 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
             if (isfinite(w) && isfinite(h) && w > 8.0f && h > 8.0f && w < 4000.0f && h < 4000.0f &&
                 isfinite(orig_geo[0]) && isfinite(orig_geo[1]) && orig_geo[0] > 8.0f && orig_geo[1] > 8.0f) {
                 float eff_pad_dp = pad_dp;
-                if (g_tls_is_small_icon) {
-                    /* 1x1 icons render inside a tight 167x167 EntityPass Clip RT; outer shadow
-                     * cannot extend past the 4 straight RT edges and would clip to 4 corner triangles. */
-                    eff_pad_dp = 0.0f;
+                if (g_tls_is_small_icon || icon_scope) {
+                    int admit = icon_scope && g_tls_is_small_icon && eff_pad_dp > 0.0f &&
+                        taskbar_lr_ov_dp == 0.0f && taskbar_b_ov_dp == 0.0f &&
+                        lf_bg_off_x_dp == 0.0f && lf_bg_off_y_dp == 0.0f;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+                    if (admit && ld_gse_matches_recorded_large_folder(orig_geo[0] / d, orig_geo[1] / d))
+                        admit = 0;
+#endif
+                    if (admit) admit = ld_prismal_icon_pad_fits(entity, pass,
+                        use_alt ? orig_alt[0] : orig_rect[0], use_alt ? orig_alt[1] : orig_rect[1],
+                        w, h, orig_geo[0], orig_geo[1], eff_pad_dp * d);
+                    if (!admit) eff_pad_dp = 0.0f;
+                    g_tls_icon_shadow_draw = admit;
+                    if (icon_scope && material->icon_shadow_pad_dp > 0.0f && g_home_options.debug_logging) {
+                        static unsigned accepted, rejected;
+                        unsigned *counter = admit ? &accepted : &rejected;
+                        if (__atomic_fetch_add(counter, 1u, __ATOMIC_RELAXED) < 8u)
+                            ld_blog("prismal icon exterior shadow %s: geo=%.1fx%.1f pad=%.1f current_scissor=%d",
+                                admit ? "admitted" : "clip-limited", (double)orig_geo[0], (double)orig_geo[1],
+                                (double)material->icon_shadow_pad_dp, g_tls_scissor_pass == pass);
+                    }
                 }
                 if (eff_pad_dp > 0.0f || taskbar_lr_ov_dp > 0.0f || taskbar_b_ov_dp > 0.0f ||
                     lf_bg_off_x_dp != 0.0f || lf_bg_off_y_dp != 0.0f) {
@@ -1463,7 +1551,8 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
 
     int scissor_widened = 0;
     uint64_t saved_sc_lt = 0, saved_sc_rb = 0;
-    if (expanded_geo && pass && g_orig_set_scissor) {
+    if (expanded_geo && pass && g_orig_set_scissor && !g_tls_is_small_icon &&
+        g_tls_render_scope != LD_GLASS_SCOPE_ICON) {
         if (g_tls_scissor_pass == pass) {
             saved_sc_lt = g_tls_scissor_lt;
             saved_sc_rb = g_tls_scissor_rb;
@@ -1485,6 +1574,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_render_kind = prev_kind;
     g_tls_render_scope = prev_scope;
     g_tls_is_small_icon = prev_small;
+    g_tls_icon_shadow_draw = prev_icon_shadow;
     g_tls_entity_tx = prev_tx;
     g_tls_entity_ty = prev_ty;
     g_tls_expand_pad_px = prev_pad_px;
