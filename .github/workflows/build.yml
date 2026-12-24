@@ -10,6 +10,14 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      compare_debug:
+        description: 'Also build optimized Debug for Debug/Release A/B comparison'
+        type: boolean
+        default: false
+
+env:
+  NDK_VERSION: '28.2.13676358'
 
 concurrency:
   group: liquiddock-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -20,20 +28,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          # PR caches are isolated to refs/pull/*/merge, so let repeated pushes
-          # to the same PR reuse branch-specific Gradle/build-cache state.
-          cache-read-only: ${{ github.event_name != 'pull_request' && github.ref != 'refs/heads/main' }}
-          # The default on-success cleanup starts an extra Gradle invocation and
-          # costs ~20-30s on this project. Cache keys are immutable and the repo
-          # is small enough that retaining prior entries is preferable here.
-          cache-cleanup: never
-      - run: chmod +x ./gradlew
       - name: Audit Security Center zero-copy constraints
         shell: bash
         run: |
@@ -52,65 +46,115 @@ jobs:
           fi
       - name: OS4 Linux native and offline validation
         run: bash scripts/test_os4_host.sh
-      - name: Unit + debug assembly
-        run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
-      - name: Package installable OS4 debug APK
+      # Native backend has no Gradle inputs. A verified cache hit is valid
+      # only for the exact native source tree + pinned NDK + runner architecture.
+      - name: Restore exact native backend cache
+        id: native-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            os4/out/libliquiddock4.so
+            os4/out/libliquiddock4.so.sha256
+          key: ld-os4-native-v1-${{ runner.os }}-${{ runner.arch }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('os4/native/**') }}
+      - name: Compile or verify ARM64 backend
         shell: bash
+        env:
+          NATIVE_CACHE_HIT: ${{ steps.native-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          NDK_VERSION=28.2.13676358
           NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
           if [[ ! -d "$NDK" ]]; then
             SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)"
             [[ -n "$SDKMANAGER" ]] || { echo 'Android SDK manager unavailable' >&2; exit 1; }
             "$SDKMANAGER" --install "ndk;$NDK_VERSION" >/dev/null
           fi
-          ANDROID_NDK_HOME="$NDK" bash os4/native/build.sh
-          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" --dyn-syms --wide \
-            os4/out/libliquiddock4.so | grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +native_init$'
-
-          shopt -s nullglob
-          APKS=(build/outputs/apk/debug/*.apk)
-          [[ "${#APKS[@]}" -eq 1 ]] || { echo "Expected exactly one debug APK" >&2; exit 1; }
-          bash scripts/ci_package_os4_apk.sh "${APKS[0]}" os4/out/LiquidDock-os4-debug.apk
-      # PR-only A/B experiment: build the optimized Release variant, but sign it
-      # with the SAME public debug key as assembleDebug. The resulting two APKs
-      # differ by build type/R8, not by signing identity.
-      - name: Assemble optimized Release and verify Xposed entry
-        if: github.event_name == 'pull_request'
+          if [[ "$NATIVE_CACHE_HIT" == true ]] && [[ -s os4/out/libliquiddock4.so ]] &&
+              [[ -s os4/out/libliquiddock4.so.sha256 ]] && sha256sum -c os4/out/libliquiddock4.so.sha256; then
+            echo "Verified exact native cache hit"
+          else
+            ANDROID_NDK_HOME="$NDK" bash os4/native/build.sh
+            sha256sum os4/out/libliquiddock4.so > os4/out/libliquiddock4.so.sha256
+          fi
+          READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" -h os4/out/libliquiddock4.so | grep -E 'Machine: +AArch64'
+          "$READELF" --dyn-syms --wide os4/out/libliquiddock4.so | grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +native_init$'
+          echo "Native build/verify: ${SECONDS}s"
+      - name: Save verified native backend cache
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            os4/out/libliquiddock4.so
+            os4/out/libliquiddock4.so.sha256
+          key: ld-os4-native-v1-${{ runner.os }}-${{ runner.arch }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('os4/native/**') }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # PR caches are isolated to refs/pull/*/merge, so let repeated pushes
+          # to the same PR reuse branch-specific Gradle/build-cache state.
+          cache-read-only: ${{ github.event_name != 'pull_request' && github.ref != 'refs/heads/main' }}
+          # The default on-success cleanup starts an extra Gradle invocation and
+          # costs ~20-30s on this project. Cache keys are immutable and the repo
+          # is small enough that retaining prior entries is preferable here.
+          cache-cleanup: never
+      - run: chmod +x ./gradlew
+      # The regular CI builds only one optimized variant. Its unit tests
+      # compile the same source set and variant as the APK under test.
+      - name: Release unit tests and optimized test APK
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew assembleRelease --stacktrace
-          APK=$(find build/outputs/apk/release -name '*-unsigned.apk' -print -quit)
-          test -n "$APK"
+          ./gradlew testReleaseUnitTest assembleRelease --stacktrace
+          shopt -s nullglob
+          APKS=(build/outputs/apk/release/*-unsigned.apk)
+          [[ "${#APKS[@]}" -eq 1 ]] || { echo "Expected exactly one unsigned Release APK" >&2; exit 1; }
+          APK="${APKS[0]}"
           ENTRY=$(unzip -p "$APK" META-INF/xposed/java_init.list)
           echo "Release Xposed entry: $ENTRY"
           test "$ENTRY" = "com.hellovoid.liquiddock.ModuleMain"
-          for variant in debug release; do
-            MAP="build/outputs/mapping/$variant/mapping.txt"
-            test -f "$MAP"
-            echo "$variant mapping:"
-            grep -F 'com.hellovoid.liquiddock.ModuleMain -> com.hellovoid.liquiddock.ModuleMain:' "$MAP"
-          done
+          MAP="build/outputs/mapping/release/mapping.txt"
+          test -f "$MAP"
+          grep -F 'com.hellovoid.liquiddock.ModuleMain -> com.hellovoid.liquiddock.ModuleMain:' "$MAP"
           bash scripts/ci_package_os4_apk.sh "$APK" build/outputs/apk/release/LiquidDock-release-debug-signed.apk
+          echo "Release unit tests, R8 and packaging: ${SECONDS}s"
+      # Preserve the previous same-key A/B experiment when deliberately requested.
+      - name: Optional optimized Debug A/B
+        if: github.event_name == 'workflow_dispatch' && inputs.compare_debug
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew testDebugUnitTest assembleDebug --stacktrace
+          shopt -s nullglob
+          APKS=(build/outputs/apk/debug/*.apk)
+          [[ "${#APKS[@]}" -eq 1 ]] || { echo "Expected exactly one Debug APK" >&2; exit 1; }
+          APK="${APKS[0]}"
+          ENTRY=$(unzip -p "$APK" META-INF/xposed/java_init.list)
+          echo "Debug Xposed entry: $ENTRY"
+          test "$ENTRY" = "com.hellovoid.liquiddock.ModuleMain"
+          MAP="build/outputs/mapping/debug/mapping.txt"
+          test -f "$MAP"
+          grep -F 'com.hellovoid.liquiddock.ModuleMain -> com.hellovoid.liquiddock.ModuleMain:' "$MAP"
+          bash scripts/ci_package_os4_apk.sh "$APK" os4/out/LiquidDock-os4-debug.apk
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
         with:
           name: LiquidDock-release-debug-key-r8-test
           path: build/outputs/apk/release/LiquidDock-release-debug-signed.apk
           if-no-files-found: error
           retention-days: 3
+          compression-level: 0
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
         with:
           name: LiquidDock-r8-mapping
-          path: |
-            build/outputs/mapping/debug/mapping.txt
-            build/outputs/mapping/release/mapping.txt
+          path: build/outputs/mapping/*/mapping.txt
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.compare_debug
         with:
           name: LiquidDock-os4-debug-${{ github.sha }}
           path: os4/out/LiquidDock-os4-debug.apk
