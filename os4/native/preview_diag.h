@@ -4,6 +4,9 @@
  * No heap mutation, retained Dart pointers, renderer policy or feature change.
  * Building a preview child is not proof of its visibility in a submitted frame. */
 #include "preview_diag_policy.h"
+#include "preview_owner_table.h"
+#include "bootlog.h"
+#define LD_PREVIEW_RECORD(...) do { LOGI(__VA_ARGS__); ld_blog(__VA_ARGS__); } while(0)
 #include "dart_heap.h"
 #include "sha256_region.h"
 
@@ -108,7 +111,7 @@ __attribute__((used)) static void ld_preview_diag_child(struct ld_dart_context *
     static __thread struct ld_preview_diag_seen seen[LD_PREVIEW_DIAG_SEEN_MAX];
     if (!ld_preview_diag_new_sample(seen,&s) ||
         !ld_preview_diag_claim(&g_preview_diag_children,1,256)) return;
-    LOGI("preview diag child-layout id=%lld span=%lldx%lld index=%lld status=%u list_len=%u backing_len=%u cid=0x%x whxy_bits=%016llx,%016llx,%016llx,%016llx visibility=unknown",
+    LD_PREVIEW_RECORD("preview diag child-layout id=%lld span=%lldx%lld index=%lld status=%u list_len=%u backing_len=%u cid=0x%x whxy_bits=%016llx,%016llx,%016llx,%016llx visibility=unknown",
          (long long)s.id,(long long)s.sx,(long long)s.sy,(long long)s.index,
          s.status,s.length,s.capacity,s.cid,
          (unsigned long long)s.values[0],(unsigned long long)s.values[1],
@@ -133,7 +136,7 @@ __attribute__((used)) static void ld_preview_diag_background(struct ld_dart_cont
     static __thread struct ld_preview_diag_seen seen[LD_PREVIEW_DIAG_SEEN_MAX];
     if (!ld_preview_diag_new_sample(seen,&s) ||
         !ld_preview_diag_claim(&g_preview_diag_backgrounds,1,64)) return;
-    LOGI("preview diag parent-background-build id=%lld span=%lldx%lld status=%u native_group=unlinked",
+    LD_PREVIEW_RECORD("preview diag parent-background-build id=%lld span=%lldx%lld status=%u native_group=unlinked",
          (long long)s.id,(long long)s.sx,(long long)s.sy,s.status);
 }
 LD_DART_OBSERVER(repl_preview_diag_background, ld_preview_diag_background, g_orig_preview_diag_background)
@@ -165,10 +168,10 @@ static void ld_preview_diag_parent(const uint64_t x[31], uintptr_t actual_site)
     if (!ld_preview_diag_new_sample(seen,&sample) ||
         !ld_preview_diag_claim(&g_preview_diag_parents,1,64)) return;
     if (matched)
-        LOGI("preview diag parent-build id=%lld span=%lldx%lld native_group=unlinked",
+        LD_PREVIEW_RECORD("preview diag parent-build id=%lld span=%lldx%lld native_group=unlinked",
             (long long)widget_id, (long long)sx, (long long)sy);
     else
-        LOGI("preview diag parent-build unverified controller-id/model-id");
+        LD_PREVIEW_RECORD("preview diag parent-build unverified controller-id/model-id");
 }
 
 static void ld_preview_diag_install(const struct native_api *api, const ld_lib_info *lib)
@@ -195,7 +198,7 @@ static void ld_preview_diag_install(const struct native_api *api, const ld_lib_i
         !ld_preview_diag_body(lib, 0x191fd0cu, 1304, hash6, NULL) ||
         !ld_hook_site_safe(child, "preview_diag_child") ||
         !ld_pin_code_pages_soft(child, 16)) {
-        LOGI("preview diag skipped: AOT body mismatch/already hooked or unsafe site");
+        LD_PREVIEW_RECORD("preview diag skipped: AOT body mismatch/already hooked or unsafe site");
         return;
     }
     g_preview_diag_parent_site = parent;
@@ -210,8 +213,8 @@ static void ld_preview_diag_install(const struct native_api *api, const ld_lib_i
     if (api->hook((void *)child, (void *)repl_preview_diag_child,
                   &g_orig_preview_diag_child) == 0 && g_orig_preview_diag_child) {
         __atomic_store_n(&g_preview_diag_ready, 1, __ATOMIC_RELEASE);
-        LOGI("preview diag enabled v2: exact 1383 AOT, child=1 background=%d, 256 unique child/64 unique parent records, no renderer change",
+        LD_PREVIEW_RECORD("preview diag enabled v2: exact 1383 AOT, child=1 background=%d, 256 unique child/64 unique parent records, no renderer change",
              parent_rc==0 && g_orig_preview_diag_background!=NULL);
-    } else LOGI("preview diag skipped: child hook failed; parent observer inactive");
+    } else LD_PREVIEW_RECORD("preview diag skipped: child hook failed; parent observer inactive");
 }
 #endif

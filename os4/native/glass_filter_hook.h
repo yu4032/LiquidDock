@@ -56,6 +56,17 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     if (vt != expect) return LD_GLASS_ACQUIRE_NATIVE;
     int prismal_active = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
     int raw_scope = ld_glass_filter_scope_lookup((uintptr_t)obj);
+#ifdef LD_ICON_SF_RENDERER_H
+    if (g_ld_gse_draw_kind && g_ld_gse_draw_kind->rf_match) {
+        /* Scope 0 by geometry alone is never an ordinary-icon identity.
+         * The verified clone metadata path is permitted. Any contradictory
+         * filter observation invalidates the entire current draw. */
+        if (!ld_glass_filter_is_icon((uintptr_t)obj,raw_scope))
+            g_ld_gse_draw_kind->rf_identity=-1;
+        else if (g_ld_gse_draw_kind->rf_identity==0)
+            g_ld_gse_draw_kind->rf_identity=1;
+    }
+#endif
     int scope = raw_scope;
     uint8_t window_blur;
     memcpy(&window_blur, (const uint8_t *)obj + 0x38u, sizeof window_blur);
@@ -148,9 +159,9 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
 #ifdef LD_PREVIEW_DIAG_H
         /* Observe producer-side Acquire even outside DrawHyperMaterial.
          * Its caller offset is raw evidence, not an inferred folder model ID. */
-        if (mode == LD_GLASS_ACQUIRE_FOLDER &&
-            __atomic_load_n(&g_preview_diag_ready, __ATOMIC_ACQUIRE) &&
-            __atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
+        int64_t owner=0;
+        if (__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
+            ((owner=ld_preview_owner_get((uintptr_t)filter))>0 || mode==LD_GLASS_ACQUIRE_FOLDER)) {
             static unsigned preview_acquires;
             if (__atomic_load_n(&preview_acquires,__ATOMIC_RELAXED)<128u) {
                 int32_t group = 0, rate = 0;
@@ -161,12 +172,12 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
                     lr - g_glass_eng_base < 0x4000000u ? lr - g_glass_eng_base : 0;
                 int scope=ld_glass_filter_scope_lookup((uintptr_t)filter);
                 struct ld_preview_diag_sample sample={.id=group,.index=(int64_t)off,
-                    .sx=scope,.sy=rate,.status=LD_PREVIEW_OK};
+                    .sx=scope,.sy=rate,.status=LD_PREVIEW_OK,.values={(uint64_t)owner}};
                 static __thread struct ld_preview_diag_seen seen[LD_PREVIEW_DIAG_SEEN_MAX];
                 if (ld_preview_diag_new_sample(seen,&sample) &&
                     ld_preview_diag_claim(&preview_acquires,1,128))
-                    LOGI("preview diag folder-acquire scope=%d native_lr_off=0x%lx effective_rate=%d group=%d model_id=unlinked",
-                         scope,(unsigned long)off,rate,group);
+                    LD_PREVIEW_RECORD("preview diag folder-acquire scope=%d native_lr_off=0x%lx effective_rate=%d group=%d model_id=%lld",
+                         scope,(unsigned long)off,rate,group,(long long)owner);
             }
         }
 #endif
@@ -234,6 +245,7 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
         ((uintptr_t)src & LD_FILTER_SCOPE_MASK) ||
         ((uintptr_t)out->ptr & LD_FILTER_SCOPE_MASK)) {
         ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
+        ld_preview_owner_put((uintptr_t)out->ptr,0);
         return;
     }
     /* Both objects are live during this verified native copy call; avoid
@@ -242,8 +254,10 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
     memcpy(&dstvt,out->ptr,sizeof dstvt);
     if (!srcvt || srcvt!=dstvt) {
         ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
+        ld_preview_owner_put((uintptr_t)out->ptr,0);
         return;
     }
+    ld_preview_owner_copy((uintptr_t)src,(uintptr_t)out->ptr);
     if ((ld_glass_sampling_current() & (LD_SAMPLING_OVERRIDE_ENABLED|LD_SAMPLING_ICON_ENABLED))
             == (LD_SAMPLING_OVERRIDE_ENABLED|LD_SAMPLING_ICON_ENABLED))
         ld_glass_filter_scope_clone((uintptr_t)src,(uintptr_t)out->ptr);

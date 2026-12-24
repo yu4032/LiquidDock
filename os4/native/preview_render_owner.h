@@ -1,0 +1,72 @@
+#ifndef LD_PREVIEW_RENDER_OWNER_H
+#define LD_PREVIEW_RENDER_OWNER_H
+/* 1383 only. A returned GlassWidget is only a filter RECIPE.
+ * Native creation is lazy in BackdropFilterLayer.addToScene. At a later
+ * actual RenderObject update observe the current filter after its setter,
+ * including the old material retained when equal; never force construction. */
+#include "preview_owner_sig.h"
+static void *g_orig_preview_render_owner __attribute__((used));
+static uintptr_t g_owner_return;
+static int g_owner_attempted;
+__attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context *c) {
+    if(c->x[30]!=g_owner_return || !__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
+    const uintptr_t element=c->x[2], widget=c->x[1];
+    if (ld_preview_diag_ref(c,element,0x17)!=widget) return;
+    uintptr_t glass_el=ld_preview_diag_ref(c,element,7);
+    uintptr_t glass_widget=ld_preview_diag_ref(c,glass_el,0x17);
+    if (ld_preview_diag_cid(glass_widget)!=0x2486) return;
+    uintptr_t parent_el=ld_preview_diag_ref(c,glass_el,7);
+    uintptr_t state=ld_preview_diag_ref(c,parent_el,0x3f);
+    if(ld_preview_diag_cid(state)!=0x1f54 || ld_preview_diag_ref(c,state,0xf)!=parent_el) return;
+    uintptr_t parent=ld_preview_diag_ref(c,parent_el,0x17);
+    if (!parent || parent!=ld_preview_diag_ref(c,state,0xb)) return;
+    uintptr_t ctrl=ld_preview_diag_ref(c,parent,0x13);
+    int64_t id=-1,wid=-1,sx=-1,sy=-1;
+    if (!ld_preview_diag_model(c->x[28]<<32,c->x[22],ctrl,&id,&sx,&sy) ||
+        (sx==1 && sy==1) || !ld_read_heap(parent+0xb,&wid,sizeof wid) || wid!=id) return;
+    uintptr_t render=ld_preview_diag_ref(c,element,0x3b),arg=0;
+    if(ld_preview_diag_cid(render)!=0x17fa || !ld_read_heap(c->x[29]-0x18,&arg,8) || arg!=render) return;
+    unsigned status=0;
+    uintptr_t recipe=ld_preview_diag_ref(c,render,0x6f),native=0,carrier=0,field=0,holder=0,filter=0,vt=0;
+    if(ld_preview_diag_cid(recipe)==0x27bf) {
+        native=ld_preview_diag_ref(c,recipe,0x143);
+        if(ld_preview_diag_cid(native)!=0x2de2) status=1; /* not materialized */
+        else if(ld_preview_diag_ref(c,native,0xb)==recipe && (carrier=ld_preview_diag_ref(c,native,7)) &&
+            ld_read_heap(carrier+7,&field,8) && field>=4096 && !(field&7) &&
+            ld_read_heap(field,&holder,8) && holder>=4096 && !(holder&7) &&
+            ld_read_heap(holder+0x30,&filter,8) && filter>=4096 && !(filter&7) &&
+            ld_read_heap(filter,&vt,8) && vt &&
+            vt==__atomic_load_n(&g_glass_vt_expect,__ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&ld_preview_owner_active,1,__ATOMIC_RELEASE);
+            ld_preview_owner_put(filter,id);
+            int64_t observed=ld_preview_owner_get(filter);
+            status=observed==id?2u:(observed<0?4u:5u);
+        } else status=3;
+    }
+    /* Log distinct stages even when the parent view is retained and updates
+     * several times. No pointer or app identity is persisted. */
+    static unsigned reports;
+    static __thread struct ld_preview_diag_seen seen[LD_PREVIEW_DIAG_SEEN_MAX];
+    struct ld_preview_diag_sample s={.id=id,.sx=sx,.sy=sy,.index=status,.status=status};
+    if(ld_preview_diag_new_sample(seen,&s) && ld_preview_diag_claim(&reports,1,80))
+        LD_PREVIEW_RECORD("preview owner render id=%lld span=%lldx%lld status=%u", (long long)id,(long long)sx,(long long)sy,status);
+}
+LD_DART_OBSERVER(repl_preview_render_owner,ld_preview_render_owner,g_orig_preview_render_owner)
+static void ld_preview_owner_install(const struct native_api *api, const ld_lib_info *lib) {
+    if (g_owner_attempted || !__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
+    g_owner_attempted=1;
+    uintptr_t site=0,caller=0;
+    for(size_t i=0;i<sizeof(ld_owner_sig)/sizeof(ld_owner_sig[0]);i++) {
+        if(!ld_preview_diag_body(lib,ld_owner_sig[i].va,ld_owner_sig[i].n,ld_owner_sig[i].sha,NULL)) {
+            LD_PREVIEW_RECORD("preview owner disabled: mismatch at +%lx",(unsigned long)ld_owner_sig[i].va);
+            return;
+        }
+    }
+    if (!ld_vaddr_to_runtime(lib,0x18a40e8,&site) || !ld_vaddr_to_runtime(lib,0x18a4070,&caller) ||
+        !ld_hook_site_safe(site,"preview-owner-get-group") || !ld_pin_code_pages_soft(site,16)) return;
+    g_owner_return=caller;
+    int rc=api->hook((void*)site,(void*)repl_preview_render_owner,&g_orig_preview_render_owner);
+    LD_PREVIEW_RECORD("preview owner installed=%d; retained native filter only",rc==0 && g_orig_preview_render_owner!=NULL);
+}
+#endif

@@ -49,6 +49,7 @@ static volatile int g_diag_logging; /* settings log switch for optional diagnost
 static volatile int g_grid_rows;
 static volatile int g_count_cols,g_count_rows;
 static struct ld_grid_conf g_home_options;
+#include "icon_sf_renderer.h"
 /* Folder capture tracing reads the published native settings. */
 #include "glass_superellipse.h"
 static double ld_ws_icon_ratio(int *out_pct);
@@ -185,6 +186,7 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "glass_filter.h"
 #include "glass_filter_fingerprints.h"
 #include "glass_filter_hook.h"
+#include "preview_render_owner.h"
 #include "glass_scope.h"
 static void *g_orig_home_pipeline __attribute__((used));
 __attribute__((used)) static void ld_post_home_pipeline(struct ld_ws_ctx *ws)
@@ -330,8 +332,7 @@ static void update_layout_ready(void) {
  * arrives. Its independent outcome explains missing native/parent events. */
 static void ld_preview_diag_report_hooks(void)
 {
-    if (!__atomic_load_n(&g_preview_diag_ready,__ATOMIC_ACQUIRE) ||
-        !__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
+    if (!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
     unsigned mask= (!!g_home_options.glass_enabled) |
         ((!!g_home_options.soft_glass_enabled)<<1) |
         ((!!g_home_options.large_folder_glass)<<2) |
@@ -341,14 +342,16 @@ static void ld_preview_diag_report_hooks(void)
         ((g_orig_unwrap_glass!=NULL)<<5) |
         ((g_orig_acquire_blur!=NULL)<<6) |
         ((g_ld_gse_orig_dhm!=NULL)<<7) |
-        ((!!__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))<<8);
+        ((!!__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))<<8) |
+        ((!!__atomic_load_n(&g_preview_diag_ready,__ATOMIC_ACQUIRE))<<9) |
+        ((g_orig_preview_render_owner!=NULL)<<10);
     static unsigned prev=~0u,reports;
     if (mask==prev || reports>=8u) return;
     prev=mask;
     ++reports;
-    LOGI("preview diag hook-status glass=%u soft=%u folder_glass=%u scope=%u light_gate_exact=%u unwrap=%u acquire=%u draw=%u prismal=%u",
+    LD_PREVIEW_RECORD("preview diag hook-status glass=%u soft=%u folder_glass=%u scope=%u light_gate_exact=%u unwrap=%u acquire=%u draw=%u prismal=%u child_observer=%u owner_observer=%u",
         (mask>>0)&1u,(mask>>1)&1u,(mask>>2)&1u,(mask>>3)&1u,(mask>>4)&1u,
-        (mask>>5)&1u,(mask>>6)&1u,(mask>>7)&1u,(mask>>8)&1u);
+        (mask>>5)&1u,(mask>>6)&1u,(mask>>7)&1u,(mask>>8)&1u,(mask>>9)&1u,(mask>>10)&1u);
 }
 
 
@@ -592,7 +595,7 @@ static void install_layout_observers(const struct native_api *api, ld_lib_info *
     }
 }
 
-#include "sf_probe.h"
+#include "icon_sf_return_source.h"
 
 static void install_grid_hook_unlocked(const struct native_api *api)
 {
@@ -662,10 +665,12 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_rotation_provider_install(api, &lib);
     ld_install_mirror_shortcut(api, &lib);
     /* Retry independent rendering/feature modules on every entry regardless of g_installed. */
+    ld_preview_owner_install(api,&lib);
     ld_preview_diag_install(api,&lib);
     ld_folder_grid_install(api,&lib,g_home_options.folder_grid_cols,g_home_options.folder_grid_rows);
     ld_folder_size_install(api,&lib,&g_home_options);
     ld_install_icon_materials(api,&lib);
+    ld_rf_install_source(api,&lib);
     ld_install_os4_glass_filter_and_scope(api,&lib);
     ld_widget_inventory_reset_once();
     (void)ld_maml_install(api);
@@ -701,6 +706,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         g_home_options.widget_4x2_bg_offset_x, g_home_options.widget_4x2_bg_offset_y,
         g_home_options.widget_4x4_bg_offset_x, g_home_options.widget_4x4_bg_offset_y);
     ld_superellipse_blur_install(se_on);
+    ld_rf_renderer_install(api, g_home_options.glass_enabled && g_home_options.glass_icons);
     ld_glass_superellipse_install(api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                   (float)g_home_options.large_folder_corner,
                                   (float)g_home_options.large_folder_2x1_corner,
@@ -1047,11 +1053,6 @@ static void install_grid_hook(const struct native_api *api) {
             || g_home_options.shortcut_popup_dark_mode
             || ld_hm_has_any_offsets()))
         install_grid_hook_unlocked(api);
-    /* Diagnostic installs after normal feature hooks; full-body verification
-     * refuses any already-patched target. Existing stale APK policy applies. */
-    if (app_loaded && (!g_home_options.launcher_apk_path[0] || !divider_lib.apk_path[0] ||
-            !strcmp(g_home_options.launcher_apk_path, divider_lib.apk_path)))
-        ld_sf_probe_install(api, &divider_lib);
     if (app_loaded) ld_write_hook_status();
     ld_rust_release_debugdata_cache();
     if((g_installed || g_os4_glass_installed || g_hm_cc_orig != NULL) && !g_trace_started) {
@@ -1084,6 +1085,7 @@ static void on_library_loaded(const char *name, void *handle)
                                             g_home_options.prismal.continuous_corners);
             ld_soft_glass_corner_install(g_api, soft_corner_on);
             ld_superellipse_blur_install(se_on);
+            ld_rf_renderer_install(g_api, g_home_options.glass_enabled && g_home_options.glass_icons);
             ld_glass_superellipse_install(g_api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                           (float)g_home_options.large_folder_corner,
                                           (float)g_home_options.large_folder_2x1_corner,

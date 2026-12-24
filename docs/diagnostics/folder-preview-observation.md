@@ -82,3 +82,50 @@ records. No application configuration, model, layout, filter or shader is
 mutated by this diagnostic. The production hooks still run their usual
 configured behavior. Compare the trace with the actual 1383 engine; do not
 infer shared captures from a matching rate or geometry alone.
+
+## Retained-renderer bridge on 8.01.03.1383 (investigation only)
+
+The updater calls `BackdropFilter._getBackdropGroupKey` at +0x18a406c,
+**after** `RenderBackdropFilter.filter=` at +0x18a403c. This observer reads only
+at that exact return address. It does not use the group key. The current
+BackdropFilter widget and actual render object must both match their element's
+fields. The immediate parent is the GlassWidget produced by buildFolderGlass
+(CID 0x2486), and its immediate parent must be the element whose linked State
+has the exact _FolderGlassLightWidgetState CID (0x1f54). Parent state–element and
+state–widget backreferences and independent controller/model ID must agree.
+
+Read the effective RenderBackdropFilter.filter (+0x6f), rather than the input
+widget recipe: Flutter retains the prior object when recipes compare equal.
+Only a cached _GlassImageFilter.nativeFilter (+0x143) with the correct class and
+recipe backreference is accepted. The FFI wrapper's peer chain and observed
+engine vtable must agree. The association is opt-in and uses a separate metadata
+table, not the live scope/sampling policies. Copy IDs only inside the existing
+fully verified shared() lifetime path; clear on destruction, reject conflicting
+IDs. Keys are native pointers only; no Dart object is retained.
+A matching numeric group or clip never establishes an association.
+
+The existing bounded child/parent records, install diagnostics and hook status
+now also go to the rotating liquiddock4-boot.log. `preview owner render` status
+0 means a different filter recipe, 1 not yet materialized, 2 observed live
+native origin, 3 missing peer/vtable/lifetime evidence, 4 conflicting ID, 5 table collision.
+Native draw model_id 0 means unlinked, -1 conflicting; only positive IDs are
+positive observations. A clone made *before* the origin was identified can
+remain unknown, as can a retained render tree that never updates.
+
+**Not a visual implementation:** on the first mount the native image filter is
+normally created lazily in the scene phase. An update is not guaranteed;
+observing a candidate layout or ancestor ID does not prove visible, clipped,
+or transformed icon rectangles in a submitted frame. No child blur, texture
+acquisition, group modification, eager materialization, or forced downsample
+rate is introduced. Use only with diagnostics enabled, not to benchmark FPS.
+
+CI254 capture: 449 lines, including 128 native draw summaries. Of those, 64
+were 393.078 units wide and 63 were 169.739 wide, both group 1; the remaining
+one was group 0. None reported child layouts, parent builds, hook status, or
+producer acquisition. This is not a negative test of any of those paths. The
+new bridge retains a separate 64-record budget for positively linked draws
+so two alternating anonymous clips cannot consume it. Startup/model reports
+are bounded and opt-in. The new owner records add no native or Dart pointer
+values to exported logs; pre-existing boot-level capture lines contain native
+debug pointers. Unrelated clones and destroyed filters do not lock on a
+negative table lookup. No real-device performance result is inferred.
