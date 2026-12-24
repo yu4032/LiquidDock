@@ -302,12 +302,27 @@ __attribute__((used)) static void ld_preview_motion_render_post(struct ld_ws_ctx
     }
 }
 LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_preview_motion_render,ld_preview_motion_render_pre,ld_preview_motion_render_post,g_orig_preview_motion_render)
+/* FSP motion installation runs after ld_install_os4_glass's Pad bypass.
+ * Only admit its exact recorded single-word patch when the same options
+ * authorize that bypass. Whole body still has an exact SHA. */
+static int ld_preview_motion_pad_variant(const ld_lib_info *lib,uintptr_t va,size_t n){
+    if(va!=0x17d99b4u||n!=0x748u||!g_home_options.folder_pad_targets_present||!g_home_options.big_folder_enabled)return 0;
+    uintptr_t site=0;if(!ld_vaddr_to_runtime(lib,0x17d9f48u,&site))return 0;
+    int recorded=0;
+    pthread_mutex_lock(&g_pin_sites_lock);
+    unsigned cnt=__atomic_load_n(&g_pin_site_count,__ATOMIC_RELAXED);
+    for(unsigned i=0;i<cnt;i++)if(g_pin_sites[i].site==site&&g_pin_sites[i].n_words==1&&g_pin_sites[i].words[0]==0x1100c2c1u){recorded=1;break;}
+    pthread_mutex_unlock(&g_pin_sites_lock);
+    if(!recorded||!ld_preview_diag_body(lib,va,n,ld_preview_motion_pad_body_sha,NULL))return 0;
+    ld_blog("preview motion UI: exact registered Pad bypass variant accepted");return 1;
+}
 static int ld_preview_motion_ui_install(const struct native_api *api,const ld_lib_info *lib){
     if(g_preview_motion_ui_attempted)return g_preview_motion_ui_ready;
     if(!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))return 0;
     g_preview_motion_ui_attempted=1;
     for(size_t i=0;i<sizeof(ld_preview_motion_ui_sig)/sizeof(ld_preview_motion_ui_sig[0]);i++)
-        if(!ld_preview_diag_body(lib,ld_preview_motion_ui_sig[i].va,ld_preview_motion_ui_sig[i].n,ld_preview_motion_ui_sig[i].sha,NULL)){
+        if(!ld_preview_diag_body(lib,ld_preview_motion_ui_sig[i].va,ld_preview_motion_ui_sig[i].n,ld_preview_motion_ui_sig[i].sha,NULL)&&
+           !ld_preview_motion_pad_variant(lib,ld_preview_motion_ui_sig[i].va,ld_preview_motion_ui_sig[i].n)){
             ld_blog("preview motion UI disabled: mismatch +%lx",(unsigned long)ld_preview_motion_ui_sig[i].va);return 0;
         }
     uintptr_t child=0,render=0;
