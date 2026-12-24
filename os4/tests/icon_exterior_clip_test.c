@@ -17,9 +17,18 @@ static void test_stack(void){
     coverage(cov,base,0);coverage(cov+0x20,parent,1);coverage(cov+0x40,leaf,2);
     replay_rec(replay,parent,11);replay_rec(replay+0x120,leaf,12);
     const float m[16]={1,0,0,0,0,1,0,0,0,0,1,0,100,100,0,1},rect[4]={0,0,167,167};
-    memcpy(rec,m,64);memcpy(rec+0x8c,m,64);memcpy(rec+0x7c,rect,16);rec[0x63]=1;float radii[2]={12,12};memcpy(rec+0x64,radii,8);wr32(rec,0x40,12);wr64(rec,0x48,2);
+    memcpy(rec,m,64);memcpy(rec+0x8c,m,64);memcpy(replay+0x120+0xc8,m,64);memcpy(rec+0x7c,rect,16);rec[0x63]=1;float radii[2]={12,12};memcpy(rec+0x64,radii,8);wr32(rec,0x40,12);wr64(rec,0x48,2);
     struct ld_icon_clip_proof p;
     assert(ld_icon_clip_snapshot(canvas,&p));assert(p.parent.l==25&&p.leaf.r==267);
+    /* Child transforms do not retroactively transform an already clipped
+     * path. The replay freezes the original pass-local clip transform. */
+    float moved[16];memcpy(moved,m,sizeof moved);moved[12]+=20.f;memcpy(rec,moved,64);
+    assert(ld_icon_clip_snapshot(canvas,&p));
+    memcpy(replay+0x120+0xc8,moved,64);
+    int frozen_reason=0;
+    assert(!ld_icon_clip_snapshot_checked(canvas,&p,&frozen_reason)&&frozen_reason==30);
+    memcpy(replay+0x120+0xc8,m,64);memcpy(rec,m,64);
+
     /* The real root has no SaveLayerState, even a zero-origin genuine layer
      * cannot use the root-only proof. Incorrect old 16-byte ABI is rejected. */
     _Alignas(8) uint8_t saved_layer[0x138]={0};
@@ -37,13 +46,36 @@ static void test_stack(void){
     wr64(canvas,0x128,(uintptr_t)pages);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(canvas,0x128,(uintptr_t)(pages+1));
     assert(ld_icon_clip_snapshot(canvas,&p));
 }
+/* Stock Vulkan root transforms include all proper quarter turns. A rotated
+ * dp clip and pass-local identity entity must agree on all four physical
+ * corners; alternatively the draw itself can carry the same transform. */
+static void test_proper_quarter_turns(void){
+    const float lin[4][4]={{1,0,0,1},{0,1,-1,0},{-1,0,0,-1},{0,-1,1,0}};
+    const float box[4]={0,0,61,61};
+    const float physical[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    for(unsigned q=0;q<4;q++){
+        struct ld_icon_clip_proof p={.base={0,0,800,600},.parent={10,10,790,590},.leaf={100,100,222,222}};
+        memcpy(p.clip,box,sizeof box);
+        float sx=2;
+        p.matrix[0]=sx*lin[q][0];p.matrix[1]=sx*lin[q][1];
+        p.matrix[4]=sx*lin[q][2];p.matrix[5]=sx*lin[q][3];p.matrix[10]=p.matrix[15]=1;
+        p.matrix[12]=(q==1||q==2)?222:100;p.matrix[13]=(q==2||q==3)?222:100;
+        uint64_t lt=0,rb=0;
+        assert(ld_icon_clip_scissor(&p,physical,100,100,122,122,122,122,20,800,600,xy(100,100),xy(222,222),&lt,&rb));
+        assert(lt==xy(80,80)&&rb==xy(242,242));
+        assert(ld_icon_clip_scissor(&p,p.matrix,0,0,61,61,122,122,20,800,600,xy(100,100),xy(222,222),&lt,&rb));
+        assert(lt==xy(80,80)&&rb==xy(242,242));
+        p.matrix[0]=-p.matrix[0];p.matrix[1]=-p.matrix[1];
+        assert(!ld_icon_affine(p.matrix)); /* reflection is not a proper rotation */
+    }
+}
 static void test_inherited_save_depth(void){
     _Alignas(8) uint8_t canvas[0x190]={0},sub[0x30]={0},cov[0x40]={0},replay[0x120]={0},records[0x260*2]={0};
     uintptr_t pages[]={(uintptr_t)records};vector(canvas,0xf8,sub,sizeof sub);vector(sub,0x18,cov,sizeof cov);vector(sub,0,replay,sizeof replay);
     wr64(canvas,0x120,(uintptr_t)pages);wr64(canvas,0x128,(uintptr_t)(pages+1));wr64(canvas,0x140,2);
     struct ld_icon_clip_rect base={0,0,800,600},leaf={100,100,267,267};coverage(cov,base,0);coverage(cov+0x20,leaf,1);replay_rec(replay,leaf,7);
     float m[16]={1,0,0,0,0,1,0,0,0,0,1,0,100,100,0,1},rect[4]={0,0,167,167},radii[2]={12,12};
-    memcpy(records,m,64);memcpy(records+0x8c,m,64);memcpy(records+0x7c,rect,16);records[0x63]=1;memcpy(records+0x64,radii,8);wr32(records,0x40,7);wr64(records,0x48,1);
+    memcpy(records,m,64);memcpy(records+0x8c,m,64);memcpy(replay+0xc8,m,64);memcpy(records+0x7c,rect,16);records[0x63]=1;memcpy(records+0x64,radii,8);wr32(records,0x40,7);wr64(records,0x48,1);
     /* SaveLayer elision becomes Save: clip and logical height inherited,
      * but native stencil draw depth is recomputed in the new frame. */
     memcpy(records+0x260,records,0x260);wr32(records+0x260,0x40,11);
@@ -67,6 +99,7 @@ int main(void){
     assert(ld_icon_clip_scissor(&p,physical,100,100,166.6f,166.6f,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
     assert(lt==xy(70,70)&&rb==xy(297,297));
     m[1]=.5;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
+    test_proper_quarter_turns();
     test_stack();
     test_inherited_save_depth();
     puts("PASS icon exact local clip admission and scoped padded bounds");

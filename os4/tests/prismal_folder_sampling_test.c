@@ -171,7 +171,7 @@ static void test_icon_local_clip_render(void){
     icon_wr64(ctx,0x20,(uintptr_t)pass);icon_vec(canvas,0x160,contexts,3*sizeof(uintptr_t));
     icon_vec(canvas,0xf8,sub,sizeof sub);icon_vec(sub,0x18,cov,sizeof cov);icon_vec(sub,0,replay,sizeof replay);icon_wr64(canvas,0x120,(uintptr_t)pages);icon_wr64(canvas,0x128,(uintptr_t)(pages+1));icon_wr64(canvas,0x140,1);
     float base[4]={0,0,1000,1000},leaf[4]={100,100,260,260},matrix[16]={160.f/60,0,0,0,0,160.f/60,0,0,0,0,1,0,100,100,0,1},entity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
-    memcpy(cov,base,16);cov[0x10]=1;memcpy(cov+0x20,leaf,16);cov[0x30]=1;icon_wr64(cov+0x20,0x18,1);memcpy(replay+0x108,leaf,16);replay[0x118]=1;ld_write_u32(replay,0xc4,1);ld_write_u32(replay,0x11c,7);ld_write_u32(rec,0x40,7);icon_wr64(rec,0x48,1);rec[0x63]=1;ld_write_vec2(rec,0x64,12,12);ld_write_vec4(rec,0x7c,0,0,60,60);memcpy(rec,matrix,64);memcpy(rec+0x8c,matrix,64);
+    memcpy(cov,base,16);cov[0x10]=1;memcpy(cov+0x20,leaf,16);cov[0x30]=1;icon_wr64(cov+0x20,0x18,1);memcpy(replay+0x108,leaf,16);replay[0x118]=1;ld_write_u32(replay,0xc4,1);ld_write_u32(replay,0x11c,7);ld_write_u32(rec,0x40,7);icon_wr64(rec,0x48,1);rec[0x63]=1;ld_write_vec2(rec,0x64,12,12);ld_write_vec4(rec,0x7c,0,0,60,60);memcpy(rec,matrix,64);memcpy(rec+0x8c,matrix,64);memcpy(replay+0xc8,matrix,64);
     ld_write_vec4(contents,0x1d8,100,100,160,160);ld_write_vec2(contents,0x1c8,160,160);uint8_t orig[sizeof contents];memcpy(orig,contents,sizeof contents);
     struct ld_gse_draw_kind draw={.kind=LD_GLASS_KIND_SMALL_ICON,.known=1,.canvas=canvas,.icon_identity=1};g_ld_gse_draw_kind=&draw;
     uint64_t lt=ld_icon_scissor_xy(100,100),rb=ld_icon_scissor_xy(260,260);
@@ -185,7 +185,47 @@ static void test_icon_local_clip_render(void){
     /* Nested pass (two full records) still cannot widen the leaf. */
     icon_vec(canvas,0x160,contexts,sizeof contexts);icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
-    icon_vec(canvas,0x160,contexts,3*sizeof(uintptr_t));
+    /* True nested subpass: origin translates global coverage into the
+     * local Pass target. The entire halo still fits both actual ancestors. */
+    _Alignas(8) uint8_t nested_sub[0x60]={0},outer_cov[0x40]={0},outer_replay[0x120]={0},saved_layer[0x138]={0};
+    float root_base[4]={0,0,1600,1400},root_parent[4]={100,100,1450,1300};
+    float child_base[4]={200,150,1200,1150},child_leaf[4]={300,250,460,410};
+    memcpy(outer_cov,root_base,16);outer_cov[0x10]=1;
+    memcpy(outer_cov+0x20,root_parent,16);outer_cov[0x30]=1;icon_wr64(outer_cov+0x20,0x18,1);
+    memcpy(outer_replay+0x108,root_parent,16);outer_replay[0x118]=1;ld_write_u32(outer_replay,0xc4,1);
+    memcpy(cov,child_base,16);icon_wr64(cov,0x18,1);
+    memcpy(cov+0x20,child_leaf,16);icon_wr64(cov+0x20,0x18,2);
+    memcpy(replay+0x108,child_leaf,16);icon_wr64(rec,0x48,2);
+    matrix[12]=300;matrix[13]=250;memcpy(rec,matrix,64);memcpy(rec+0x8c,matrix,64);
+    float local_clip_matrix[16];memcpy(local_clip_matrix,matrix,64);local_clip_matrix[12]-=200;local_clip_matrix[13]-=150;memcpy(replay+0xc8,local_clip_matrix,64);
+    ld_write_vec2(saved_layer,0x128,200,150);
+    icon_vec(nested_sub,0x18,outer_cov,sizeof outer_cov);icon_vec(nested_sub,0,outer_replay,sizeof outer_replay);
+    memcpy(nested_sub+0x30,sub,0x30);
+    icon_vec(canvas,0xf8,nested_sub,sizeof nested_sub);icon_vec(canvas,0x178,saved_layer,sizeof saved_layer);
+    icon_vec(canvas,0x160,contexts,sizeof contexts);icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));
+    assert(icon_render_w>160&&icon_scissor_calls==2&&icon_last_lt==lt&&icon_last_rb==rb);
+    /* SaveLayer floor/ceil rounds fractional global bounds to the actual
+     * texture extent; a full halo must still remain inside unrounded clips. */
+    float fractional[4]={200.8f,150.9f,1199.7f,1149.8f};
+    memcpy(cov,fractional,16);icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));
+    assert(icon_render_w>160&&icon_scissor_calls==2);
+    memcpy(cov,child_base,16);
+    /* Any ancestor GPU geometry may represent a nonrectangular clip. */
+    icon_wr64(outer_replay,8,1);icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
+    icon_wr64(outer_replay,8,0);
+    /* A tight outer ancestor cannot be widened even with ample child storage. */
+    root_parent[0]=290;memcpy(outer_cov+0x20,root_parent,16);memcpy(outer_replay+0x108,root_parent,16);
+    icon_scissor_calls=0;assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
+    root_parent[0]=100;memcpy(outer_cov+0x20,root_parent,16);memcpy(outer_replay+0x108,root_parent,16);
+    icon_wr64(cov,0x18,0);icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
+    icon_wr64(cov,0x18,1);
+    ld_write_vec2(saved_layer,0x128,199,150);icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
+    ld_write_vec2(saved_layer,0x128,200,150);
     icon_wr64(pass,0x2d0,0x987654);icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
     g_icon_clip_engine_base=0;g_ld_gse_draw_kind=NULL;g_ld_gse_tls_kind=LD_GLASS_KIND_NONE;g_ld_gse_tls_kind_known=0;

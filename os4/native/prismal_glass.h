@@ -1400,7 +1400,7 @@ static inline int ld_prismal_icon_pad_fits(const void *entity, void *pass,
     return 1;
 }
 
-/* Verified local native ClipRRect only. Real root pass and command-buffer
+/* Verified local native ClipRRect only. Active pass and command-buffer
  * identity, exact current clip, and every previous rectangular clip must
  * admit the complete padded quad. Never infer permission from size alone. */
 static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,float x,float y,float w,float h,float gx,float gy,float pad,uint64_t *lt,uint64_t *rb,int *reason) {
@@ -1409,14 +1409,21 @@ static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,floa
 #ifdef LD_GLASS_SUPERELLIPSE_H
     struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
     if(!g_icon_clip_engine_base)LD_ICON_DRAW_DENY(1);
-    if(!draw||!draw->known||draw->kind!=LD_GLASS_KIND_SMALL_ICON||draw->icon_identity!=1||!draw->canvas)LD_ICON_DRAW_DENY(2);
+    if(!draw||!draw->known||draw->kind!=LD_GLASS_KIND_SMALL_ICON||draw->icon_identity!=1||!draw->canvas){
+        if(g_home_options.debug_logging){
+            static unsigned misses[5];unsigned why=!draw?0:!draw->known?1:draw->kind!=LD_GLASS_KIND_SMALL_ICON?2:draw->icon_identity!=1?3:4;
+            if(__atomic_fetch_add(&misses[why],1u,__ATOMIC_RELAXED)==0)
+                ld_blog("icon exterior draw owner rejected: why=%u kind=%d identity=%d",why,draw?(int)draw->kind:-1,draw?draw->icon_identity:-1);
+        }
+        LD_ICON_DRAW_DENY(2);
+    }
     if(!entity||!pass||!g_orig_set_scissor||g_tls_scissor_pass!=pass||!g_tls_scissor_cmd||ld_icon_clip_ptr(pass,0x2d0)!=g_tls_scissor_cmd)LD_ICON_DRAW_DENY(3);
     uintptr_t vt=ld_icon_clip_ptr(pass,0);if(vt!=g_icon_clip_engine_base+0x119e938u||ld_icon_clip_ptr((void*)vt,0x58)!=g_icon_clip_engine_base+0xe01148u)LD_ICON_DRAW_DENY(4);
     uintptr_t contexts=0;unsigned n=0;
-    if(!ld_icon_clip_vector(draw->canvas,0x160,0x18,1,&contexts,&n)||n!=1)LD_ICON_DRAW_DENY(5);
+    if(!ld_icon_clip_vector(draw->canvas,0x160,0x18,8,&contexts,&n)||!n)LD_ICON_DRAW_DENY(5);
     /* LazyRenderingConfig::push_back and Restore attest a 24-byte record;
      * DrawHyperMaterial reads the last word, not the vector head. */
-    uintptr_t ctx=ld_icon_clip_ptr((void*)contexts,0x10);if(ctx<4096||ld_icon_clip_ptr((void*)ctx,0x20)!=(uintptr_t)pass)LD_ICON_DRAW_DENY(6);
+    uintptr_t ctx=ld_icon_clip_ptr((void*)(contexts+(n-1u)*0x18u),0x10);if(ctx<4096||ld_icon_clip_ptr((void*)ctx,0x20)!=(uintptr_t)pass)LD_ICON_DRAW_DENY(6);
     int64_t pw=(int64_t)ld_icon_clip_u64(pass,0x20),ph=(int64_t)ld_icon_clip_u64(pass,0x28);
     if(pw<1||ph<1||pw>32768||ph>32768)LD_ICON_DRAW_DENY(7);
     /* Stock full negative-height VkViewport; reject rotated/custom viewport
@@ -1426,9 +1433,27 @@ static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,floa
     float P[16];memcpy(P,(const uint8_t*)pass+0x178,64);
     for(unsigned i=0;i<16;i++)if(!isfinite(P[i]))LD_ICON_DRAW_DENY(9);
     if(fabsf(P[0]*(float)pw-2.f)>1e-6f||fabsf(P[5]*(float)ph+2.f)>1e-6f||fabsf(P[12]+1.f)>1e-5f||fabsf(P[13]-1.f)>1e-5f||fabsf(P[15]-1.f)>1e-5f||fabsf(P[1])+fabsf(P[3])+fabsf(P[4])+fabsf(P[7])+fabsf(P[8])+fabsf(P[9])+fabsf(P[11])>1e-6f)LD_ICON_DRAW_DENY(10);
-    struct ld_icon_clip_proof proof;
-    if(!ld_icon_clip_snapshot_checked(draw->canvas,&proof,reason))return 0;
-    return ld_icon_clip_scissor_checked(&proof,(const float*)entity,x,y,w,h,gx,gy,pad,pw,ph,g_tls_scissor_lt,g_tls_scissor_rb,lt,rb,reason);
+    struct ld_icon_clip_proof proof={0};
+    int snapshot_ok=ld_icon_clip_snapshot_depth_checked(draw->canvas,n,&proof,reason);
+    int admitted=snapshot_ok&&ld_icon_clip_scissor_checked(&proof,(const float*)entity,x,y,w,h,gx,gy,pad,pw,ph,g_tls_scissor_lt,g_tls_scissor_rb,lt,rb,reason);
+    if(g_home_options.debug_logging){
+        /* One sample per outcome: actual native geometry, no heap addresses.
+         * A future rejection can be separated from shader/visibility problems. */
+        static unsigned samples[64];
+        unsigned code=admitted?0u:(reason&&*reason>0&&*reason<64?(unsigned)*reason:63u);
+        if(__atomic_fetch_add(&samples[code],1u,__ATOMIC_RELAXED)==0){
+            const float *em=(const float*)entity;
+            ld_blog("icon exterior proof: stage=%u depth=%u target=%lldx%lld origin=%.2f,%.2f clipM=[%.4f %.4f %.4f %.4f;%.2f %.2f] drawM=[%.4f %.4f %.4f %.4f;%.2f %.2f] base=[%.2f %.2f %.2f %.2f] parent=[%.2f %.2f %.2f %.2f] leaf=[%.2f %.2f %.2f %.2f] body=[%.2f %.2f %.2f %.2f] scissor=[%d %d %d %d]",
+                code,n,(long long)pw,(long long)ph,(double)proof.ox,(double)proof.oy,
+                (double)proof.matrix[0],(double)proof.matrix[1],(double)proof.matrix[4],(double)proof.matrix[5],(double)proof.matrix[12],(double)proof.matrix[13],
+                (double)em[0],(double)em[1],(double)em[4],(double)em[5],(double)em[12],(double)em[13],
+                (double)proof.base.l,(double)proof.base.t,(double)proof.base.r,(double)proof.base.b,
+                (double)proof.parent.l,(double)proof.parent.t,(double)proof.parent.r,(double)proof.parent.b,
+                (double)proof.leaf.l,(double)proof.leaf.t,(double)proof.leaf.r,(double)proof.leaf.b,
+                (double)x,(double)y,(double)w,(double)h,(int32_t)g_tls_scissor_lt,(int32_t)(g_tls_scissor_lt>>32),(int32_t)g_tls_scissor_rb,(int32_t)(g_tls_scissor_rb>>32));
+        }
+    }
+    return admitted;
 #else
     (void)entity;(void)pass;(void)x;(void)y;(void)w;(void)h;(void)gx;(void)gy;(void)pad;(void)lt;(void)rb;return 0;
 #endif
@@ -2281,9 +2306,15 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         ld_rf_engine_hash(&eng,0xc28dd8u,0x844u,"ae3839e187e8bdc4517b7ead0612b8bd390ba07bfe89f3ecc4cf4a8ea4de0d16")&&
         ld_rf_engine_hash(&eng,0xc5cc9cu,0x518u,"a9dbc7f9680914efef0d20bda8de3577aeef191a595294fbec4050369e38f20b")&&
         ld_rf_engine_hash(&eng,0xc37448u,0x98u,"b816d3c751b78cea0a49b792528e7f1f90ab110eea7cebd00930af545c415b1c")&&
+        ld_rf_engine_hash(&eng,0xc35e44u,0x24u,"7f7b9e6d3e6097df494bfd8d776628cac42bb7cd8704fd0c518f58337f53b8d3")&&
+        ld_rf_engine_hash(&eng,0xc366c8u,0x198u,"d13ad2ec88e4e09c923331880a520fc972281d9ca38dacb3bb4720bc01950c16")&&
+        ld_rf_engine_hash(&eng,0xc621dcu,0x5ee4u,"d6c9314a0eeaa8eab4aad2617fdc71615c2983c483a279771ec023fbb4351bcd")&&
         ld_rf_engine_hash(&eng,0xc2d4e0u,0x184u,"1cdec450252219c663129fc8e5f087868e6beb2f1e1655846b6502adc0eef3c1")&&
         ld_rf_engine_hash(&eng,0xd7b700u,0x1d4u,"64bd1fee9e6493368ed9406f110b31bbdfbd06b624e99ae8fbb8984bcfc573a2")&&
         ld_rf_engine_hash(&eng,0xd7b8d4u,0x150u,"16cfd0f72efd2d95cac131afa6f6e2476ba0a63691d114d22bca48c9832a9521")&&
+        ld_rf_engine_hash(&eng,0xd00718u,0x164u,"84e86a06260927443af1ac6456ce6a99568c7720744127fb58d6446539a886f3")&&
+        ld_rf_engine_hash(&eng,0x70a2d0u,0x160u,"45c766167d3517b70513c161a715c109863a95836359f973e413191a0deeec61")&&
+        ld_rf_engine_hash(&eng,0xc50a18u,0x114u,"9d209fee4f6ad46da0796d4fe62dc09183a348ea59351763b82c9bba469fd1db")&&
         ld_rf_engine_hash(&eng,0xc50cf8u,1416u,"caa77ef21f6f8ac37c27071bbca7de2f70f855c5d683e05bf719624867d5bbf8")&&
         ld_rf_engine_hash(&eng,0xc51280u,476u,"4efd0c5e6a47b4a6bdf7b5461ad6149ff83b7dca295c9476a0dc607cf645fc4d")&&
         ld_rf_engine_hash(&eng,0xb2a270u,216u,"3fb118d20211fc60f92a8a3b90a5140a42b47cee0fb197a83a349b233bc03b37")){
