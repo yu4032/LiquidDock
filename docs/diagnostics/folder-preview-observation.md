@@ -179,3 +179,42 @@ blur/filter/capture pass. Positive edit state still suppresses publication;
 failure to find the optional editor service is no longer a mandatory gate.
 Device-visible alignment and first-build/lazy native owner timing remain to
 be tested. This change does not claim success until real-device evidence.
+
+## CI257: real mutable-array ABI diagnosed
+
+The device recorded `preview direct producer=1` and `live_build=1 dir=1
+parsed=0` for both folders after each of three process starts. Thus the
+real current-page producer was reached; the count was zeroed by error
+reporting, not measured zero occupancy.
+
+The previous parser erroneously required growable-list backing class
+0x59. Exact uploaded 1383 instructions refute this: mutable Array allocation
+at 0x1faef54 constructs tags 0x5a01c OR size bits (CID 0x5a);
+List._allocateData at 0x927a3c calls that allocator, and allocation at
+0x1fade88 writes 0x5c21c (GrowableList class). ListBase.toList's default
+growable branch calls 0xf44b88 -> 0x928178 -> List._allocateData. Consequently
+the actual snapshot's backing Array must be 0x5a, so the old 0x59 check
+reliably rejects valid launcher data. This also explains why the FSP
+strategy-list observer worked: its older read path does not require a
+backing-array class ID. The exact preview parser is corrected; unrelated
+shared Dart VM assumptions are not globally changed. The three allocator
+bodies are independently attested before enabling the feature.
+
+Host regression was reproduced red by replacing the old synthetic direct
+0x59-array fixture with the actual allocator tags and GrowableList outer
+objects for live, copied and geometry arrays. It passed once the actual
+0x5a backing ABI was accepted. Additional fixtures exercise the observed
+4x2 cap9+4 and 2x2 cap3+4 list capacities with synthetic rect positions
+using measured parent dimensions. Numeric parse-stage and observed list
+CID/length fields are bounded and opt-in, so any remaining device failure
+can be differentiated without interpreting a missing record or a zeroed
+error count as an observed empty folder. Stages 1–10 are model, strategy,
+live list, copied list, current length agreement, geometry list, geometry
+length, copied entry, geometry entry, complete; reported lengths are raw
+Dart Smi. No new data pointers are logged.
+
+This correction preserves the existing native owner association and
+single parent-pass shader. The last PID trace had no observed positive
+owner update; linkage to a lazily materialized parent filter still requires
+a retained renderer update (as confirmed on CI255/256). Host success does
+not establish first-visible-frame coverage, measured FPS or device visuals.

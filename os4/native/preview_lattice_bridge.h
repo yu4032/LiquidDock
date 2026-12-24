@@ -19,17 +19,24 @@ static void ld_preview_publish_from_ui(const struct ld_dart_context *c,uintptr_t
     // lookup of optional FSP editor service was not itself proof of editing.
     if(ld_fsp_is_editing_or_dragging(c)){ld_preview_lattice_reset(id);return;}
     struct ld_preview_view page;
-    int parsed=ld_preview_source_page(&h,ctrl,actual_list,&page);
+    struct ld_preview_parse_probe probe;
+    int parsed=ld_preview_source_page_checked(&h,ctrl,actual_list,&page,&probe);
     int fit=0;
     if(parsed&&page.id==id){page.direction=(unsigned)direction;fit=ld_preview_lattice_publish(&page);}
     else ld_preview_lattice_reset(id);
     if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)){
         static unsigned reports;static __thread struct ld_preview_diag_seen samples[LD_PREVIEW_DIAG_SEEN_MAX];
         struct ld_preview_diag_sample sample={.id=id,.index=actual_list?1:0,.status=(unsigned)(parsed?fit+1:0),
-            .length=parsed?page.count:0,.cid=parsed?page.normal:0};
+            .length=parsed?page.count:0,.cid=parsed?page.normal:0,.capacity=(unsigned)probe.stage,
+            .values={(uint64_t)probe.live.cid<<32|probe.live.backing_cid,(uint64_t)probe.copy.cid<<32|probe.copy.backing_cid,
+                     (uint64_t)probe.geo.cid<<32|probe.geo.backing_cid,
+                     (uint64_t)probe.index<<32|probe.geo_cid}};
         if(ld_preview_diag_new_sample(samples,&sample)&&ld_preview_diag_claim(&reports,1,64))
-            ld_blog("preview direct list id=%lld live_build=%d count=%u mask=%08x dir=%d fit=%d parsed=%d",
-                    (long long)id,actual_list!=0,sample.length,sample.cid,direction,fit,parsed);
+            ld_blog("preview direct list id=%lld live_build=%d count=%u mask=%08x dir=%d fit=%d parsed=%d stage=%u live=%x/%x:%u copy=%x/%x:%u geo=%x/%x:%u index=%u item_cid=%x",
+                    (long long)id,actual_list!=0,sample.length,sample.cid,direction,fit,parsed,
+                    (unsigned)probe.stage,probe.live.cid,probe.live.backing_cid,probe.live.length,
+                    probe.copy.cid,probe.copy.backing_cid,probe.copy.length,probe.geo.cid,probe.geo.backing_cid,probe.geo.length,
+                    probe.index,probe.geo_cid);
     }
 }
 static unsigned ld_preview_owner_direction(const struct ld_dart_context *c,uintptr_t el) {
