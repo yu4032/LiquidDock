@@ -294,14 +294,17 @@ static void repl_rust_orientation(void *grid) {
     }
     g_orig_rust_orientation(grid);
 }
-static void update_layout_ready(void) {
-    /* GridConfig can be constructed before RustLib.init. Publish the Dart
-     * lattice independently; keep Rust transpose/persistence gated separately. */
-    int dart_ready=g_grid_cols>0 && g_grid_rows>0 && g_orig_pad_counts
+static int layout_dart_observers_ready(void) {
+    return g_orig_pad_counts
         && g_page_fields.layout && g_hook_pin_ok && g_layout_mid_ready
         && g_orig_orientation && g_orig_filter_return && g_orig_load_items
         && g_orig_save_batch && g_orig_save_single && g_orig_delete_item
         && g_orig_process_screen && g_orig_widget_lattice && g_orig_no_vacant;
+}
+static void update_layout_ready(void) {
+    /* GridConfig can be constructed before RustLib.init. Publish the Dart
+     * lattice independently; keep Rust transpose/persistence gated separately. */
+    int dart_ready=g_grid_cols>0 && g_grid_rows>0 && layout_dart_observers_ready();
     if(dart_ready && !g_profile_selected) {
         if(ld_layout_select_profile(LD_LAYOUT_FILE,g_grid_cols,g_grid_rows)) {
             (void)ld_layout_select_profile(LD_WS_LAYOUT_FILE,g_grid_cols,g_grid_rows);
@@ -321,6 +324,246 @@ static void update_layout_ready(void) {
 
 #include "icon_materials_install.h"
 #include "madvise_guard.h"
+
+/* Track the original verified process-screen body, not its patched prologue.
+ * Accessed only while g_install_lock is held. */
+static uintptr_t g_layout_process_target;
+
+/* Non-null alone is not sufficient evidence of a successful API patch.
+ * Preserve a returned trampoline for pass-through, but never publish custom
+ * grid state after an inconsistent result or partial code modification. */
+static bool layout_hook_uncertain(int rc, void *original, uintptr_t site,
+                                  const uint32_t *words, size_t bytes)
+{
+    if (rc == 0 && original) return false;
+    return rc == 0 || original || !executable_range(site, bytes) ||
+           memcmp(words, (const void *)site, bytes) != 0;
+}
+
+static void install_layout_continuation(const struct native_api *api)
+{
+    static uintptr_t mid_site, resume_site;
+    static uint32_t mid_words[5];
+    static bool blocked;
+    if (g_orig_process_mid || blocked || !g_orig_process_screen ||
+        !g_layout_process_target || !g_hook_pin_ok) return;
+    uintptr_t target = g_layout_process_target;
+    if (!mid_site) {
+        size_t t_lim = ld_executable_extent(target, 0x304u);
+        for (size_t k = 0; ; k++) {
+            size_t off;
+            if (k == 0) {
+                off = 0x218u;
+            } else {
+                off = 0x180u + (k - 1) * 4u;
+                if (off > 0x300u) break;
+                if (off == 0x218u) continue;
+            }
+            if (off + 4u > t_lim) continue;
+            uint32_t w_prev = *(const uint32_t *)(target + off - 4u);
+            uint32_t w_cbz = *(const uint32_t *)(target + off);
+            if (w_prev == 0xb840b020u && (w_cbz & 0xff00001fu) == 0x34000000u) {
+                int32_t imm19 = (int32_t)((w_cbz >> 5) & 0x7ffffu);
+                if (imm19 & 0x40000) imm19 -= 0x80000;
+                int64_t delta = (int64_t)imm19 << 2;
+                if (delta >= 0x40 && delta <= 0x400) {
+                    mid_site = target + off;
+                    resume_site = (uintptr_t)((intptr_t)mid_site + delta);
+                    break;
+                }
+            }
+        }
+        if (!mid_site || !resume_site || !executable_range(mid_site - 4u, sizeof mid_words) ||
+            !executable_range(resume_site, 16u)) {
+            mid_site = resume_site = 0;
+            ld_blog("layout continuation verification failed near target=%p", (void *)target);
+            return;
+        }
+        memcpy(mid_words, (const void *)(mid_site - 4u), sizeof mid_words);
+    }
+    /* A failed attempt must not be retried on altered instructions or a
+     * success result that did not yield the expected trampoline. */
+    if (!executable_range(mid_site - 4u, sizeof mid_words) ||
+        !executable_range(resume_site, 16u) ||
+        memcmp(mid_words, (const void *)(mid_site - 4u), sizeof mid_words)) {
+        blocked = true;
+        ld_blog("layout continuation retry rejected: target changed");
+        return;
+    }
+    g_process_resume = resume_site;
+    int result = api->hook((void *)mid_site, (void *)repl_process_mid, &g_orig_process_mid);
+    g_layout_mid_ready = result == 0 && g_orig_process_mid != NULL;
+    if (g_layout_mid_ready) pin_installed_hook(mid_site);
+    else if (layout_hook_uncertain(result, g_orig_process_mid, mid_site - 4u,
+                                   mid_words, sizeof mid_words)) {
+        blocked = true;
+        g_hook_pin_ok = 0;
+    }
+    ld_blog("layout continuation installed at %p (resume=%p) result=%d",
+            (void *)mid_site, (void *)g_process_resume, result);
+}
+
+/* On an installation failure, retry only the same pristine site. Never
+ * attempt a second patch after an uncertain/partial API result. */
+struct ld_layout_hook_attempt {
+    uintptr_t site;
+    uint32_t words[4];
+    bool blocked;
+};
+
+static int retry_layout_hook(const struct native_api *api, struct ld_layout_hook_attempt *attempt,
+                             uintptr_t target, void *replacement, void **original)
+{
+    if (attempt->blocked || *original || !executable_range(target, sizeof attempt->words))
+        return -1;
+    if (attempt->site && (target != attempt->site ||
+            memcmp(attempt->words, (const void *)target, sizeof attempt->words))) {
+        attempt->blocked = true;
+        ld_blog("layout observer retry rejected: target changed");
+        return -1;
+    }
+    if (!attempt->site) {
+        attempt->site = target;
+        memcpy(attempt->words, (const void *)target, sizeof attempt->words);
+    }
+    int rc = api->hook((void *)target, replacement, original);
+    if (rc == 0 && *original) attempt->blocked = true;
+    else if (layout_hook_uncertain(rc, *original, target, attempt->words, sizeof attempt->words)) {
+        attempt->blocked = true;
+        g_hook_pin_ok = 0;
+    }
+    return rc;
+}
+
+static void install_layout_observers(const struct native_api *api, ld_lib_info *lib, bool strict)
+{
+    /* Observe active geometry; startup positions use the DTO load boundary. */
+    static struct ld_layout_hook_attempt filter_attempt, orientation_attempt;
+    int result;
+    void *backup;
+    uintptr_t filter = g_orig_filter_return ? 0 : ld_resolve_sym_or_aot(
+        lib, g_home_options.layout_extra_targets_present,
+        g_home_options.layout_extra_vaddr[0], g_home_options.layout_extra_size[0],
+        LD_FILTER_VADDR, ld_filter_words,
+        sizeof ld_filter_words / sizeof(uint32_t), "filter_grid");
+    if (filter && !g_orig_filter_return) {
+        uintptr_t fsite = 0;
+        size_t fsz = (g_home_options.layout_extra_targets_present && g_home_options.layout_extra_size[0] >= 0x2c0u)
+            ? g_home_options.layout_extra_size[0] : 0x400u;
+        if (sizeof ld_filter_words / sizeof(uint32_t) >= (0x2a4u / 4u + 4u)) {
+            const uint32_t *fpat = &ld_filter_words[0x2a4u / 4u];
+            size_t f_lim = ld_executable_extent(filter, fsz);
+            for (size_t off = 0; off + 16u <= f_lim; off += 4u) {
+                if (ld_aot_match_words((const uint32_t *)(filter + off), fpat, 4u)) {
+                    fsite = filter + off;
+                    break;
+                }
+            }
+        }
+        if (fsite && executable_range(fsite, 16)) {
+            result = retry_layout_hook(api, &filter_attempt, fsite, (void *)repl_filter_grid, &g_orig_filter_return);
+            if (result == 0 && g_orig_filter_return) pin_installed_hook(fsite);
+            ld_blog("read-only grid selection installed at %p result=%d", (void *)fsite, result);
+        } else {
+            ld_blog("read-only grid selection skipped: site pattern not found in %p", (void *)filter);
+        }
+    }
+    struct { uintptr_t vaddr; const void *words; size_t size; void *replace; void **orig; } observers[] = {
+        {LD_DELETE_ITEM_VADDR, ld_delete_item_words, sizeof ld_delete_item_words, (void *)repl_delete_item, &g_orig_delete_item},
+        {LD_SAVE_BATCH_VADDR, ld_save_batch_words, sizeof ld_save_batch_words, (void *)repl_save_batch, &g_orig_save_batch},
+        {LD_SAVE_SINGLE_VADDR, ld_save_single_words, sizeof ld_save_single_words, (void *)repl_save_single, &g_orig_save_single},
+        {LD_LOAD_ITEMS_VADDR, ld_load_items_words, sizeof ld_load_items_words, (void *)repl_load_items, &g_orig_load_items},
+        {LD_WIDGET_LATTICE_VADDR, ld_widget_lattice_words, sizeof ld_widget_lattice_words, (void *)repl_widget_lattice, &g_orig_widget_lattice},
+        {LD_NO_VACANT_VADDR, ld_no_vacant_words, sizeof ld_no_vacant_words, (void *)repl_free_place, &g_orig_no_vacant},
+        {LD_PROCESS_SCREEN_VADDR, ld_process_screen_words, sizeof ld_process_screen_words, (void *)repl_process_screen, &g_orig_process_screen},
+    };
+    const size_t n_obs = sizeof observers / sizeof *observers;
+    static struct ld_layout_hook_attempt attempts[sizeof observers / sizeof *observers];
+    uintptr_t obs_targets[sizeof observers / sizeof *observers] = {0};
+    /* Phase 1: resolve all targets before patching any prologue so twin/shared scans see clean code. */
+    for (size_t i = 0; i < n_obs; i++) {
+        if (*observers[i].orig) continue;
+        if (attempts[i].blocked) continue;
+        uintptr_t target = 0;
+        if (g_home_options.layout_targets_present &&
+            (observers[i].vaddr == LD_DELETE_ITEM_VADDR || observers[i].vaddr == LD_SAVE_SINGLE_VADDR)) {
+            size_t sym_idx = (observers[i].vaddr == LD_DELETE_ITEM_VADDR) ? 0 : 1;
+            uintptr_t sym_rt = 0;
+            size_t word_count = observers[i].size / sizeof(uint32_t);
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.layout_vaddr[sym_idx], &sym_rt) &&
+                executable_range(sym_rt, observers[i].size) &&
+                ld_aot_match_words((const uint32_t *)sym_rt, (const uint32_t *)observers[i].words, word_count)) {
+                target = sym_rt;
+                ld_blog("layout observer %lx resolved via symbol at %p (vaddr 0x%lx)",
+                        (unsigned long)observers[i].vaddr, (void *)target,
+                        (unsigned long)g_home_options.layout_vaddr[sym_idx]);
+            }
+        }
+        if (!target && g_home_options.layout_extra_targets_present) {
+            int extra_idx = -1;
+            if (observers[i].vaddr == LD_SAVE_BATCH_VADDR) extra_idx = 1;
+            else if (observers[i].vaddr == LD_LOAD_ITEMS_VADDR) extra_idx = 2;
+            else if (observers[i].vaddr == LD_WIDGET_LATTICE_VADDR) extra_idx = 3;
+            else if (observers[i].vaddr == LD_NO_VACANT_VADDR) extra_idx = 4;
+            else if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR) extra_idx = 5;
+            if (extra_idx == 3 || extra_idx == 4) {
+                /* Leaf functions (isLegalXY / _usesNoVacantMode) have no stp x29,x30 prologue. */
+                target = ld_resolve_sym_or_aot(
+                    lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
+                    g_home_options.layout_extra_size[extra_idx],
+                    observers[i].vaddr, (const uint32_t *)observers[i].words,
+                    observers[i].size / sizeof(uint32_t), "layout extra");
+            } else if (extra_idx >= 0) {
+                target = ld_resolve_sym_prologue_or_aot(
+                    lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
+                    g_home_options.layout_extra_size[extra_idx],
+                    observers[i].vaddr, (const uint32_t *)observers[i].words,
+                    observers[i].size / sizeof(uint32_t), "layout extra");
+            }
+        }
+        if (!target) {
+            target = ld_find_aot_pattern(lib, observers[i].vaddr,
+                                         (const uint32_t *)observers[i].words,
+                                         observers[i].size / sizeof(uint32_t));
+        }
+        if (!target) {
+            ld_blog("layout observer %zu (%lx) not found/ambiguous; safely skipped",
+                    i, (unsigned long)observers[i].vaddr);
+            continue;
+        }
+        if (!executable_range(target, 16)) {
+            ld_blog("layout observer %zu (%lx) not executable at %p; safely skipped",
+                    i, (unsigned long)observers[i].vaddr, (void *)target);
+            continue;
+        }
+        obs_targets[i] = target;
+    }
+    /* Phase 2: install hooks on all resolved targets. */
+    for (size_t i = 0; i < n_obs; i++) {
+        uintptr_t target = obs_targets[i];
+        if (!target || *observers[i].orig) continue;
+        result = retry_layout_hook(api, &attempts[i], target, observers[i].replace, observers[i].orig);
+        if (result == 0 && *observers[i].orig) pin_installed_hook(target);
+        ld_blog("layout observer %lx installed at %p result=%d", (unsigned long)observers[i].vaddr, (void *)target, result);
+        if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR && result == 0 && g_orig_process_screen)
+            g_layout_process_target = target;
+    }
+    install_layout_continuation(api);
+    uintptr_t orientation = g_orig_orientation ? 0 : ld_resolve_sym_or_aot(
+        lib, g_home_options.layout_extra_targets_present,
+        g_home_options.layout_extra_vaddr[6], g_home_options.layout_extra_size[6],
+        LD_ORIENTATION_VADDR, ld_orientation_words,
+        sizeof ld_orientation_words / sizeof(uint32_t), "orientation");
+    if (orientation && !g_orig_orientation && *(const uint32_t *)orientation == 0xa9bf79fdu) {
+        backup = NULL;
+        result = retry_layout_hook(api, &orientation_attempt, orientation, (void *)repl_orientation_observed, &backup);
+        if (backup) g_orig_orientation = backup;
+        if (result == 0 && backup) {
+            pin_installed_hook(orientation);
+            ld_blog("orientation layout transaction installed at %p safety=%d", (void *)orientation, strict);
+        }
+    }
+}
 
 static void install_grid_hook_unlocked(const struct native_api *api)
 {
@@ -441,7 +684,15 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_folder_swipe_page_install(api,&lib);
     ld_wdm_install(api, &lib, &g_home_options);
     ld_dock_icon_size_install(api,&lib);
-    if (g_installed) { update_layout_ready(); return; }
+    if (g_installed) {
+        /* Count authority is installed, but an earlier pass may have missed
+         * a required observer. Retry only the missing layout pieces. */
+        if (g_grid_cols > 0 && g_grid_rows > 0 && g_hook_pin_ok &&
+            !layout_dart_observers_ready())
+            install_layout_observers(api, &lib, strict);
+        update_layout_ready();
+        return;
+    }
 
     uintptr_t entry = ld_resolve_sym_or_aot(
         &lib, g_home_options.home_opt_targets_present,
@@ -688,7 +939,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                 (const uint32_t *)home_hooks[i].words, home_hooks[i].size,
                 home_hooks[i].replace, home_hooks[i].orig);
     }
-    if(!g_grid_cols || !g_grid_rows) return;
+    if(!g_grid_cols || !g_grid_rows || !g_hook_pin_ok) { update_layout_ready(); return; }
     uintptr_t pad_site = 0;
     size_t pad_sz = (g_home_options.home_opt_targets_present && g_home_options.home_opt_size[0] >= 0x90u)
         ? g_home_options.home_opt_size[0] : 0x180u;
@@ -708,10 +959,16 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     }
     void *site = (void *)pad_site;
     void *backup = NULL;
-    int result = api->hook(site, (void *)repl_pad_rowcol_counts, &backup);
+    static struct ld_layout_hook_attempt count_attempt;
+    int result = retry_layout_hook(api, &count_attempt, (uintptr_t)site, (void *)repl_pad_rowcol_counts, &backup);
     if (result != 0 || !backup) {
         LOGE("PadRowColHandler hook failed result=%d backup=%p", result, backup);
         ld_blog("PadRowColHandler hook failed result=%d", result);
+        if (backup) {
+            g_orig_pad_counts = backup;
+            g_installed = true;
+        }
+        update_layout_ready();
         return;
     }
 
@@ -720,164 +977,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     g_installed = true;
     LOGI("PadRowColHandler count authority installed");
     ld_blog("PadRowColHandler count authority installed");
-    /* Observe active geometry; startup positions use the DTO load boundary. */
-    uintptr_t filter = ld_resolve_sym_or_aot(
-        &lib, g_home_options.layout_extra_targets_present,
-        g_home_options.layout_extra_vaddr[0], g_home_options.layout_extra_size[0],
-        LD_FILTER_VADDR, ld_filter_words,
-        sizeof ld_filter_words / sizeof(uint32_t), "filter_grid");
-    if (filter && !g_orig_filter_return) {
-        uintptr_t fsite = 0;
-        size_t fsz = (g_home_options.layout_extra_targets_present && g_home_options.layout_extra_size[0] >= 0x2c0u)
-            ? g_home_options.layout_extra_size[0] : 0x400u;
-        if (sizeof ld_filter_words / sizeof(uint32_t) >= (0x2a4u / 4u + 4u)) {
-            const uint32_t *fpat = &ld_filter_words[0x2a4u / 4u];
-            size_t f_lim = ld_executable_extent(filter, fsz);
-            for (size_t off = 0; off + 16u <= f_lim; off += 4u) {
-                if (ld_aot_match_words((const uint32_t *)(filter + off), fpat, 4u)) {
-                    fsite = filter + off;
-                    break;
-                }
-            }
-        }
-        if (fsite && executable_range(fsite, 16)) {
-            result = api->hook((void *)fsite, (void *)repl_filter_grid, &g_orig_filter_return);
-            if (result == 0 && g_orig_filter_return) pin_installed_hook(fsite);
-            ld_blog("read-only grid selection installed at %p result=%d", (void *)fsite, result);
-        } else {
-            ld_blog("read-only grid selection skipped: site pattern not found in %p", (void *)filter);
-        }
-    }
-    struct { uintptr_t vaddr; const void *words; size_t size; void *replace; void **orig; } observers[] = {
-        {LD_DELETE_ITEM_VADDR, ld_delete_item_words, sizeof ld_delete_item_words, (void *)repl_delete_item, &g_orig_delete_item},
-        {LD_SAVE_BATCH_VADDR, ld_save_batch_words, sizeof ld_save_batch_words, (void *)repl_save_batch, &g_orig_save_batch},
-        {LD_SAVE_SINGLE_VADDR, ld_save_single_words, sizeof ld_save_single_words, (void *)repl_save_single, &g_orig_save_single},
-        {LD_LOAD_ITEMS_VADDR, ld_load_items_words, sizeof ld_load_items_words, (void *)repl_load_items, &g_orig_load_items},
-        {LD_WIDGET_LATTICE_VADDR, ld_widget_lattice_words, sizeof ld_widget_lattice_words, (void *)repl_widget_lattice, &g_orig_widget_lattice},
-        {LD_NO_VACANT_VADDR, ld_no_vacant_words, sizeof ld_no_vacant_words, (void *)repl_free_place, &g_orig_no_vacant},
-        {LD_PROCESS_SCREEN_VADDR, ld_process_screen_words, sizeof ld_process_screen_words, (void *)repl_process_screen, &g_orig_process_screen},
-    };
-    const size_t n_obs = sizeof observers / sizeof *observers;
-    uintptr_t obs_targets[sizeof observers / sizeof *observers] = {0};
-    /* Phase 1: resolve all targets before patching any prologue so twin/shared scans see clean code. */
-    for (size_t i = 0; i < n_obs; i++) {
-        if (*observers[i].orig) continue;
-        uintptr_t target = 0;
-        if (g_home_options.layout_targets_present &&
-            (observers[i].vaddr == LD_DELETE_ITEM_VADDR || observers[i].vaddr == LD_SAVE_SINGLE_VADDR)) {
-            size_t sym_idx = (observers[i].vaddr == LD_DELETE_ITEM_VADDR) ? 0 : 1;
-            uintptr_t sym_rt = 0;
-            size_t word_count = observers[i].size / sizeof(uint32_t);
-            if (ld_vaddr_to_runtime(&lib, (uintptr_t)g_home_options.layout_vaddr[sym_idx], &sym_rt) &&
-                executable_range(sym_rt, observers[i].size) &&
-                ld_aot_match_words((const uint32_t *)sym_rt, (const uint32_t *)observers[i].words, word_count)) {
-                target = sym_rt;
-                ld_blog("layout observer %lx resolved via symbol at %p (vaddr 0x%lx)",
-                        (unsigned long)observers[i].vaddr, (void *)target,
-                        (unsigned long)g_home_options.layout_vaddr[sym_idx]);
-            }
-        }
-        if (!target && g_home_options.layout_extra_targets_present) {
-            int extra_idx = -1;
-            if (observers[i].vaddr == LD_SAVE_BATCH_VADDR) extra_idx = 1;
-            else if (observers[i].vaddr == LD_LOAD_ITEMS_VADDR) extra_idx = 2;
-            else if (observers[i].vaddr == LD_WIDGET_LATTICE_VADDR) extra_idx = 3;
-            else if (observers[i].vaddr == LD_NO_VACANT_VADDR) extra_idx = 4;
-            else if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR) extra_idx = 5;
-            if (extra_idx == 3 || extra_idx == 4) {
-                /* Leaf functions (isLegalXY / _usesNoVacantMode) have no stp x29,x30 prologue. */
-                target = ld_resolve_sym_or_aot(
-                    &lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
-                    g_home_options.layout_extra_size[extra_idx],
-                    observers[i].vaddr, (const uint32_t *)observers[i].words,
-                    observers[i].size / sizeof(uint32_t), "layout extra");
-            } else if (extra_idx >= 0) {
-                target = ld_resolve_sym_prologue_or_aot(
-                    &lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
-                    g_home_options.layout_extra_size[extra_idx],
-                    observers[i].vaddr, (const uint32_t *)observers[i].words,
-                    observers[i].size / sizeof(uint32_t), "layout extra");
-            }
-        }
-        if (!target) {
-            target = ld_find_aot_pattern(&lib, observers[i].vaddr,
-                                         (const uint32_t *)observers[i].words,
-                                         observers[i].size / sizeof(uint32_t));
-        }
-        if (!target) {
-            ld_blog("layout observer %zu (%lx) not found/ambiguous; safely skipped",
-                    i, (unsigned long)observers[i].vaddr);
-            continue;
-        }
-        if (!executable_range(target, 16)) {
-            ld_blog("layout observer %zu (%lx) not executable at %p; safely skipped",
-                    i, (unsigned long)observers[i].vaddr, (void *)target);
-            continue;
-        }
-        obs_targets[i] = target;
-    }
-    /* Phase 2: install hooks on all resolved targets. */
-    for (size_t i = 0; i < n_obs; i++) {
-        uintptr_t target = obs_targets[i];
-        if (!target || *observers[i].orig) continue;
-        result = api->hook((void *)target, observers[i].replace, observers[i].orig);
-        if (result == 0 && *observers[i].orig) pin_installed_hook(target);
-        ld_blog("layout observer %lx installed at %p result=%d", (unsigned long)observers[i].vaddr, (void *)target, result);
-        if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR && result == 0) {
-            uintptr_t mid_site = 0;
-            uintptr_t resume_site = 0;
-            size_t t_lim = ld_executable_extent(target, 0x304u);
-            for (size_t k = 0; ; k++) {
-                size_t off;
-                if (k == 0) {
-                    off = 0x218u;
-                } else {
-                    off = 0x180u + (k - 1) * 4u;
-                    if (off > 0x300u) break;
-                    if (off == 0x218u) continue;
-                }
-                if (off + 4u > t_lim) continue;
-                uint32_t w_prev = *(const uint32_t *)(target + off - 4u);
-                uint32_t w_cbz = *(const uint32_t *)(target + off);
-                if (w_prev == 0xb840b020u && (w_cbz & 0xff00001fu) == 0x34000000u) {
-                    int32_t imm19 = (int32_t)((w_cbz >> 5) & 0x7ffffu);
-                    if (imm19 & 0x40000) imm19 -= 0x80000;
-                    int64_t delta = (int64_t)imm19 << 2;
-                    if (delta >= 0x40 && delta <= 0x400) {
-                        mid_site = target + off;
-                        resume_site = (uintptr_t)((intptr_t)mid_site + delta);
-                        break;
-                    }
-                }
-            }
-            if (mid_site && resume_site &&
-                executable_range(mid_site, 16u) && executable_range(resume_site, 16u)) {
-                g_process_resume = resume_site;
-                int mid_result = api->hook((void *)mid_site, (void *)repl_process_mid, &g_orig_process_mid);
-                g_layout_mid_ready = mid_result == 0 && g_orig_process_mid != NULL;
-                if (g_layout_mid_ready) pin_installed_hook(mid_site);
-                ld_blog("layout continuation installed at %p (resume=%p) result=%d",
-                        (void *)mid_site, (void *)g_process_resume, mid_result);
-            } else {
-                g_layout_mid_ready = 0;
-                ld_blog("layout continuation verification failed near target=%p", (void *)target);
-            }
-        }
-    }
-    uintptr_t orientation = ld_resolve_sym_or_aot(
-        &lib, g_home_options.layout_extra_targets_present,
-        g_home_options.layout_extra_vaddr[6], g_home_options.layout_extra_size[6],
-        LD_ORIENTATION_VADDR, ld_orientation_words,
-        sizeof ld_orientation_words / sizeof(uint32_t), "orientation");
-    if (orientation && !g_orig_orientation && *(const uint32_t *)orientation == 0xa9bf79fdu) {
-        backup = NULL;
-        result = api->hook((void *)orientation, (void *)repl_orientation_observed, &backup);
-        if (result == 0 && backup) {
-            g_orig_orientation = backup;
-            pin_installed_hook(orientation);
-            ld_blog("orientation layout transaction installed at %p safety=%d", (void *)orientation, strict);
-        }
-    }
+    if (g_grid_cols > 0 && g_grid_rows > 0 && g_hook_pin_ok)
+        install_layout_observers(api, &lib, strict);
     update_layout_ready();
 }
 

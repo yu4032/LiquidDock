@@ -73,11 +73,17 @@ int main(void) {
  assert(ld_dto_number(&c,a,0x23)==3 && ld_dto_number(&c,a,0x27)==1);
  number(list,0xb,0); g_load_prepared=0; ld_load_items(&c);
  assert(!g_load_prepared && ld_layout_load(LD_LAYOUT_FILE,&memory) && memory.count[1]==2);
- /* Delete the actual last two IDs via the normal save lifecycle. The next
-  * cold empty callback may now resume without resurrecting those IDs. */
+ /* A global prepared flag belonging to another slot cannot authorize
+  * deletion of the rejected slot. A complete startup clears its guard. */
  g_load_prepared=1;
  const struct ld_layout_item remove_all[]={{.id=1,.screen=-1},{.id=2,.screen=-1}};
  ld_capture_saved_items(remove_all,2);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&memory) && memory.count[1]==2);
+ g_load_prepared=0; number(list,0xb,3);
+ ld_load_items(&c); assert(g_load_prepared);
+ /* Legitimate deletion after complete startup is still captured. */
+ ld_capture_saved_items(remove_all,2);
+ number(list,0xb,0);
  assert(ld_layout_load(LD_LAYOUT_FILE,&memory) && !memory.count[0] && !memory.count[1]);
  g_load_prepared=0; ld_load_items(&c);
  assert(g_load_prepared && ld_layout_load(LD_LAYOUT_FILE,&memory) && memory.count[1]==0);

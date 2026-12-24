@@ -9,6 +9,7 @@ static volatile int g_ws_is_laptop_mode=0;
 static void *g_orig_orientation;
 void ld_blog(const char *format,...) { (void)format; }
 #include "../native/layout_runtime.h"
+#include "../native/layout_load.h"
 static uint64_t (*heap)[64];
 static uintptr_t object(int i) { heap[i][0]=0x5c<<12; return (uintptr_t)&heap[i][0]+1; }
 static void word(uintptr_t p,size_t o,uint32_t n) { memcpy((void *)(p+o),&n,4); }
@@ -69,6 +70,48 @@ int main(void) {
  memcpy(m.items[0],source,sizeof source); memcpy(m.items[1],target,sizeof target); assert(ld_layout_save(LD_LAYOUT_FILE,&m));
  struct ld_dart_context c={0}; c.x[1]=obj[0]; c.x[2]=obj[1]; c.x[3]=8; c.x[5]=4; c.x[28]=obj[0]>>32;
  g_layout_hooks_ready=1; g_process_resume=0x1234; g_orig_process_mid=(void *)0x2222;
+ /* A nonempty partial page batch can precede any startup DTO observation.
+  * Never replace a known complete snapshot from that subset. */
+ struct ld_layout_memory before_partial=m, after_partial;
+ word(obj[2],11,2);
+ ld_observe_process(&c);
+ assert(!g_restore_ready);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&after_partial));
+ assert(!memcmp(&before_partial,&after_partial,sizeof before_partial));
+ word(obj[2],11,4);
+ /* A rejected startup DTO may be followed by a valid but incomplete
+  * orientation page list. It must not become the new durable layout. */
+ uintptr_t dto_list=object(18), dto_array=object(19), dtos[]={object(20),object(21),object(22)};
+ heap[18][0]=LD_CID_GROWABLE_LIST<<12; heap[19][0]=LD_CID_ARRAY<<12;
+ word(dto_list,0xf,(uint32_t)dto_array); word(dto_list,0xb,4);
+ for(int i=0;i<3;i++) {
+  heap[20+i][0]=0xf26<<12;
+  word(dto_array,0xf+4*i,(uint32_t)dtos[i]);
+  word(dtos[i],7,(uint32_t)(source[i].id*2));
+  word(dtos[i],0x1f,(uint32_t)(source[i].screen*2));
+  word(dtos[i],0x23,(uint32_t)(source[i].x*2));
+  word(dtos[i],0x27,(uint32_t)(source[i].y*2));
+  word(dtos[i],0x17,(uint32_t)(source[i].sx*2));
+  word(dtos[i],0x1b,(uint32_t)(source[i].sy*2));
+  word(dtos[i],0x2b,(uint32_t)(-100*2));
+ }
+ struct ld_dart_context load_ctx=c; load_ctx.x[2]=dto_list;
+ g_load_columns=4; g_load_rows=8; g_load_direction=0;
+ struct ld_layout_memory before_rejected=m, after_rejected;
+ ld_load_items(&load_ctx);
+ assert(!g_load_prepared);
+ word(obj[2],11,2); /* only one of two runtime pages has arrived */
+ ld_observe_process(&c);
+ assert(!g_restore_ready);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&after_rejected));
+ assert(!memcmp(&before_rejected,&after_rejected,sizeof before_rejected));
+ ld_process_mid(&c); assert(g_process_mid_next==g_orig_process_mid);
+
+ /* Complete startup evidence clears the guard for this slot. */
+ word(dto_list,0xb,6); word(obj[2],11,4);
+ ld_load_items(&load_ctx);
+ assert(g_load_prepared);
+ g_initial_restore=0; g_initial_restore_mask=0; /* startup completed */
  assert(!g_restore_ready); ld_observe_process(&c); assert(g_restore_ready);
  for(int i=0;i<3;i++) {
   assert(ld_heap_i64(obj[12+i],11)==target[i].x && ld_heap_i64(obj[12+i],19)==target[i].y);

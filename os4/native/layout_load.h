@@ -7,6 +7,9 @@ static void *g_orig_load_items __attribute__((used));
 static void *g_orig_filter_return __attribute__((used));
 static int g_load_columns,g_load_rows,g_load_direction;
 static int g_load_prepared;
+/* Published as one word: a new FRB load must not combine old rows with
+ * new columns or use the preceding orientation's runtime geometry. */
+static uint32_t g_frb_load_grid;
 __attribute__((used)) static void ld_filter_grid(struct ld_dart_context *c) {
     g_load_columns=(int)ld_heap_i64(c->x[0],g_ld_off.gc_cols);
     g_load_rows=(int)ld_heap_i64(c->x[0],g_ld_off.gc_rows);
@@ -25,8 +28,24 @@ static inline int ld_configured_grid_direction(int cols,int rows,int hint) {
     if(cols==g_grid_rows && rows==g_grid_cols) return 1;
     return -1;
 }
+static inline void ld_publish_frb_load_grid(int cols,int rows,int direction) {
+    uint32_t word=0;
+    if(cols>0 && cols<=LD_LAYOUT_MAX_DIM && rows>0 && rows<=LD_LAYOUT_MAX_DIM &&
+       (direction==0 || direction==1) && ld_configured_grid_direction(cols,rows,direction)==direction)
+        word=((uint32_t)cols<<16)|((uint32_t)rows<<8)|(uint32_t)(direction+1);
+    __atomic_store_n(&g_frb_load_grid,word,__ATOMIC_RELEASE);
+}
+static inline int ld_read_frb_load_grid(int *cols,int *rows) {
+    uint32_t word=__atomic_load_n(&g_frb_load_grid,__ATOMIC_ACQUIRE);
+    int c=(int)((word>>16)&0xffu),r=(int)((word>>8)&0xffu),hint=(int)(word&0xffu)-1;
+    int d=ld_configured_grid_direction(c,r,hint);
+    if(d>=0 && d==hint) { *cols=c; *rows=r; return d; }
+    return -1;
+}
 static inline int ld_resolve_dart_load_grid(int *cols,int *rows) {
-    int d=ld_configured_grid_direction(g_runtime_columns,g_runtime_rows,g_runtime_direction);
+    int d=ld_read_frb_load_grid(cols,rows);
+    if(d>=0) return d;
+    d=ld_configured_grid_direction(g_runtime_columns,g_runtime_rows,g_runtime_direction);
     if(d>=0) { *cols=g_runtime_columns; *rows=g_runtime_rows; return d; }
     d=ld_configured_grid_direction(g_load_columns,g_load_rows,g_load_direction);
     if(d>=0) { *cols=g_load_columns; *rows=g_load_rows; }
@@ -120,7 +139,21 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
             goto done;
         }
         ids[i]=source[count].id;
-        if(source[count].screen<0) continue;
+        if(source[count].screen<0) {
+            int64_t cont=ld_dto_number(c,dto,0x2b),ext=ld_dto_number(c,dto,0x2f);
+            /* Keep ID-level evidence of a HOME-tagged item excluded by the
+             * Dart extended-container predicate. Avoid unbounded logging. */
+            if((cont==-100 || cont==-104) && ext>0) {
+                static unsigned g_dto_ext_trace_count;
+                if(__atomic_fetch_add(&g_dto_ext_trace_count,1u,__ATOMIC_RELAXED)<64u)
+                    ld_blog("DTO excluded extended member: id=%lld cont=%lld ext=%lld screen=%lld x=%lld y=%lld sx=%lld sy=%lld",
+                        (long long)ids[i],(long long)cont,(long long)ext,
+                        (long long)ld_dto_number(c,dto,0x1f),(long long)ld_dto_number(c,dto,0x23),
+                        (long long)ld_dto_number(c,dto,0x27),(long long)ld_dto_number(c,dto,0x17),
+                        (long long)ld_dto_number(c,dto,0x1b));
+            }
+            continue;
+        }
         objects[count++]=dto;
     }
     int is_ws=ld_is_workstation_layout_active();
@@ -130,12 +163,19 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     int have=ld_layout_load(layout_file,memory);
     /* processItems may run before HOME arrives. An empty callback cannot
      * establish an empty HOME; only resume an already-confirmed empty slot. */
-    if((!count && (n || !have || memory->count[0] || memory->count[1])) ||
-       (have && !ld_layout_batch_covers(memory,ids,(size_t)n))) {
+    int covered=ld_layout_startup_covers_locked(slot,memory,have,
+                                                g_grid_cols,g_grid_rows,ids,(size_t)n);
+    if((!count && (n || !have || memory->count[0] || memory->count[1])) || !covered) {
         pthread_mutex_unlock(&g_layout_io_lock);
         goto done;
     }
     int known=have && memory->columns==g_grid_cols && memory->rows==g_grid_rows;
+    if (known) {
+        int checkpoint=ld_layout_checkpoint_stock_repage_locked(slot,layout_file,memory,
+                source,count,direction,g_grid_cols,g_grid_rows);
+        if (checkpoint) ld_blog("layout startup stock repage candidate: checkpoint=%d slot=%d",checkpoint,slot);
+        if (checkpoint<0) { pthread_mutex_unlock(&g_layout_io_lock); goto done; }
+    }
     if(!known) { memset(memory,0,sizeof *memory); memory->active_direction=-1; }
     int source_direction=memory->active_direction;
     if(source_direction<0) {
@@ -162,7 +202,10 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     memcpy(memory->items[direction],target,count*sizeof *target); memory->count[direction]=(uint32_t)count;
     memory->active_direction=direction;
     int saved=ld_layout_save(layout_file,memory);
-    if(saved) ld_layout_invalidate_pending_locked(slot);
+    if(saved) {
+        ld_layout_invalidate_pending_locked(slot);
+        ld_layout_clear_quarantine_locked(slot);
+    }
     pthread_mutex_unlock(&g_layout_io_lock);
     if(!saved) {
         ld_blog("load-items bail save");
