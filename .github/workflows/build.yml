@@ -103,13 +103,14 @@ jobs:
           # is small enough that retaining prior entries is preferable here.
           cache-cleanup: never
       - run: chmod +x ./gradlew
-      # The regular CI builds only one optimized variant. Its unit tests
-      # compile the same source set and variant as the APK under test.
-      - name: Release unit tests and optimized test APK
+      # AGP exposes the existing Debug unit-test task, not testReleaseUnitTest.
+      # Run the full unit suite without assembling/minifying Debug; assemble
+      # only the optimized Release APK unless A/B is explicitly requested.
+      - name: Unit tests and optimized Release APK
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew testReleaseUnitTest assembleRelease --stacktrace
+          ./gradlew testDebugUnitTest assembleRelease --stacktrace
           shopt -s nullglob
           APKS=(build/outputs/apk/release/*-unsigned.apk)
           [[ "${#APKS[@]}" -eq 1 ]] || { echo "Expected exactly one unsigned Release APK" >&2; exit 1; }
@@ -121,14 +122,14 @@ jobs:
           test -f "$MAP"
           grep -F 'com.hellovoid.liquiddock.ModuleMain -> com.hellovoid.liquiddock.ModuleMain:' "$MAP"
           bash scripts/ci_package_os4_apk.sh "$APK" build/outputs/apk/release/LiquidDock-release-debug-signed.apk
-          echo "Release unit tests, R8 and packaging: ${SECONDS}s"
+          echo "Unit tests, Release R8 and packaging: ${SECONDS}s"
       # Preserve the previous same-key A/B experiment when deliberately requested.
       - name: Optional optimized Debug A/B
         if: github.event_name == 'workflow_dispatch' && inputs.compare_debug
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew testDebugUnitTest assembleDebug --stacktrace
+          ./gradlew assembleDebug --stacktrace
           shopt -s nullglob
           APKS=(build/outputs/apk/debug/*.apk)
           [[ "${#APKS[@]}" -eq 1 ]] || { echo "Expected exactly one Debug APK" >&2; exit 1; }

@@ -20,7 +20,7 @@
 ./gradlew assembleDebug --stacktrace
 ```
 
-Debug 和 Release 均开启 optimization/R8。常规 CI 只运行 `testReleaseUnitTest assembleRelease`，产出优化 Release 测试 APK（`LiquidDock-release-debug-key-r8-test`，使用既有公开 Debug 测试签名）；不需要每次重复 Debug 的 R8。需要同签名 Debug/Release A/B 对比时，在 Actions 手动运行 LiquidDock Build 并勾选 `compare_debug`。OS4 原生 Linux 测试每次运行；ARM64 产物只在精确 native 源码哈希、NDK 版本、运行环境匹配且摘要与 ELF 验证通过时复用。
+Debug 和 Release 均开启 optimization/R8。常规 CI 只运行 `testDebugUnitTest assembleRelease`，产出优化 Release 测试 APK（`LiquidDock-release-debug-key-r8-test`，使用既有公开 Debug 测试签名）；保留既有 Debug 单元测试，但不需要每次重复 Debug 的 R8。需要同签名 Debug/Release A/B 对比时，在 Actions 手动运行 LiquidDock Build 并勾选 `compare_debug`。OS4 原生 Linux 测试每次运行；ARM64 产物只在精确 native 源码哈希、NDK 版本、运行环境匹配且摘要与 ELF 验证通过时复用。
 
 `assembleRelease` 生成 unsigned APK；正式 Release 签名与构建分开执行，详见 [签名说明](docs/release-signing.md)。Debug 使用公开测试 key，不能作为正式发布身份。私有 keystore 和密码不得放入公开源码目录、提交或日志。
 
@@ -353,7 +353,7 @@ Source inspection 只适合：
 PR 最低要求：
 
 ```bash
-./gradlew testReleaseUnitTest assembleRelease --stacktrace
+./gradlew testDebugUnitTest assembleRelease --stacktrace
 ```
 
 并通过仓库 CI 中现有安全审计。
