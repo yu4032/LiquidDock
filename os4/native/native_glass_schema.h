@@ -64,5 +64,6 @@ enum ld_glass_acquire_mode {
     LD_GLASS_ACQUIRE_NATIVE = 1,
     LD_GLASS_ACQUIRE_LIVE_POPUP = 2,
     LD_GLASS_ACQUIRE_FOLDER = 3,
+    LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON = 4, /* explicit exemption, confirmed ICON */
 };
 #endif

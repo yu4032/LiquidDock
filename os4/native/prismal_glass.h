@@ -24,6 +24,7 @@
 #endif
 #include "bootlog.h"
 #include "grid_conf.h"
+#include "glass_sampling_policy.h"
 #include "hyper_engine_resolver.h"
 #include "native_api.h"
 #include "prismal_os4_spv.h"
@@ -112,9 +113,7 @@ static const uint32_t ld_pg_pat_set_scissor[8] = {
 static volatile int g_prismal_glass_active __attribute__((used));
 static volatile int g_soft_glass_se_active __attribute__((used));
 static volatile int g_soft_glass_corner_active __attribute__((used));
-static volatile int g_prismal_no_downsample __attribute__((used));
 static volatile int g_prismal_motion_downsample __attribute__((used)) = 1;
-static volatile int g_prismal_icon_downsample __attribute__((used)) = 1;
 static volatile int g_prismal_icon_fixed_wallpaper __attribute__((used));
 
 typedef struct {
@@ -753,18 +752,14 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
         if (ld_grid_conf_parse_file(path, &conf)) {
             pthread_mutex_lock(&g_prismal_conf_lock);
             ld_prismal_publish_opts_locked(&conf.prismal, conf.prismal_scopes);
+            ld_glass_sampling_publish(conf.prismal.disable_stationary_downsample,
+                 conf.prismal.icon_downsample, conf.prismal.stationary_sampling_scale);
             pthread_mutex_unlock(&g_prismal_conf_lock);
-            __atomic_store_n(&g_prismal_no_downsample,
-                             conf.prismal.disable_stationary_downsample ? 1 : 0,
-                             __ATOMIC_RELEASE);
             __atomic_store_n(&g_home_options.prismal.disable_stationary_downsample,
                              conf.prismal.disable_stationary_downsample ? 1 : 0,
                              __ATOMIC_RELEASE);
             __atomic_store_n(&g_prismal_motion_downsample,
                              conf.prismal.motion_downsample ? 1 : 0,
-                             __ATOMIC_RELEASE);
-            __atomic_store_n(&g_prismal_icon_downsample,
-                             conf.prismal.icon_downsample ? 1 : 0,
                              __ATOMIC_RELEASE);
             __atomic_store_n(&g_prismal_icon_fixed_wallpaper,
                              conf.prismal.icon_fixed_wallpaper ? 1 : 0,
@@ -1068,12 +1063,29 @@ __attribute__((naked)) static void repl_canvas_savelayer(void)
 
 static __thread ld_sp_t g_tls_cached_wp_tex;
 static __thread void *g_tls_cached_wp_ctx;
-static __thread int g_tls_in_glass_acquire;
 
-__attribute__((used)) static int ld_compose_should_upscale(void)
+static int g_ld_compose_scale_verified;
+static int g_ld_compose_sampling_capability __attribute__((used));
+
+static int ld_compose_should_upscale(void)
 {
     return g_tls_in_glass_acquire &&
-           __atomic_load_n(&g_prismal_no_downsample, __ATOMIC_RELAXED);
+           g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+           (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED);
+}
+
+/* Target 1383 ComposeTextures: s0 is stored at +0x54 and used to
+ * scale the 2D output texture dimensions at +0x320. Other arguments
+ * (Acquire s0, MakeBlur s1) are not this spatial multiplier. */
+__attribute__((used)) static float ld_compose_sampling_scale(float vendor)
+{
+    if (!ld_compose_should_upscale()) return vendor;
+    /* Verified Acquire callsite supplies native 0.25. Keep the old
+     * full-resolution override for any different vendor Compose path. */
+    if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
+        vendor != 0.25f) return 1.0f;
+    return ld_glass_sampling_target(ld_glass_sampling_current());
 }
 
 /* Remember a native wallpaper input, but only an explicitly identified live
@@ -1120,8 +1132,9 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "bl ld_compose_resolve_wp\n"
         "mov x9, x0\n"
         "str x9, [sp, #0x60]\n"
-        "bl ld_compose_should_upscale\n"
-        "mov w10, w0\n"
+        "ldr s0, [sp, #0x58]\n"
+        "bl ld_compose_sampling_scale\n"
+        "str s0, [sp, #0x58]\n"
         "ldr x9, [sp, #0x60]\n"
         "ldp x0, x1, [sp, #0x10]\n"
         "ldp x2, x3, [sp, #0x20]\n"
@@ -1131,9 +1144,6 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "ldp s0, s1, [sp, #0x58]\n"
         "ldp x29, x30, [sp], #0x80\n"
         "mov x2, x9\n"
-        "cbz w10, 1f\n"
-        "fmov s0, #1.00000000\n"
-        "1:\n"
         "adrp x16, g_orig_compose_textures\n"
         "ldr x16, [x16, :lo12:g_orig_compose_textures]\n"
         "br x16\n"
@@ -1149,7 +1159,8 @@ static void repl_make_base_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_tex
         if (out_opt) { out_opt->ptr = NULL; out_opt->ctrl = NULL; }
         return;
     }
-    if (__atomic_load_n(&g_prismal_no_downsample, __ATOMIC_ACQUIRE) &&
+    if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+        (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
     }
@@ -1164,7 +1175,8 @@ static void repl_make_reflect_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_
         if (out_opt) { out_opt->ptr = NULL; out_opt->ctrl = NULL; }
         return;
     }
-    if (__atomic_load_n(&g_prismal_no_downsample, __ATOMIC_ACQUIRE) &&
+    if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+        (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
     }
@@ -1245,6 +1257,8 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     int prev_sharp = g_tls_bound_sharp_tex;
     float prev_pad_px = g_tls_expand_pad_px;
     float prev_tx = g_tls_entity_tx, prev_ty = g_tls_entity_ty;
+    float prev_ox = g_tls_ubo_orig_ox, prev_oy = g_tls_ubo_orig_oy;
+    float prev_icon_scale = g_tls_icon_scale;
     int prev_small = g_tls_is_small_icon;
     int prev_icon_shadow = g_tls_icon_shadow_draw;
     int prev_scope = g_tls_render_scope;
@@ -1255,6 +1269,9 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_expand_pad_px = 0.0f;
     g_tls_entity_tx = 0.0f;
     g_tls_entity_ty = 0.0f;
+    g_tls_ubo_orig_ox = 0.0f;
+    g_tls_ubo_orig_oy = 0.0f;
+    g_tls_icon_scale = 1.0f;
     g_tls_is_small_icon = 0;
     g_tls_icon_shadow_draw = 0;
     g_tls_render_scope = LD_GLASS_SCOPE_GLOBAL;
@@ -1310,7 +1327,11 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
         }
 #endif
         snapshot = ld_prismal_snapshot_enter();
-        if (entity) {
+        const struct ld_prismal_baked_ubo *material = &snapshot->scope[g_tls_render_scope];
+        /* Entity translation and zoom are used only by return fade. Use
+         * the same material snapshot as the nested UBO bind. The independent
+         * exterior shadow admission still checks its own entity transform. */
+        if (g_tls_is_small_icon && material->icon_return_fade && entity) {
             float m[16];
             memcpy(m, entity, sizeof m);
             if (isfinite(m[12]) && isfinite(m[13]) && fabsf(m[15] - 1.0f) < 0.05f) {
@@ -1339,7 +1360,6 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
         } else {
             g_tls_icon_scale = 1.0f;
         }
-        const struct ld_prismal_baked_ubo *material = &snapshot->scope[g_tls_render_scope];
         float pad_dp = material->pad_dp;
         int icon_scope = g_tls_render_kind_known && g_tls_render_scope == LD_GLASS_SCOPE_ICON;
         if (icon_scope) pad_dp = material->icon_shadow_pad_dp;
@@ -1581,6 +1601,9 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_icon_shadow_draw = prev_icon_shadow;
     g_tls_entity_tx = prev_tx;
     g_tls_entity_ty = prev_ty;
+    g_tls_ubo_orig_ox = prev_ox;
+    g_tls_ubo_orig_oy = prev_oy;
+    g_tls_icon_scale = prev_icon_scale;
     g_tls_expand_pad_px = prev_pad_px;
     g_tls_bound_sharp_tex = prev_sharp;
     g_tls_glass_contents = prev;
@@ -1648,14 +1671,17 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
                 const struct ld_prismal_baked_ubo *baked = &snapshot->scope[scope];
                 int sharp = g_tls_bound_sharp_tex;
 
-                float orig_ox = 0.0f, orig_oy = 0.0f;
-                memcpy(&orig_ox, ubo + 0x00u, sizeof orig_ox);
-                memcpy(&orig_oy, ubo + 0x04u, sizeof orig_oy);
-                g_tls_ubo_orig_ox = isfinite(orig_ox) ? orig_ox : 0.0f;
-                g_tls_ubo_orig_oy = isfinite(orig_oy) ? orig_oy : 0.0f;
+                if (g_tls_is_small_icon && baked->icon_return_fade) {
+                    float orig_ox = 0.0f, orig_oy = 0.0f;
+                    memcpy(&orig_ox, ubo + 0x00u, sizeof orig_ox);
+                    memcpy(&orig_oy, ubo + 0x04u, sizeof orig_oy);
+                    g_tls_ubo_orig_ox = isfinite(orig_ox) ? orig_ox : 0.0f;
+                    g_tls_ubo_orig_oy = isfinite(orig_oy) ? orig_oy : 0.0f;
+                }
 
-                static volatile unsigned logged;
-                if (__atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) == 0) {
+                static unsigned logged;
+                if (!__atomic_load_n(&logged, __ATOMIC_RELAXED) &&
+                    !__atomic_exchange_n(&logged, 1u, __ATOMIC_RELAXED)) {
                     float gx = 0.0f, gy = 0.0f, gz = 0.0f, ix = 0.0f, iy = 0.0f, sx = 0.0f, sy = 0.0f;
                     uint32_t um = 0;
                     int32_t cs = 0;
@@ -1971,6 +1997,9 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
                                         const struct ld_prismal_options *initial_opts)
 {
     static int state;
+    if (initial_opts)
+        ld_glass_sampling_initialize(initial_opts->disable_stationary_downsample,
+            initial_opts->icon_downsample, initial_opts->stationary_sampling_scale);
     if (state) return;
     if (!gui_enabled && access(LD_PRISMAL_MARKER, F_OK) != 0) {
         return;
@@ -1979,14 +2008,8 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         pthread_mutex_lock(&g_prismal_conf_lock);
         ld_prismal_publish_opts_locked(initial_opts, NULL);
         pthread_mutex_unlock(&g_prismal_conf_lock);
-        __atomic_store_n(&g_prismal_no_downsample,
-                         initial_opts->disable_stationary_downsample ? 1 : 0,
-                         __ATOMIC_RELEASE);
         __atomic_store_n(&g_prismal_motion_downsample,
                          initial_opts->motion_downsample ? 1 : 0,
-                         __ATOMIC_RELEASE);
-        __atomic_store_n(&g_prismal_icon_downsample,
-                         initial_opts->icon_downsample ? 1 : 0,
                          __ATOMIC_RELEASE);
         __atomic_store_n(&g_prismal_icon_fixed_wallpaper,
                          initial_opts->icon_fixed_wallpaper ? 1 : 0,
@@ -2102,6 +2125,21 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         }
 #if defined(__aarch64__)
         if (ct_addr) {
+            /* Verify the actual pixel-dimension multiply, not just a generic
+             * C++ prologue. Unknown layouts retain the prior 100% override. */
+            static const uint32_t compose_scale_words[] = {
+                0xbd41dfe7u, 0xbd018be1u, 0x0f879084u,
+                0x0ea18884u, 0x0ea1b884u, 0x0ea66483u,
+            };
+            static const uint32_t compose_scale_store = 0xbd01dfe0u;
+            int verified = ct_addr >= eng.text_start && ct_addr <= eng.text_end &&
+                eng.text_end - ct_addr >= 0x330u &&
+                ld_he_match_masked(ct_addr + 0x54u, &compose_scale_store, NULL, 1) &&
+                ld_he_match_masked(ct_addr + 0x318u, compose_scale_words, NULL, 6);
+            if (!g_orig_compose_textures) {
+                __atomic_store_n(&g_ld_compose_scale_verified, verified, __ATOMIC_RELEASE);
+                ld_blog("prismal Compose sampling multiplier verified=%d", verified);
+            }
             c1 = g_orig_compose_textures ? 0
                 : api->hook((void *)ct_addr, (void *)repl_compose_textures,
                             &g_orig_compose_textures);
@@ -2119,6 +2157,15 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         g_fn_devbuf_get_contents && g_fn_devbuf_flush) {
         __atomic_store_n(&g_prismal_glass_active, 1, __ATOMIC_RELEASE);
     }
+    /* Only publish after this engine was actually located and examined. */
+#if defined(__aarch64__)
+    __atomic_store_n(&g_ld_compose_sampling_capability,
+        ld_sampling_capability(api && api->hook,
+            __atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE),
+            c1 == 0 && g_orig_compose_textures != NULL &&
+            __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)),
+        __ATOMIC_RELEASE);
+#endif
     ld_blog("prismal v2.7.9 hooks: pipe=%d baseBlur=%d reflBlur=%d tint=%d render=%d mask=%d ubo=%d sc=%d compose=%d savelayer=%d spv=%zu",
             prc, b1, b2, t1, r1, m1, u1, s1, c1, sl1, sizeof g_prismal_os4_spv);
 }

@@ -74,8 +74,12 @@ internal fun SoftGlassPage(
                 BooleanSetting(
                     prefs,
                     ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE,
-                    "取消桌面玻璃静止时的下采样",
-                    "禁用桌面原生在玻璃静止时的采样降级与下采样，保持完整采样分辨率；实时生效。",
+                    if (liquidGlass) stationarySamplingOverrideTitle else "取消桌面玻璃静止时的下采样",
+                    if (liquidGlass) {
+                        "原取消下采样开关。具体倍率在液态玻璃的采样页面设置。"
+                    } else {
+                        "禁用桌面原生在玻璃静止时的采样降级与下采样，保持完整采样分辨率。"
+                    },
                     masterEnabled && (softGlass || liquidGlass),
                 )
                 BooleanSetting(
@@ -375,8 +379,8 @@ internal fun GlassIconsPage(
                     BooleanSetting(
                         prefs,
                         ConfigSchema.Glass.OS4_ICON_GLASS_DOWNSAMPLE,
-                        "图标玻璃下采样",
-                        "开启后 1×1 图标复用共享下采样背景以降低 GPU 与显存开销；关闭后全分辨率采样更清晰但更耗性能；实时生效。",
+                        "图标共享背景优化",
+                        "开启后，已识别的普通 1×1 图标使用原厂共享下采样背景，降低 GPU 与显存开销，不跟随全局倍率；关闭后跟随全局采样设置。新采集时生效，必要时重启桌面。",
                         masterEnabled && liquidEnabled && iconGlass,
                     )
                     ModernListDivider()
@@ -516,16 +520,15 @@ internal fun GlassWidgetsPage(
                 IntSetting(prefs, widgetCornerRadiusSpec, masterEnabled && liquidEnabled && widgetGlass)
             }
         }
-        if (!os4Launcher) {
-            item(key = "widget-edge") {
-                SettingsCard {
-                    ArrowPreference(
-                        title = "阴影",
-                        summary = "Prismal 外阴影与描边可独立设置，未调整时继承全局",
-                        enabled = masterEnabled && liquidEnabled && widgetGlass,
-                        onClick = { open(Page.WidgetEdge) },
-                    )
-                }
+        item(key = "widget-edge") {
+            SettingsCard {
+                ArrowPreference(
+                    title = if (os4Launcher) "阴影与描边" else "阴影",
+                    summary = if (os4Launcher) "小组件 Prismal 外阴影与描边独立设置；未调整时继承全局"
+                    else "Prismal 外阴影与描边可独立设置，未调整时继承全局",
+                    enabled = masterEnabled && (if (os4Launcher) useLiquidGlass else liquidEnabled) && widgetGlass,
+                    onClick = { open(Page.WidgetEdge) },
+                )
             }
         }
         item(key = "widget-related-heading") { SmallTitle("独立外观与组件管理") }
@@ -697,17 +700,18 @@ internal fun GlassFoldersPage(
                 IntSetting(prefs, largeFolderCornerRadiusSpec, masterEnabled && liquidEnabled && (os4Launcher || largeFolderGlass))
             }
         }
-        if (!os4Launcher) {
-            item(key = FolderGlassCell.SHADOW_HEADING.id) { SmallTitle("玻璃阴影") }
-            item(key = FolderGlassCell.SHADOW.id) {
-                SettingsCard {
-                    ArrowPreference(
-                        title = "阴影",
-                        summary = "桌面与展开文件夹的 Prismal 阴影独立设置",
-                        enabled = masterEnabled && liquidEnabled,
-                        onClick = { open(Page.FolderEdge) },
-                    )
-                }
+        item(key = FolderGlassCell.SHADOW_HEADING.id) {
+            SmallTitle(if (os4Launcher) "玻璃阴影与描边" else "玻璃阴影")
+        }
+        item(key = FolderGlassCell.SHADOW.id) {
+            SettingsCard {
+                ArrowPreference(
+                    title = if (os4Launcher) "阴影与描边" else "阴影",
+                    summary = if (os4Launcher) "桌面大文件夹 Prismal 外阴影与描边；未调整时继承全局"
+                    else "桌面与展开文件夹的 Prismal 阴影独立设置",
+                    enabled = masterEnabled && (if (os4Launcher) useLiquidGlass else liquidEnabled),
+                    onClick = { open(Page.FolderEdge) },
+                )
             }
         }
     }

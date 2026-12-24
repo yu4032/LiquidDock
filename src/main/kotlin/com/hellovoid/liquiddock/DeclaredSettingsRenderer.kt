@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import com.hellovoid.liquiddock.config.ConfigKey
+import com.hellovoid.liquiddock.config.ConfigSchema
 import kotlinx.coroutines.flow.first
 import top.yukonga.miuix.kmp.basic.SmallTitle
 
@@ -46,6 +47,9 @@ internal fun DeclaredSettingsPage(
     var generation by remember(meta.page) { mutableIntStateOf(0) }
     val availability = LocalSettingsAvailability.current
     val os4Launcher = availability.isOs4Launcher()
+    val samplingSupport = rememberPrismalSamplingEngineSupport(
+        os4Launcher && meta.page == Page.LiquidSampling,
+    )
     val revisions = LocalSettingsPreferenceRevisions.current
     fun matches(requirements: List<Pair<ConfigKey<Boolean>, Boolean>>) = requirements.all { (config, expected) ->
         revisions[config.name()]
@@ -107,10 +111,8 @@ internal fun DeclaredSettingsPage(
         val visibleBlocks = (if (hideRows) meta.blocks.filterNot {
             it is SettingsBlock.Row || it is SettingsBlock.Header
         } else meta.blocks).filterNot { block ->
-            os4Launcher && (
-                (block is SettingsBlock.Row && block.os4Unavailable) ||
+            (os4Launcher && block is SettingsBlock.Row && block.os4Unavailable) ||
                 (block is SettingsBlock.Link && !availability.allows(block.destination))
-            )
         }
         items(visibleBlocks, key = { it.id }) { block ->
             when (block) {
@@ -165,7 +167,13 @@ internal fun DeclaredSettingsPage(
                             val enabled = active && matches(block.requires) && !rowUnavailable
                             val rowSummary = if (rowUnavailable) "仅旧版桌面 Dock 有效 · HyperOS 4 已失效" else block.summary
                             if (block.scope == null) {
-                                block.number?.let { IntSetting(prefs, it, enabled) }
+                                block.number?.let { spec ->
+                                    val withCapability = if (os4Launcher &&
+                                        spec.key == ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name()) {
+                                        spec.copy(summary = spec.summary + "\n" + samplingSupport.description)
+                                    } else spec
+                                    IntSetting(prefs, withCapability, enabled)
+                                }
                                 block.toggle?.let { BooleanSetting(prefs, it, block.title, rowSummary, enabled) }
                             } else {
                                 block.number?.let { spec ->

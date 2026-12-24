@@ -30,7 +30,10 @@ internal fun ScopedGlassSettingsPage(
     scope: String,
     ownerName: String,
     searchFocus: SettingsFocusRequest? = null,
+    onOpenEdge: (() -> Unit)? = null,
 ) {
+    val os4Launcher = LocalSettingsAvailability.current.isOs4Launcher()
+    val edgeAction = onOpenEdge.takeIf { os4Launcher }
     val liquidEnabled = prefs.getBoolean(
         ConfigSchema.Glass.ENABLED.name(), ConfigSchema.Glass.ENABLED.uiDefault(),
     )
@@ -53,7 +56,9 @@ internal fun ScopedGlassSettingsPage(
     val focusKeys = buildList {
         add("scope-header")
         if (scope == ScopedGlassOptics.POPUP) add("scope-popup-toggle")
-        add("scope-reset"); add("basic-blur-heading")
+        add("scope-reset")
+        if (edgeAction != null) add("scope-edge")
+        add("basic-blur-heading")
         basics.take(1).forEach { add(it.key) }
         add("basic-color-heading")
         basics.drop(1).forEach { add(it.key) }
@@ -146,6 +151,18 @@ internal fun ScopedGlassSettingsPage(
                         resetGeneration++
                     },
                 )
+            }
+        }
+        if (edgeAction != null) {
+            item(key = "scope-edge") {
+                SettingsCard {
+                    ArrowPreference(
+                        title = "阴影与描边",
+                        summary = "$ownerName 的 Prismal 外阴影与边缘描边，未设置时继承全局",
+                        enabled = enabled,
+                        onClick = edgeAction,
+                    )
+                }
             }
         }
         item(key = "basic-blur-heading") { SmallTitle("背景模糊") }

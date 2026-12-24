@@ -138,12 +138,76 @@ static void test_icon_edge_render(void) {
     g_ld_gse_tls_kind_known = 0;
 }
 
+/* These controls existed in the native schema while their OS4 UI routes
+ * were hidden. Exercise parsing, scoped bake, and the actual render/BindUBO
+ * sequence for each known non-icon kind. No change to capture/layer policy. */
+static void test_component_edge_render(void) {
+    static const char conf_text[] =
+        "glass_enabled=1\n"
+        "prismal_outer_shadow_enabled=1\nprismal_outer_shadow_radius=2.0\n"
+        "prismal_outer_shadow_a=100.0\nprismal_backlit_enabled=1\n"
+        "prismal_backlit_width=0.4\nprismal_backlit_strength=0.2\n"
+        "prismal_scope_dock_outer_shadow_radius=3.0\nprismal_scope_dock_outer_shadow_a=110.0\n"
+        "prismal_scope_dock_backlit_width=0.6\n"
+        "prismal_scope_widget_outer_shadow_radius=4.0\nprismal_scope_widget_outer_shadow_a=120.0\n"
+        "prismal_scope_widget_backlit_width=0.8\n"
+        "prismal_scope_large_folder_outer_shadow_radius=5.0\nprismal_scope_large_folder_outer_shadow_a=130.0\n"
+        "prismal_scope_large_folder_backlit_width=1.0\n"
+        "prismal_scope_popup_outer_shadow_radius=6.0\nprismal_scope_popup_outer_shadow_a=140.0\n"
+        "prismal_scope_popup_backlit_width=1.2\n"
+        "end=1\n";
+    struct ld_grid_conf conf;
+    assert(ld_grid_conf_parse(conf_text, strlen(conf_text), &conf));
+    ld_prismal_publish_scoped_opts(&conf.prismal, conf.prismal_scopes);
+    g_prismal_glass_active = 1;
+    g_orig_glass_contents_render = render_icon_test;
+    g_fn_devbuf_get_contents = map_icon_ubo;
+    g_orig_bind_ubo = icon_bind_ok;
+    g_orig_set_scissor = icon_set_scissor;
+    struct {
+        enum ld_glass_kind kind;
+        float radius, alpha, width;
+        float geo_w, geo_h;
+    } cases[] = {
+        {LD_GLASS_KIND_DOCK, 3.f, 110.f, 0.6f, 550.f, 140.f},
+        {LD_GLASS_KIND_WIDGET, 4.f, 120.f, 0.8f, 400.f, 400.f},
+        {LD_GLASS_KIND_LARGE_FOLDER, 5.f, 130.f, 1.f, 500.f, 500.f},
+        {LD_GLASS_KIND_LARGE_FOLDER_2X1, 5.f, 130.f, 1.f, 500.f, 260.f},
+        {LD_GLASS_KIND_POPUP, 6.f, 140.f, 1.2f, 400.f, 450.f},
+    };
+    float d = ld_prismal_get_density();
+    float entity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 200,200,0,1};
+    int pass = 0;
+    repl_set_scissor(&pass, 0, ((uint64_t)2000 << 32) | 2000);
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        uint8_t contents[0x200] = {0}, original[0x200];
+        ld_write_vec4(contents, 0x1d8u, 0, 0, cases[i].geo_w, cases[i].geo_h);
+        ld_write_vec2(contents, 0x1c8u, cases[i].geo_w, cases[i].geo_h);
+        memcpy(original, contents, sizeof contents);
+        g_ld_gse_tls_kind = cases[i].kind;
+        g_ld_gse_tls_kind_known = 1;
+        assert(repl_glass_contents_render(contents, NULL, entity, &pass));
+        assert(fabsf(icon_f32(0x12c) - cases[i].alpha / 255.f) < 1e-5f);
+        assert(fabsf(icon_f32(0x130) - cases[i].radius * d) < 1e-5f);
+        assert(fabsf(icon_f32(0x110) - cases[i].width * d) < 1e-5f);
+        assert(fabsf(icon_f32(0x114) - 0.2f) < 1e-5f); /* unset field inherits global */
+        assert(icon_f32(0x13c) > 0.f);
+        assert(icon_render_w > cases[i].geo_w && icon_render_h > cases[i].geo_h);
+        assert(!memcmp(contents, original, sizeof contents));
+        assert(!g_tls_icon_shadow_draw && g_tls_expand_pad_px == 0.f);
+    }
+    g_ld_gse_tls_kind = LD_GLASS_KIND_NONE;
+    g_ld_gse_tls_kind_known = 0;
+}
+
+
 int main(void) {
     (void)ld_glass_superellipse_install;
     (void)ld_soft_glass_corner_install;
     (void)ld_soft_glass_se_install;
     (void)ld_prismal_inotify_reload_cb;
     test_icon_edge_render();
+    test_component_edge_render();
     g_prismal_glass_active = 1;
     ld_gse_record_large_folder_dim(2, 2, 0, 183.f);
     ld_gse_record_large_folder_dim(2, 2, 1, 183.f);

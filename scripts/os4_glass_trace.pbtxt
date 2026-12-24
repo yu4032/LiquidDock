@@ -1,0 +1,21 @@
+# Bounded measurement session; stream output directly to host.
+buffers { size_kb: 32768 fill_policy: RING_BUFFER }
+duration_ms: 10000
+data_sources {
+  config { name: "android.surfaceflinger.frametimeline" }
+}
+data_sources {
+  config {
+    name: "linux.ftrace"
+    ftrace_config {
+      ftrace_events: "sched/sched_switch"
+      ftrace_events: "power/cpu_frequency"
+      atrace_categories: "gfx"
+      atrace_apps: "com.miui.home"
+    }
+  }
+}
+# Optional; device GPU producer may not support this source. Missing is unknown.
+data_sources {
+  config { name: "gpu.renderstages" }
+}

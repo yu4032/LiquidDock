@@ -20,7 +20,7 @@ class SettingsAvailabilityTest {
             Page.SoftGlassDock, Page.SoftGlassIcons, Page.SoftGlassWidgets, Page.SoftGlassLargeFolder,
             Page.WidgetComponents,
             Page.GlassIcons, Page.GlassWidgets, Page.GlassFolders,
-            Page.IconEdge,
+            Page.DockEdge, Page.IconEdge, Page.WidgetEdge, Page.FolderEdge, Page.PopupEdge,
             Page.Recents,
             Page.WorkstationDock, Page.WorkstationDesktop, Page.WorkstationAppsLandscape, Page.WorkstationAppsPortrait,
         )
@@ -30,16 +30,11 @@ class SettingsAvailabilityTest {
         }
     }
 
-    @Test fun unrelatedLauncherFeaturesStillGrayOut() {
-        val grayedOut = setOf(
-            Page.DockEdge, Page.WidgetEdge, Page.FolderEdge,
-        )
-        grayedOut.forEach {
-            assertEquals("Grayed out in OS4 ${it.name}", PagePortState.UNAVAILABLE, os4.status(it))
-            assertFalse("Disabled in OS4 ${it.name}", os4.allows(it))
-        }
-        Page.entries.filterNot { it in grayedOut }.forEach {
-            assertTrue("Open in OS4 ${it.name}", os4.allows(it))
+    @Test fun independentLauncherComponentEdgesAreOpenForTesting() {
+        val edgePages = listOf(Page.DockEdge, Page.IconEdge, Page.WidgetEdge, Page.FolderEdge, Page.PopupEdge)
+        edgePages.forEach {
+            assertEquals("OS4 scoped edge route ${it.name}", PagePortState.TESTING, os4.status(it))
+            assertTrue("Open for testing ${it.name}", os4.allows(it))
         }
     }
 
@@ -62,9 +57,11 @@ class SettingsAvailabilityTest {
     }
 
     @Test fun olderLauncherRetainsAllOriginalPages() {
-        Page.entries.forEach {
+        Page.entries.filter { it != Page.PopupEdge }.forEach {
             assertEquals("Launcher 4.50 ${it.name}", PagePortState.READY, legacy.status(it))
         }
+        assertEquals(PagePortState.UNAVAILABLE, legacy.status(Page.PopupEdge))
+        assertFalse(legacy.allows(Page.PopupEdge))
     }
 
     @Test fun futureRoutesFailClosedUnlessExplicitlyEnrolled() {
