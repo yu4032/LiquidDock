@@ -60,14 +60,72 @@ static inline int ld_rf_target_extent(const void *target,uintptr_t getsize,
     *w=(unsigned)size[0]; *h=(unsigned)size[1];
     return 1;
 }
+/* Vulkan pre-rotation maps the requested logical display viewport to the
+ * swapchain's actual texture extent. Store only the proven inverse isometry. */
+struct ld_rf_root_map {
+    unsigned width,height,quarter;
+    float a,b,c,d,tx,ty;
+};
+enum ld_rf_root_map_result {
+    LD_RF_MAP_OK=0, LD_RF_MAP_INVALID, LD_RF_MAP_DISPLAY, LD_RF_MAP_EXTENT, LD_RF_MAP_MATRIX
+};
+static inline enum ld_rf_root_map_result ld_rf_root_map_validate(
+                                     uint64_t screen,const float rect[4],const float m[16],
+                                     unsigned texture_w,unsigned texture_h,int allow_rotation,
+                                     struct ld_rf_root_map *out) {
+    unsigned rot=screen&255u,fw=(screen>>16)&65535u,fh=(screen>>32)&65535u;
+    if(!out || !rect || !m || !texture_w || !texture_h || texture_w>65535u ||
+       texture_h>65535u || rot<1 || rot>4 || rect[0]!=0 || rect[1]!=0 ||
+       !(rect[2]>0 && rect[2]<=65535 && rect[3]>0 && rect[3]<=65535)) return LD_RF_MAP_INVALID;
+    unsigned w=(unsigned)rect[2],h=(unsigned)rect[3];
+    if(rect[2]!=(float)w || rect[3]!=(float)h) return LD_RF_MAP_INVALID;
+    if((fw||fh)&&(fw!=w||fh!=h)) return LD_RF_MAP_DISPLAY;
+    /* Exact matrices emitted by the attested Vulkan AcquireFrame callback.
+     * Every unlisted entry must be zero except the homogeneous/Z diagonal.
+     * Translation maps all four logical corners to physical texture corners. */
+    static const float linear[4][4]={{1,0,0,1},{0,1,-1,0},{-1,0,0,-1},{0,-1,1,0}};
+    int has_extent=0;
+    for(unsigned q=0;q<(allow_rotation?4u:1u);q++) {
+        unsigned pw=(q&1)?h:w,ph=(q&1)?w:h;
+        if(pw!=texture_w || ph!=texture_h) continue;
+        has_extent=1;
+        float expect[16]={0};
+        expect[0]=linear[q][0];expect[1]=linear[q][1];
+        expect[4]=linear[q][2];expect[5]=linear[q][3];expect[10]=expect[15]=1;
+        expect[12]=(q==1||q==2)?(float)texture_w:0;
+        expect[13]=(q==2||q==3)?(float)texture_h:0;
+        unsigned k=0;for(;k<16;k++) if(m[k]!=expect[k]) break;
+        if(k!=16) continue;
+        *out=(struct ld_rf_root_map){w,h,q,m[0],m[1],m[4],m[5],m[12],m[13]};
+        return LD_RF_MAP_OK;
+    }
+    return has_extent?LD_RF_MAP_MATRIX:LD_RF_MAP_EXTENT;
+}
+static inline int ld_rf_root_map_init(uint64_t screen,const float rect[4],const float m[16],
+                                     unsigned texture_w,unsigned texture_h,int allow_rotation,
+                                     struct ld_rf_root_map *out) {
+    return ld_rf_root_map_validate(screen,rect,m,texture_w,texture_h,allow_rotation,out)==LD_RF_MAP_OK;
+}
 static inline int ld_rf_render_full_root(uint64_t screen,const float rect[4],const float m[16],
                                         unsigned w,unsigned h) {
-    unsigned rot=screen&0xffu,fw=(screen>>16)&0xffffu,fh=(screen>>32)&0xffffu;
-    if (!w || !h || w>65535u || h>65535u || rot<1 || rot>4 || !rect || !m ||
-        ((fw||fh) && (fw!=w || fh!=h))) return 0;
-    if (rect[0]!=0 || rect[1]!=0 || rect[2]!=(float)w || rect[3]!=(float)h) return 0;
-    for(unsigned i=0;i<16;i++) if(m[i]!=(i%5==0?1.0f:0.0f)) return 0;
-    return 1;
+    struct ld_rf_root_map map;
+    return ld_rf_root_map_init(screen,rect,m,w,h,0,&map);
+}
+static inline int ld_rf_render_map_clip(const struct ld_rf_root_map *root,const float rect[4],
+                                        const float physical[16],struct ld_rf_render_rect *out) {
+    if(!root->quarter) return ld_rf_render_transform(rect,physical,out);
+    /* R is an orthogonal signed permutation: R^-1 = R^T. Remove only
+     * the already-attested root transform, retaining local clip transforms.
+     * Mirrored, skewed, projected or locally rotated icon draws still fail
+     * the ordinary logical-icon transform classifier below. */
+    float m[16];memcpy(m,physical,sizeof m);
+    for(unsigned col=0;col<4;col++) {
+        float x=physical[4*col],y=physical[4*col+1];
+        if(col==3) {x-=root->tx;y-=root->ty;}
+        m[4*col]=root->a*x+root->b*y;
+        m[4*col+1]=root->c*x+root->d*y;
+    }
+    return ld_rf_render_transform(rect,m,out);
 }
 struct ld_rf_render_guard { uint64_t epoch; unsigned hits,ambiguous; };
 static inline void ld_rf_render_begin(struct ld_rf_render_guard *g,uint64_t epoch) {

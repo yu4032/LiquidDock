@@ -15,11 +15,12 @@ typedef void (*ld_rf_dispatch_ctor_fn)(void *,void *,void *,unsigned,unsigned,un
 static ld_rf_render_target_fn g_rf_render_target_orig;
 static ld_rf_dispatch_ctor_fn g_rf_dispatch_ctor_orig;
 static uintptr_t g_rf_engine_base, g_rf_exact_dhm;
-static unsigned g_rf_root_hooks, g_rf_renderer_bound;
+static unsigned g_rf_root_hooks, g_rf_renderer_bound, g_rf_rotated_root_ready;
 struct ld_rf_root_draw {
     void *canvas;
     struct ld_rf_flight flight;
     uint64_t screen;
+    struct ld_rf_root_map map;
     int valid;
     unsigned candidate_matches, confirmed_draws;
 };
@@ -68,11 +69,21 @@ static void ld_rf_render_target(void *context,void *target,void *list,
         root.screen=atomic_load_explicit(&g_ld_screen_state,memory_order_acquire);
         float r[4]={rect.x,rect.y,rect.r,rect.b};
         unsigned w,h;
+        enum ld_rf_root_map_result map_result;
         if(!ld_rf_target_extent(target,g_rf_engine_base+0xdb2860u,&w,&h))
             ld_rf_root_note(LD_RF_ROOT_TEXTURE,"root rejected: verified texture extent unavailable");
-        else if(!ld_rf_render_full_root(root.screen,r,matrix,w,h))
-            ld_rf_root_note(LD_RF_ROOT_VIEWPORT,"root rejected: viewport, matrix, or display mismatch");
-        else if(!ld_rf_read_root(&root.flight,ld_rf_render_now(),root.screen,w,h))
+        else if((map_result=ld_rf_root_map_validate(root.screen,r,matrix,w,h,
+                    g_rf_rotated_root_ready && lr==g_rf_engine_base+0xf4d2d0u,&root.map))!=LD_RF_MAP_OK) {
+            if(map_result==LD_RF_MAP_INVALID)
+                ld_rf_root_note(LD_RF_ROOT_VIEWPORT,"root rejected: origin, logical viewport or unknown rotation");
+            else if(map_result==LD_RF_MAP_DISPLAY)
+                ld_rf_root_note(LD_RF_ROOT_DISPLAY,"root rejected: known framework display disagrees with logical viewport");
+            else if(map_result==LD_RF_MAP_EXTENT)
+                ld_rf_root_note(LD_RF_ROOT_EXTENT,"root rejected: logical viewport cannot cover texture with admitted rotations");
+            else ld_rf_root_note(LD_RF_ROOT_MATRIX,"root rejected: no exact admitted root matrix");
+        }
+        else if(!ld_rf_read_root(&root.flight,ld_rf_render_now(),root.screen,
+                                 root.map.width,root.map.height))
             ld_rf_root_note(LD_RF_ROOT_FLIGHT,"root rejected: fresh fullscreen return not available");
         else {
             g_rf_last_root_rejection=-1;
@@ -96,8 +107,8 @@ static void ld_rf_render_target(void *context,void *target,void *list,
             if(last_epoch!=root.flight.epoch) {last_epoch=root.flight.epoch;last_ns=0;reports=0;}
             if(reports<14u && (!last_ns || now-last_ns>=UINT64_C(100000000))) {
                 ++reports;last_ns=now;
-                ld_blog("icon SF return root epoch=%llu canvas=%d matches=%u confirmed=%u ambiguous=%u alpha=%.4f",
-                    (unsigned long long)root.flight.epoch,root.canvas!=NULL,
+                ld_blog("icon SF return root epoch=%llu canvas=%d quarter=%u matches=%u confirmed=%u ambiguous=%u alpha=%.4f",
+                    (unsigned long long)root.flight.epoch,root.canvas!=NULL,root.map.quarter,
                     root.candidate_matches,root.confirmed_draws,g_rf_root_guard.ambiguous,
                     ld_rf_tail_alpha(&root.flight));
             }
@@ -112,7 +123,7 @@ static inline int ld_rf_draw_matches(void *canvas,const float rect[4],const floa
     /* A later transform can change the clip's meaning; decline such cases. */
     for(unsigned i=0;i<16;i++) if(!(fabsf(m[i]-top_matrix[i])<=.0001f)) return 0;
     struct ld_rf_render_rect observed;
-    if(!ld_rf_render_transform(rect,m,&observed)) return 0;
+    if(!ld_rf_render_map_clip(&root->map,rect,m,&observed)) return 0;
     struct ld_rf_render_rect dest={root->flight.end.cx,root->flight.end.cy,
                                   root->flight.end.w,root->flight.end.h};
     int match=ld_rf_render_match(observed,dest);
@@ -166,6 +177,15 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
         uint32_t expected=UINT32_C(0x94000000)|((uint32_t)((INT64_C(0xc621dc)-(int64_t)sites[i])/4)&0x03ffffffu);
         if(ins!=expected) {ld_blog("icon SF return renderer skipped: caller mismatch");return;}
     }
+    /* Pre-rotation only: attest the producers of captured logical extent
+     * and angle, plus the out-of-line 90-degree matrix constant-load thunk.
+     * On mismatch the previously proven identity-only path remains available. */
+    g_rf_rotated_root_ready=
+       ld_rf_engine_hash(&eng,0xe05e78,9788,"c7fe149cd58310cb92dc2ce48f5f0b87cb99a075a3d92031c61e284ec6209311") &&
+       ld_rf_engine_hash(&eng,0xe09680,4352,"22e68ab164dfa1af8dfc1364cbf9610401acb79da2803b1a2d7f92089443758b") &&
+       ld_rf_engine_hash(&eng,0xf48c3c,9256,"59231e591c892f51da300a76be007b1185844ea85f2b82eee6a99491c4cc8fea") &&
+       ld_rf_engine_hash(&eng,0x1152cc8,8,"ab5676fabe1aa1ce05c9bb5fc068b24745d58cd9d010af728bcd7674f0fed1fb");
+    ld_blog("icon SF return verified Vulkan pre-rotation=%u",g_rf_rotated_root_ready);
     g_rf_engine_base=eng.elf_base;
     g_rf_exact_dhm=eng.elf_base+0xc3c20cu;
     void *ctor=(void*)(eng.elf_base+0xc5cc9cu),*render=(void*)(eng.elf_base+0xc621dcu);

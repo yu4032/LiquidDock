@@ -211,9 +211,10 @@ static void test_preview_grid_ubo(void) {
     ld_prismal_bake_ubo(&baked,&o,3.0f);
     g_home_options.glass_enabled=1;g_home_options.glass_icons=1;
     g_home_options.large_folder_glass=1;g_preview_lattice_enabled=1;
-    g_preview_lattice_direction=1;
+
     unsigned slot=ld_preview_slot(17);
     struct ld_preview_lattice l={{.15f,.30f},{.3f,.4f},{.1f,.2f},3u|(2u<<8),0x25u};
+    g_preview_views[slot].direction=1;
     g_preview_views[slot].id=17;g_preview_views[slot].fw=393.0;g_preview_views[slot].fh=170.0;
     g_preview_encoded[slot][0]=l;g_preview_encoded_ok[slot][0]=1;
     struct ld_gse_draw_kind draw={.kind=LD_GLASS_KIND_LARGE_FOLDER,.known=1};

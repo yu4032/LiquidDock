@@ -14,7 +14,7 @@ struct ld_preview_rect { double x,y,w,h; };
 struct ld_preview_view {
     int64_t id;
     double fw,fh,ph,pv;
-    unsigned count;
+    unsigned count,direction;
     uint32_t seen,normal;
     struct ld_preview_rect rect[LD_PREVIEW_LATTICE_CHILDREN];
 };
@@ -23,7 +23,6 @@ static struct ld_preview_lattice g_preview_encoded[LD_PREVIEW_LATTICE_SLOTS][2];
 static int g_preview_encoded_ok[LD_PREVIEW_LATTICE_SLOTS][2];
 static pthread_mutex_t g_preview_views_lock=PTHREAD_MUTEX_INITIALIZER;
 static int g_preview_lattice_enabled;
-static int g_preview_lattice_direction; /* 0 unknown,1 LTR,2 RTL */
 static inline unsigned ld_preview_direction_result(uintptr_t null_value,uintptr_t returned) {
     if(!null_value) return 0;
     if(returned==null_value+0x20u) return 2;
@@ -75,7 +74,7 @@ static inline int ld_preview_encode(const struct ld_preview_view *v,int directio
        !isfinite(rw)||!isfinite(rh)||fabs(rw-v->fw)>0.75||fabs(rh-v->fh)>0.75||
        v->fw<10.0||v->fh<10.0) return 0;
     double biggest=0.0,w=0,h=0;
-    for(unsigned i=0;i<v->count;i++) if(v->normal&(1u<<i)) {
+    for(unsigned i=0;i<v->count;i++) {
         const struct ld_preview_rect *r=&v->rect[i];
         if(r->w*r->h>biggest){biggest=r->w*r->h;w=r->w;h=r->h;}
     }
@@ -110,13 +109,33 @@ static inline int ld_preview_encode(const struct ld_preview_view *v,int directio
     out->dims=cols|(rows<<8);out->mask=mask;
     return 1;
 }
+static inline int ld_preview_lattice_publish(const struct ld_preview_view *v) {
+    if(v->id<=0||v->direction<1||v->direction>2)return 0;
+    unsigned slot=ld_preview_slot(v->id);
+    struct ld_preview_lattice l;
+    int fit=ld_preview_encode(v,(int)v->direction,(float)v->fw,(float)v->fh,&l);
+    pthread_mutex_lock(&g_preview_views_lock);
+    g_preview_views[slot]=*v;
+    memset(g_preview_encoded_ok[slot],0,sizeof(g_preview_encoded_ok[slot]));
+    if(fit) {g_preview_encoded[slot][v->direction-1]=l;g_preview_encoded_ok[slot][v->direction-1]=1;}
+    pthread_mutex_unlock(&g_preview_views_lock);
+    return fit;
+}
+static inline int ld_preview_lattice_has_snapshot(int64_t id) {
+    if(pthread_mutex_trylock(&g_preview_views_lock)!=0)return 1;
+    unsigned slot=ld_preview_slot(id);
+    const struct ld_preview_view *v=&g_preview_views[slot];
+    int has=v->id==id&&v->direction>=1&&v->direction<=2&&g_preview_encoded_ok[slot][v->direction-1];
+    pthread_mutex_unlock(&g_preview_views_lock);
+    return has;
+}
 static inline int ld_preview_lattice_get(int64_t id,float rw,float rh,struct ld_preview_lattice *out) {
     if(id<=0||!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))return 0;
     /* Rendering never blocks the UI/update thread for geometry. */
     if(pthread_mutex_trylock(&g_preview_views_lock)!=0)return 0;
     unsigned slot=ld_preview_slot(id);
     const struct ld_preview_view *v=&g_preview_views[slot];
-    int dir=__atomic_load_n(&g_preview_lattice_direction,__ATOMIC_ACQUIRE);
+    int dir=(int)v->direction;
     int ok=dir>=1&&dir<=2&&v->id==id&&isfinite(rw)&&isfinite(rh)&&
            fabs(rw-v->fw)<=0.75&&fabs(rh-v->fh)<=0.75&&g_preview_encoded_ok[slot][dir-1];
     if(ok)*out=g_preview_encoded[slot][dir-1];

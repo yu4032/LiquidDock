@@ -28,6 +28,7 @@ __attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context
         (sx==1 && sy==1) || !ld_read_heap(parent+0xb,&wid,sizeof wid) || wid!=id) return;
     uintptr_t render=ld_preview_diag_ref(c,element,0x3b),arg=0;
     if(ld_preview_diag_cid(render)!=0x17fa || !ld_read_heap(c->x[29]-0x18,&arg,8) || arg!=render) return;
+    ld_preview_owner_refresh(c,ctrl,element,id);
     unsigned status=0;
     uintptr_t recipe=ld_preview_diag_ref(c,render,0x6f),native=0,carrier=0,field=0,holder=0,filter=0,vt=0;
     if(ld_preview_diag_cid(recipe)==0x27bf) {

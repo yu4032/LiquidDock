@@ -129,3 +129,53 @@ are bounded and opt-in. The new owner records add no native or Dart pointer
 values to exported logs; pre-existing boot-level capture lines contain native
 debug pointers. Unrelated clones and destroyed filters do not lock on a
 negative table lookup. No real-device performance result is inferred.
+
+## CI256 failure and direct producer replacement
+
+On-device CI256 showed owner IDs 117 and 1 (2x2 and 4x2, with independent
+169.739x169.689 and 393.078x169.689 native rects), successful parent association,
+and UBO status 3 but no valid lattice. Status 3 can occur only after
+`g_preview_lattice_enabled` is set, so it is not explained by all child hooks
+failing installation. The old design depended on every individual child
+building and a matching locale getter having executed. It additionally made
+a non-proven editor-service lookup a mandatory precondition. No valid
+per-child accumulation can be established from the supplied trace.
+
+Exact 1383 source: runLoadAction +0x9c83b8 holds the actual item model used
+for the current preview. +0x9c8424 reads its raw item type; +0x9c8450 writes
+that into the PreviewIconItem (+0xf); +0x9c8458 writes the actual model
+reference (+0x1f), and +0x9c8488 places this entry in the final indexed list.
+The allocator +0x1c8f708 yields class 0xa9e. +0x9c8504 publishes the list to
+controller +0x163's RxList. The actual FolderPreviewContainer closure calls
+ListBase.toList at +0x17d983c and uses the returned list's length to construct
+its complete children list. At +0x17d9840 the whole layout input is available
+in x0, and the closure's live context holds its exact direction boolean
+(+0x17d980c). Its rect positions, independently verified in +0x17d9db4 through
++0x17d9e94, are item x minus strategy horizontal padding and item y minus
+vertical padding, density-rounded by native code, with the original width
+and height.
+
+The new producer reads this complete actual snapshot at a fingerprinted,
+non-PC-relative 16-byte site; it compares copied list element references
+against the current controller list, validates entry/model type and span,
+and publishes all occupied ordinary slots in one operation. Unknown
+placeholder or nonordinary models are not included in the mask (only known
+0/1 one-cell application/shortcut models with persistent model IDs).
+These slots remain eligible when stock icon fallback represents the same
+ordinary application, rather than inventing a new slot. Mini-aggregate
+geometry is recognized relative to all actual slots, including nonordinary
+ones. The parent owner hook's independently verified element ancestry can
+refresh a missing snapshot using the closest Directionality widget
+(CID 0x2243, verified allocator +0x1cf1eec); the parent does not depend on
+successful installation of the optional direct-list midpoint. The exact
+Directionality wrapper selects object pool slot 0x37a8 for RTL and 0x37e8
+for LTR. Direction is per-folder, not global.
+
+Current-page reload clears previous snapshot; stale copied-list references
+fail validation. All UI snapshots are scalar copies with no retained Dart
+pointer. On raster, existing native owner lifetime association and actual
+clip dimensions still gate the single existing shader pass. No extra
+blur/filter/capture pass. Positive edit state still suppresses publication;
+failure to find the optional editor service is no longer a mandatory gate.
+Device-visible alignment and first-build/lazy native owner timing remain to
+be tested. This change does not claim success until real-device evidence.

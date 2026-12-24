@@ -26,6 +26,33 @@ int main(void) {
     assert(ld_rf_render_full_root(4,(float[]){0,0,3008,1880},identity,3008,1880));
     assert(!ld_rf_render_full_root(4,(float[]){0,0,3008,1880},identity,1880,3008));
     assert(!ld_rf_render_full_root(0,(float[]){0,0,3008,1880},identity,3008,1880));
+    /* 1383 rotated Vulkan root: logical display 3008x1880, pre-rotated
+     * texture 1880x3008; only the exact full quarter-turn is admitted. */
+    float vp[4]={0,0,3008,1880};
+    float rot270[16]={0,-1,0,0,1,0,0,0,0,0,1,0,0,3008,0,1};
+    struct ld_rf_root_map map;
+    assert(ld_rf_root_map_init(4,vp,rot270,1880,3008,1,&map));
+    assert(map.width==3008 && map.height==1880);
+    assert(!ld_rf_root_map_init(4,vp,rot270,1880,3008,0,&map));
+    assert(!ld_rf_root_map_init(4,vp,rot270,3008,1880,1,&map));
+    assert(!ld_rf_root_map_init(4,(float[]){0,0,3007,1880},rot270,1880,3008,1,&map));
+    assert(ld_rf_root_map_init(4,vp,rot270,1880,3008,1,&map));
+    float rotated_clip[16]={0,-3,0,0,3,0,0,0,0,0,1,0,50,2968,0,1};
+    assert(ld_rf_render_map_clip(&map,(float[]){10,20,70,80},rotated_clip,&r));
+    assert(r.cx==160 && r.cy==200 && r.w==180 && r.h==180);
+    rotated_clip[1]=3; assert(!ld_rf_render_map_clip(&map,(float[]){10,20,70,80},rotated_clip,&r));
+    float rot90[16]={0,1,0,0,-1,0,0,0,0,0,1,0,1880,0,0,1};
+    assert(ld_rf_root_map_init(4,vp,rot90,1880,3008,1,&map));
+    assert(ld_rf_render_map_clip(&map,(float[]){10,20,70,80},
+        (float[]){0,3,0,0,-3,0,0,0,0,0,1,0,1830,40,0,1},&r));
+    assert(r.cx==160 && r.cy==200);
+    float rot180[16]={-1,0,0,0,0,-1,0,0,0,0,1,0,3008,1880,0,1};
+    assert(ld_rf_root_map_init(4,vp,rot180,3008,1880,1,&map));
+    assert(ld_rf_render_map_clip(&map,(float[]){10,20,70,80},
+        (float[]){-3,0,0,0,0,-3,0,0,0,0,1,0,2968,1830,0,1},&r));
+    assert(r.cx==160 && r.cy==200);
+    rot180[13]+=1;assert(!ld_rf_root_map_init(4,vp,rot180,3008,1880,1,&map));
+    rot90[0]=.1f;assert(!ld_rf_root_map_init(4,vp,rot90,1880,3008,1,&map));
     uintptr_t target_memory[8]={0},texture[6]={0},vtable[6]={0};
     target_memory[0]=(uintptr_t)texture;
     ((unsigned char*)target_memory)[0x38]=1;

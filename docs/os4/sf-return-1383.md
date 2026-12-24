@@ -31,7 +31,8 @@ vendor's separate icon bitmap layer, force a local Flutter flight, or claim a de
   Framework screen size was zero throughout the device log after the original fix, so a verified
   source can now retain pending geometry with a known rotation but unavailable dimensions.
   That does not authorize fading: each root render must attest its actual texture extent and
-  compare the viewport, identity transform, fullscreen start and onscreen end against it.
+  verify full logical viewport coverage by the exact identity or admitted Vulkan pre-rotation transform,
+  and validate the fullscreen start and onscreen end in logical display pixels.
   No previous render dimensions are cached, and no guessed source dimensions are substituted.
 * AnimStatusParam.fromFrb is observed only from the accepted branch of _handleParamsEvent (return
   address 0x196b5c8). That caller's frame[-8] is the current SfAnim receiver; its session ID
@@ -53,8 +54,10 @@ and TextureVK share the attested GetSize leaf at 0xdb2860 (ldp x8,x1,[x0,#0x20];
 ret), so the adapter verifies the live function pointer and copies those two int64 dimensions
 from the in-flight texture. It never calls an arbitrary vtable function. The three full
 GPUSurfaceGL/Vulkan AcquireFrame callback bodies are attested, not just their BL instructions.
-The viewport must equal the texture extent and the matrix must be identity. If the framework
-does provide a size, it must agree. The same launcher rotation publication must still be
+When the root matrix is identity the viewport must equal the texture extent. Vulkan's verified
+pre-rotation callback may instead use an orthogonal quarter-turn. It must cover the complete
+texture exactly, including the correct swapped extents and translation. If the framework provides
+a size, it must agree with the logical viewport rather than the pre-rotated texture. The same launcher rotation publication must still be
 current at UBO application. A missing or partial root texture never authorizes a fade.
 
 When diagnostic logging is enabled, bounded process-lifetime stage breadcrumbs distinguish
@@ -63,3 +66,27 @@ actual rect, explicit termination and root texture/viewport/fresh-return rejecti
 no item names, IDs, heap addresses or per-frame coordinates; repeated root rejects of the same
 reason are suppressed. The source still observes only real vendor callbacks; diagnostic logging
 does not modify any eligibility, geometry, progress or SF behavior.
+
+
+## Vulkan pre-rotation and display coordinate mapping
+
+CI256 confirmed both the source claim and real first sample, then reported root viewport/matrix
+rejection with launcher rotation 3 and unknown framework dimensions. The exact Vulkan
+KHRSwapchainImplVK constructor e05e78 saves x3 (requested TSize<long> reference) at e06078,
+copies its original two dimensions to +0xe0 at e080f4, and stores the Vk current-transform
+angle at +0xdc (lookup table 588d44). AcquireNextDrawable e09e54..68 transfers these to
+SurfaceVK +0x104/+0x108/+0x110. AcquireFrame f4ae04..b0 captures the same angle and logical
+extent in callback +0x120/+0x128/+0x130. The f4c528..f4d2cc branch uses those extents for
+the viewport and the **actual texture GetSize** for the rigid turn's translation.
+RenderToTarget c63464..c6358c multiplies the matrix into Canvas's transform stack before
+replaying the display list. The 90/180/270-degree paths require the exact attested Vulkan
+caller and producer bodies. A different viewport, scale, offset, shear, projection, reflection
+or nonmatching texture cannot pass. The logical coordinates of the drawn clip are recovered by
+the exact inverse of the root isometry, before applying the existing strict icon identity and
+center/extent matching. The SF builder's own transformHomeToDisplay (10ce184) is independent
+of Vk pre-rotation: its output is in the Android logical display orientation, and its body
+and getHomeRotation are attested. No global change to rotation, SurfaceFlinger or capture.
+
+This repairs the coordinate-system gate for a **static destination handoff**. It cannot
+establish that Flutter renders the destination glass before the independent SF bitmap is
+released or provide live glass on that moving bitmap. Device testing remains necessary.

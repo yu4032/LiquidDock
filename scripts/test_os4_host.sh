@@ -9,7 +9,7 @@ tests=(
   grid_conf folder_size_policy glass_light_sample hm_transition
   screen_rotation_cal screen_rotation_math layout_memory layout_changes layout_recovery_checkpoint
   layout_load layout_runtime layout_cold_reflow_checkpoint frb_layout_isolation
-  glass_filter_lifetime prismal_glass prismal_folder_sampling icon_sf_render_policy icon_sf_return icon_sf_source preview_diag_policy preview_owner preview_lattice
+  glass_filter_lifetime prismal_glass prismal_folder_sampling icon_sf_render_policy icon_sf_return icon_sf_source preview_diag_policy preview_owner preview_lattice preview_source
 )
 for test in "${tests[@]}"; do
   sources=("os4/tests/${test}_test.c")

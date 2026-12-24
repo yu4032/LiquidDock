@@ -187,8 +187,8 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "glass_filter.h"
 #include "glass_filter_fingerprints.h"
 #include "glass_filter_hook.h"
-#include "preview_render_owner.h"
 #include "preview_lattice_bridge.h"
+#include "preview_render_owner.h"
 #include "glass_scope.h"
 static void *g_orig_home_pipeline __attribute__((used));
 __attribute__((used)) static void ld_post_home_pipeline(struct ld_ws_ctx *ws)
