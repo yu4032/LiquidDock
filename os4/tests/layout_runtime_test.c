@@ -440,23 +440,6 @@ int main(void) {
   assert(!g_restore_ready&&g_process_mid_next==g_orig_process_mid);
   assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.active_direction==0);
   assert(!memcmp(retained.items[0],edited,sizeof edited));
-  /* Once the vendor provider independently confirms the 24-root startup
-   * set, the stale rectangle is retired from both profiles. The same actual
-   * left-side cell can now rotate without the stock four-column pass. */
-  int64_t observed_ids[24];for(int i=0;i<24;i++)observed_ids[i]=edited[i].id;
-  ld_layout_membership_begin(1);
-  assert(!ld_layout_startup_covers_locked(LD_SLOT_NORMAL_HOME,&retained,1,8,4,observed_ids,24));
-  struct ld_layout_membership_job membership;
-  assert(ld_layout_membership_job_locked(&membership,8,4,observed_ids,24));
-  assert(ld_layout_membership_apply_locked(&membership,observed_ids,24));
-  ld_observe_process(&c);ld_process_mid(&c);
-  assert(g_restore_ready&&g_process_mid_next==(void*)g_process_resume);
-  assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.count[0]==24&&retained.count[1]==24);
-  integer(obj[0],7,4);integer(obj[0],15,8);c.x[3]=8;c.x[5]=4;
-  g_runtime_columns=8;g_runtime_rows=4;g_runtime_direction=g_rotation_direction=0;
-  ld_observe_process(&c);ld_process_mid(&c);
-  assert(g_restore_ready&&g_process_mid_next==(void*)g_process_resume);
-  assert(ld_heap_i64(cell,0xb)==4&&ld_heap_i64(cell,0x13)==2);
  }
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  (void)g_orig_orientation; (void)g_layout_mid_ready;

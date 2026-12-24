@@ -4,6 +4,7 @@
  * scene builder returned its actual native filter wrapper, and has not
  * yet invoked the native pushBackdropFilterWithRect FFI/clone. */
 #include "preview_scene_tree.h"
+#include "preview_heap_read_cache.h"
 #include "preview_scene_owner_sig.h"
 static void *g_orig_preview_scene_owner __attribute__((used));
 static void *g_orig_preview_scene_owner_norect __attribute__((used));
@@ -18,6 +19,7 @@ static struct ld_preview_visit_method g_preview_visit_methods[]={
 };
 struct ld_preview_scene_match {
     const struct ld_dart_context *ctx;
+    const struct ld_preview_heap *traversal_heap;
     uintptr_t target_layer,target_recipe;
     int icon_candidate,folder_candidate,icon_match,folder_match,target_found;
     struct ld_icon_bg_probe icon_probe;
@@ -25,6 +27,17 @@ struct ld_preview_scene_match {
 static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     struct ld_preview_scene_match *m=opaque;
     const struct ld_dart_context *c=m->ctx;
+    const struct ld_preview_heap *h=m->traversal_heap;
+    if(h){
+        /* Fast rejection only. A candidate must still pass the current
+         * uncached widget/render/layer/recipe and ancestry proof below. */
+        uintptr_t w=ld_preview_source_ref(h,element,0x17);
+        if(ld_preview_source_cid(h,w)!=0x21ddu)return 0;
+        uintptr_t r=ld_preview_source_ref(h,element,0x3b);
+        if(ld_preview_source_cid(h,r)!=0x17fau||ld_preview_source_ref(h,r,0x6f)!=m->target_recipe)return 0;
+        uintptr_t handle=ld_preview_source_ref(h,r,0x33);
+        if(ld_preview_source_ref(h,handle,0xb)!=m->target_layer)return 0;
+    }
     uintptr_t widget=ld_preview_diag_ref(c,element,0x17);
     if(ld_preview_diag_cid(widget)!=0x21ddu)return 0;
     uintptr_t render=ld_preview_diag_ref(c,element,0x3b);
@@ -92,6 +105,8 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
         struct ld_preview_scene_match match={.ctx=c,.target_layer=layer,.target_recipe=recipe,
             .icon_candidate=icon_candidate,.folder_candidate=folder_candidate};
         int64_t id=0;unsigned nodes=0,unsupported=0;
+        struct ld_preview_read_stats cache_stats={0};
+        uint64_t walk_us=0;
         /* Stock trace creator (if already populated) provides the exact
          * current RenderObjectElement without traversing the root. Never
          * enable tracing or trust its pointer without layer+recipe checks. */
@@ -117,7 +132,18 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
                 if(icon_candidate||folder_candidate){
                     struct ld_preview_tree tree={.heap={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap},
                         .dispatch=c->x[21],.method=g_preview_visit_methods,.methods=sizeof(g_preview_visit_methods)/sizeof(g_preview_visit_methods[0])};
+                    int timing=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED);
+                    struct timespec begin={0},end={0};
+                    if(timing)clock_gettime(CLOCK_MONOTONIC,&begin);
+                    int cached=ld_preview_read_cache_begin(ld_read_heap);
+                    if(cached){tree.heap.read=ld_preview_read_cache_read;match.traversal_heap=&tree.heap;}
                     id=ld_preview_tree_find(&tree,root,ld_preview_scene_match_element,&match);
+                    match.traversal_heap=NULL;
+                    if(cached){cache_stats=ld_preview_read_stats;ld_preview_read_cache_end();}
+                    if(timing&&clock_gettime(CLOCK_MONOTONIC,&end)==0){
+                        int64_t ns=(int64_t)(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
+                        if(ns>0)walk_us=(uint64_t)ns/1000u;
+                    }
                     nodes=tree.visited;unsupported=tree.unsupported;
                 }
             }
@@ -134,7 +160,8 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
         if(nodes&&__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)){
             static unsigned reports;
             if(ld_preview_diag_claim(&reports,1,64))
-                ld_blog("preview scene owner id=%lld nodes=%u unsupported=%u",(long long)id,nodes,unsupported);
+                ld_blog("preview scene owner id=%lld nodes=%u unsupported=%u walk_us=%llu cache_raw=%u cache_hits=%u",
+                    (long long)id,nodes,unsupported,(unsigned long long)walk_us,cache_stats.raw_reads,cache_stats.block_hits);
         }
     }
 
