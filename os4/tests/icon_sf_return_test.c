@@ -29,5 +29,17 @@ int main(void) {
     assert(ld_rf_read(&s,t+3000,screen)); /* stale completion */
     ld_rf_end(32);
     assert(!ld_rf_read(&s,t+3000,screen));
+    /* RotationHelper reported rotation=3 and size=0x0 for every
+       display publication on the actual 1383 device. */
+    const uint64_t unknown_size=4;
+    ld_rf_begin(33,2,full,home,unknown_size,t);
+    ld_rf_update(33,cur,t+3000);
+    assert(ld_rf_read_root(&s,t+3000,unknown_size,3008,1880));
+    assert(ld_rf_tail_alpha(&s)>0 && ld_rf_tail_alpha(&s)<1);
+    assert(!ld_rf_read_root(&s,t+3000,unknown_size,1880,3008)); /* rotated */
+    assert(!ld_rf_read_root(&s,t+3000,unknown_size,1504,940)); /* partial target */
+    assert(!ld_rf_read_root(&s,t+3000,unknown_size-1,3008,1880)); /* changed rotation */
+    assert(!ld_rf_read_root(&s,t+3000,unknown_size,0,0)); /* no actual extent */
+    ld_rf_end(33);
     puts("PASS icon SF return replay, scope, progress, staleness, cancellation");
 }

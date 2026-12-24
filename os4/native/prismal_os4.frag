@@ -34,7 +34,7 @@ layout(set = 0, binding = 64, std140) uniform UBO {
     vec2  uInvResolution;            // 0x80
     vec2  uScale;                    // 0x88
     uint  uUseMaskTex;               // 0x90
-    uint  p_flags;                   // 0x94 (bit0=contCorners, bit1=useBlur, bit2=showNormals, bit3=hasSharpTex)
+    uint  p_flags;                   // 0x94 (bit0=contCorners, bit1=useBlur, bit2=showNormals, bit3=hasSharpTex, bit4=inMotion, bit5=previewGrid)
     float p_fresnelReflect;          // 0x98
     float p_invariantFresnelR0;      // 0x9c
     vec2  p_invariantLightXY;        // 0xa0
@@ -49,7 +49,9 @@ layout(set = 0, binding = 64, std140) uniform UBO {
     vec4  p_backlitParams;           // 0x110 (backlitWidthPx, backlitStrength, backlitSideStart, backlitSideSpan)
     vec4  p_castShadowColor;         // 0x120 (r, g, b, a)
     vec4  p_castShadowParams;        // 0x130 (radiusPx, offsetYPx, lightFollow, _)
-    vec4  p_reserved[2];             // 0x140..0x15f
+    vec4  p_previewGrid0;            // 0x140: first center.xy, pitch.xy in unpadded parent UV
+    vec2  p_previewSize;             // 0x150: child width/height in unpadded parent UV
+    uvec2 p_previewPacked;           // 0x158: cols|(rows<<8), occupied cell mask
     int   colorSpaceConvertMode;     // 0x160
 } ubo;
 
@@ -583,7 +585,59 @@ void main() {
     if ((-sdKy) < refractionHeight) {
         dLens = circleMapRealistic(1.0 - (-min(sdKy, 0.0) / refractionHeight)) * (-ubo.p_lensRefractionPx);
     }
-    vec2 baseOffset = kyToUv * (dLens * lensDir);
+    // The large-folder preview lens shares the existing parent backdrop.
+    // One indexed occupied cell per fragment, zero additional samples, passes,
+    // texture allocations or background captures. UI supplies real geometry;
+    // the shader never manufactures grid occupancy. All coordinates exclude
+    // external shadow padding before mapping into the parent pixel domain.
+    vec2 previewBendPx = vec2(0.0);
+    float previewBody = 0.0;
+    float previewRim = 0.0;
+    float previewFacing = 0.0;
+    if ((ubo.p_flags & 32u) != 0u && !outOfUnit && opacity > 0.001) {
+        uint cols = ubo.p_previewPacked.x & 255u;
+        uint rows = (ubo.p_previewPacked.x >> 8u) & 255u;
+        vec2 pitch = ubo.p_previewGrid0.zw;
+        vec2 childSize = ubo.p_previewSize * innerSize;
+        if (cols > 0u && rows > 0u && cols <= 32u && rows <= 32u &&
+                cols * rows <= 32u && all(greaterThan(pitch, vec2(0.0))) &&
+                all(greaterThan(childSize, vec2(4.0)))) {
+            vec2 innerUV = (cKy + halfSz) / innerSize;
+            vec2 cellFloat = floor((innerUV - ubo.p_previewGrid0.xy) / pitch + 0.5);
+            // A one-cell axis has no neighbor; the child SDF clips its extent.
+            if (cols == 1u) cellFloat.x = 0.0;
+            if (rows == 1u) cellFloat.y = 0.0;
+            if (all(greaterThanEqual(cellFloat, vec2(0.0))) &&
+                    cellFloat.x < float(cols) && cellFloat.y < float(rows)) {
+                uvec2 cell = uvec2(cellFloat);
+                uint index = cell.y * cols + cell.x;
+                if ((ubo.p_previewPacked.y & (1u << index)) != 0u) {
+                    vec2 center = ubo.p_previewGrid0.xy + vec2(cell) * pitch;
+                    vec2 childPos = (innerUV - center) * innerSize;
+                    vec2 childHalf = childSize * 0.5;
+                    float childMin = min(childHalf.x, childHalf.y);
+                    float childRadius = max(1.0, childMin * 0.42);
+                    float childSd = sdLegacyRoundedRect(childPos, childHalf, childRadius);
+                    float childAA = clamp(childMin * 0.025, 0.75, 1.4);
+                    previewBody = 1.0 - smoothstep(-childAA, childAA, childSd);
+                    // Narrow meniscus just inside/outside the actual icon rim.
+                    float rimWidth = clamp(childMin * 0.065, 1.0, 3.5);
+                    previewRim = 1.0 - smoothstep(0.0, rimWidth + childAA, abs(childSd));
+                    if (previewBody > 0.001 || previewRim > 0.001) {
+                        vec2 childNormal = normalize(gradLegacyRoundedRect(childPos, childHalf, childRadius) + vec2(1e-5));
+                        float childReach = clamp(childMin * 0.36, 2.0, 18.0);
+                        float childDepth = clamp(-childSd / childReach, 0.0, 1.0);
+                        float lensCap = min(max(ubo.p_lensRefractionPx, 0.0), childMin * 0.32);
+                        previewBendPx = -childNormal * lensCap *
+                                circleMapRealistic(1.0 - childDepth) * previewBody;
+                        previewFacing = dot(childNormal, ubo.p_invariantLightXY);
+                    }
+                }
+            }
+        }
+    }
+
+    vec2 baseOffset = kyToUv * (dLens * lensDir + previewBendPx);
     vec2 uvCenter = backdropUv(screenUv, baseOffset);
     float avgDim = (glassSize.x + glassSize.y) * 0.5;
 
@@ -766,6 +820,16 @@ void main() {
     }
 
     ringShadedGlass = mix(ringShadedGlass, ubo.p_baseColor.rgb, ubo.p_baseColor.a);
+
+    // A small local body tint and directional glint on the reused texture.
+    // This is nested optical styling of the same source, not a second
+    // refraction of an already-rendered folder; alpha remains the parent's.
+    if (previewBody > 0.001 || previewRim > 0.001) {
+        float lit = clamp(0.5 + previewFacing * 0.5, 0.0, 1.0);
+        ringShadedGlass = mix(ringShadedGlass, vec3(1.0), previewBody * 0.045);
+        ringShadedGlass = mix(ringShadedGlass, vec3(0.08), previewRim * (1.0 - lit) * 0.25);
+        ringShadedGlass = mix(ringShadedGlass, vec3(1.0), previewRim * lit * 0.55);
+    }
 
     if (showNormals) {
         vec3 os4DebugNormal = normalize(mix(N, os4EdgeNormal3, os4EdgeMask));

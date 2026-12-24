@@ -147,6 +147,13 @@ static __thread struct ld_gse_draw_kind *g_ld_gse_draw_kind;
 /* Debug-only, synchronous observations owned by the current draw, not a
  * persistent UI-mode flag. A folder draw with unwrap>0/acquire=0 may have
  * been satisfied by the engine cache before AcquireGlassBlurTextures. */
+static inline int ld_gse_preview_active(void) {
+#ifdef LD_PREVIEW_LATTICE_H
+    return __atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE);
+#else
+    return 0;
+#endif
+}
 static inline void ld_gse_note_folder_filter(uintptr_t filter, int raw_scope, int32_t rate,
         unsigned window_blur, int32_t group, int from_unwrap)
 {
@@ -588,7 +595,7 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
         g_ld_gse_tls_kind = glass_kind;
         g_ld_gse_tls_kind_known = kind_known;
         (void)patched;
-        if (g_home_options.debug_logging && rec)
+        if ((g_home_options.debug_logging || ld_gse_preview_active()) && rec)
             memcpy(observed_rect, rect, sizeof observed_rect);
     }
 
@@ -596,7 +603,7 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
 #ifdef LD_ICON_SF_RENDERER_H
     draw_kind.rf_match=rf_match;
 #endif
-    if (g_home_options.debug_logging)
+    if (g_home_options.debug_logging || ld_gse_preview_active())
         memcpy(draw_kind.folder.observed_rect, observed_rect, sizeof observed_rect);
     struct ld_gse_draw_kind *previous_draw = g_ld_gse_draw_kind;
     g_ld_gse_draw_kind = &draw_kind;

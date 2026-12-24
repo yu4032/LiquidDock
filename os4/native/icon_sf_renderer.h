@@ -4,6 +4,7 @@
  * A root framebuffer render owns a bounded transient flight snapshot.
  * No native or Dart address is retained across a render invocation. */
 #include "icon_sf_return.h"
+#include "icon_sf_diagnostics.h"
 #include "icon_sf_render_policy.h"
 #include "hyper_engine_resolver.h"
 #include "sha256_region.h"
@@ -42,12 +43,22 @@ static void ld_rf_dispatch_ctor(void *self,void *context,void *target,unsigned a
         else g_rf_root_draw->canvas=(uint8_t*)self+0x1d0u;
     }
 }
+/* Report only a changed rejection reason, not every raster pass. */
+static __thread int g_rf_last_root_rejection=-1;
+static inline void ld_rf_root_note(enum ld_rf_note_code code,const char*reason) {
+    if(!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
+    if(g_rf_last_root_rejection!=(int)code) {
+        g_rf_last_root_rejection=(int)code;
+        ld_rf_note(code,reason);
+    }
+}
 static void ld_rf_render_target(void *context,void *target,void *list,
         struct ld_rf_hfa4 rect,unsigned flag,const float *matrix) {
     uintptr_t lr=(uintptr_t)__builtin_return_address(0);
     struct ld_rf_root_draw root={0};
     struct ld_rf_root_draw *prior=g_rf_root_draw;
     if (!prior && (!ld_rf_renderer_ready() || !ld_rf_source_ready() || !ld_rf_tracking())) {
+        g_rf_last_root_rejection=-1;
         g_rf_render_target_orig(context,target,list,rect,flag,matrix);
         return;
     }
@@ -56,12 +67,20 @@ static void ld_rf_render_target(void *context,void *target,void *list,
          lr==g_rf_engine_base+0xf4d2d0u)) {
         root.screen=atomic_load_explicit(&g_ld_screen_state,memory_order_acquire);
         float r[4]={rect.x,rect.y,rect.r,rect.b};
-        if (ld_rf_render_full_root(root.screen,r,matrix) &&
-            ld_rf_read(&root.flight,ld_rf_render_now(),root.screen) && root.flight.has_rect) {
+        unsigned w,h;
+        if(!ld_rf_target_extent(target,g_rf_engine_base+0xdb2860u,&w,&h))
+            ld_rf_root_note(LD_RF_ROOT_TEXTURE,"root rejected: verified texture extent unavailable");
+        else if(!ld_rf_render_full_root(root.screen,r,matrix,w,h))
+            ld_rf_root_note(LD_RF_ROOT_VIEWPORT,"root rejected: viewport, matrix, or display mismatch");
+        else if(!ld_rf_read_root(&root.flight,ld_rf_render_now(),root.screen,w,h))
+            ld_rf_root_note(LD_RF_ROOT_FLIGHT,"root rejected: fresh fullscreen return not available");
+        else {
+            g_rf_last_root_rejection=-1;
             root.valid=1;
             ld_rf_render_begin(&g_rf_root_guard,root.flight.epoch);
         }
     }
+    else if(!prior) ld_rf_root_note(LD_RF_ROOT_CALLER,"root rejected: unverified present-frame caller");
     /* Unknown/nested targets must not inherit an outer canvas. */
     g_rf_root_draw=&root;
     g_rf_render_target_orig(context,target,list,rect,flag,matrix);
@@ -131,6 +150,10 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
     if(!ld_rf_engine_hash(&eng,0xc621dc,0x5ee4,"d6c9314a0eeaa8eab4aad2617fdc71615c2983c483a279771ec023fbb4351bcd")||
        !ld_rf_engine_hash(&eng,0xc5cc9c,0x518,"a9dbc7f9680914efef0d20bda8de3577aeef191a595294fbec4050369e38f20b")||
        !ld_rf_engine_hash(&eng,0xc3c20c,0x5834,"d898880c9060e1e07fbb4831fd4736d95a067eb0dc4ab2602784fd8ff2b29de7")||
+       !ld_rf_engine_hash(&eng,0xdb2860,0xc,"555f60d5f2bd8c2d583a7065ec07d06b98fa39a0689e802817a023473f32e91d")||
+       !ld_rf_engine_hash(&eng,0xf48760,392,"e0e2d7bebc09a3629d2d9d2d63d58ef344544fc9603ab41bf399f0fc2baa3bab")||
+       !ld_rf_engine_hash(&eng,0xf4bafc,340,"3a90d2dc7e31c9d2d3688c233a5ebd0501bbdc65545a313fe18243b2636825fa")||
+       !ld_rf_engine_hash(&eng,0xf4bf4c,5304,"334066265a47c5263fc9e9cf750c0b495612c1f1e108f9914ae69d8ea13b9c55")||
        !ld_rf_engine_hash(&eng,0xc3aac8,0x64,"eef61d0fd2209cdee5a65dca0d1886ffc9d464bc6ac80a90e8331cf84fcb9b90")) {
         ld_blog("icon SF return renderer skipped: engine body mismatch");
         return;

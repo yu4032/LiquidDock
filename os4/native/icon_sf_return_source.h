@@ -3,6 +3,7 @@
 /* Exact 1383 launcher adapter. See docs/os4/sf-return-1383.md.
  * No Dart calls or retained heap addresses, no SF transactions. */
 #include "icon_sf_return.h"
+#include "icon_sf_diagnostics.h"
 #ifndef LD_RF_SOURCE_TEST
 #include "dart_heap.h"
 #endif
@@ -32,20 +33,27 @@ static int ld_rf_pp_equal(const struct ld_dart_context*c,uintptr_t value,size_t 
 static void ld_rf_claim_cb(const struct ld_dart_context*c) {
     struct ld_rf_claim cl={0};
     uintptr_t driver=0, item, argument, a[2], b[2]; unsigned char fields[72]; int64_t id,kind,x,y,container;
-    if(c->x[30]==g_rf_dart_base+0x19620e8 && ld_rf_slot(c->x[29],8,&driver) &&
-       ld_rf_obj(c,driver) && ld_rf_pp_equal(c,ld_heap_u32(driver,0x97),0x2b608) &&
-       /* Current startPop's _getItemInfo result, not driver+0xc7, which
-        is written only after _initStrategy returns. Reject all other callers. */
-       ld_rf_frame(c->x[29],a) && a[1]==g_rf_dart_base+0x1b9eab4 &&
-       ld_rf_frame(a[0],b) && b[1]==g_rf_dart_base+0x1f882c0 &&
-       ld_rf_slot(b[0],0x1a0,&item) && ld_rf_slot(a[0],0x38,&argument) &&
-       item==argument && ld_rf_obj(c,item) &&
-       ld_read_heap(item+7,fields,sizeof fields)) {
+    if(c->x[30]!=g_rf_dart_base+0x19620e8)
+        ld_rf_note(LD_RF_CLAIM_CALLER,"claim rejected: caller");
+    else if(!ld_rf_slot(c->x[29],8,&driver) || !ld_rf_obj(c,driver))
+        ld_rf_note(LD_RF_CLAIM_DRIVER,"claim rejected: driver");
+    else if(!ld_rf_pp_equal(c,ld_heap_u32(driver,0x97),0x2b608))
+        ld_rf_note(LD_RF_CLAIM_DIRECTION,"claim rejected: not return direction");
+    /* Current startPop's _getItemInfo result, not driver+0xc7, which
+       is written only after _initStrategy returns. Reject all other callers. */
+    else if(!ld_rf_frame(c->x[29],a) || a[1]!=g_rf_dart_base+0x1b9eab4 ||
+       !ld_rf_frame(a[0],b) || b[1]!=g_rf_dart_base+0x1f882c0)
+        ld_rf_note(LD_RF_CLAIM_STACK,"claim rejected: startPop strategy stack");
+    else if(!ld_rf_slot(b[0],0x1a0,&item) || !ld_rf_slot(a[0],0x38,&argument) ||
+       item!=argument || !ld_rf_obj(c,item) || !ld_read_heap(item+7,fields,sizeof fields))
+        ld_rf_note(LD_RF_CLAIM_TARGET,"claim rejected: target slot or model read");
+    else {
         memcpy(&id,fields,8); memcpy(&kind,fields+8,8); memcpy(&x,fields+24,8);
         memcpy(&y,fields+32,8); memcpy(&container,fields+64,8);
         if(id>0 && kind==0 && x==1 && y==1 && container==-100) {
             cl=(struct ld_rf_claim){(int64_t)c->x[2],id,ld_rf_clock(),atomic_load(&g_ld_screen_state),atomic_load(&g_ld_rf_live_epoch)};
-        }
+            ld_rf_note(LD_RF_CLAIM_OK,"claim accepted: ordinary workspace icon");
+        } else ld_rf_note(LD_RF_CLAIM_MODEL,"claim rejected: not ordinary workspace icon");
     }
     pthread_mutex_lock(&g_ld_rf_lock);
     ld_rf_drop_locked(); g_rf_claim=cl;
@@ -67,15 +75,27 @@ static int ld_rf_session_owner(const struct ld_dart_context*c,int64_t *owner) {
     return 1;
 }
 static void ld_rf_started_cb(const struct ld_dart_context*c) {
-    if(c->x[30]!=g_rf_dart_base+0x1f280f0 || !ld_rf_obj(c,c->x[1])) return;
+    if(c->x[30]!=g_rf_dart_base+0x1f280f0 || !ld_rf_obj(c,c->x[1])) {
+        ld_rf_note(LD_RF_START_CALLER,"start rejected: callback caller or receiver"); return;
+    }
     uintptr_t cfg=0; int64_t owner,type,session;
-    if(!ld_rf_session_owner(c,&owner) || !ld_rf_slot(c->x[29],0x60,&cfg) ||
-       !ld_rf_obj(c,cfg) || !ld_read_heap(cfg+0x8f,&type,8) || type!=2 ||
-       !ld_read_heap(c->x[1]+0xf,&session,8) || session<0) return;
+    if(!ld_rf_session_owner(c,&owner)) {
+        ld_rf_note(LD_RF_START_OWNER,"start rejected: session owner stack"); return;
+    }
+    if(!ld_rf_slot(c->x[29],0x60,&cfg) || !ld_rf_obj(c,cfg) ||
+       !ld_read_heap(cfg+0x8f,&type,8)) {
+        ld_rf_note(LD_RF_START_CONFIG,"start rejected: config"); return;
+    }
+    if(type!=2) { ld_rf_note(LD_RF_START_TYPE,"start rejected: not return type"); return; }
+    if(!ld_read_heap(c->x[1]+0xf,&session,8) || session<0) {
+        ld_rf_note(LD_RF_START_SESSION,"start rejected: native session"); return;
+    }
     uintptr_t p; double value[4][2];
     for(int i=0;i<4;i++) {
         p=ld_heap_pointer(c,cfg,0xf+(unsigned)i*4u);
-        if(!ld_rf_obj(c,p)||!ld_read_heap(p+7,value[i],16)) return;
+        if(!ld_rf_obj(c,p)||!ld_read_heap(p+7,value[i],16)) {
+            ld_rf_note(LD_RF_START_SPRINGS,"start rejected: spring endpoints"); return;
+        }
     }
     uint64_t t=ld_rf_clock(),screen=atomic_load(&g_ld_screen_state);
     pthread_mutex_lock(&g_ld_rf_lock);
@@ -85,25 +105,45 @@ static void ld_rf_started_cb(const struct ld_dart_context*c) {
     if(match) g_rf_claim=(struct ld_rf_claim){0};
     if(match) ld_rf_begin_locked(session,2,(struct ld_rf_rect){value[0][0],value[1][0],value[2][0],value[3][0]},
                           (struct ld_rf_rect){value[0][1],value[1][1],value[2][1],value[3][1]},screen,t);
+    int accepted=match&&ld_rf_tracking();
     pthread_mutex_unlock(&g_ld_rf_lock);
+    if(!match) ld_rf_note(LD_RF_START_CLAIM,"start rejected: claim owner, age, or display");
+    else if(!accepted) ld_rf_note(LD_RF_START_GEOMETRY,"start rejected: geometry or rotation");
+    else if(!(screen>>16)) ld_rf_note(LD_RF_START_PENDING,"start accepted: pending verified root extent");
+    else ld_rf_note(LD_RF_START_OK,"start accepted: known display extent");
 }
 static void ld_rf_sample_cb(const struct ld_dart_context*c) {
-    if(!ld_rf_tracking() || c->x[30]!=g_rf_dart_base+0x196b5c8) return;
+    if(!ld_rf_tracking()) return;
+    if(c->x[30]!=g_rf_dart_base+0x196b5c8) {
+        ld_rf_note(LD_RF_RECT_CALLER,"rect rejected: caller"); return;
+    }
     uintptr_t self=0; int64_t id; double raw[7];
     if(!ld_rf_slot(c->x[29],8,&self)||!ld_rf_obj(c,self)||!ld_read_heap(self+0xf,&id,8)||
-       !ld_rf_obj(c,c->x[2])||!ld_read_heap(c->x[2]+0x13,raw,sizeof raw)) return;
-    ld_rf_update(id,(struct ld_rf_rect){raw[0],raw[2],raw[4],raw[6]},ld_rf_clock());
+       !ld_rf_obj(c,c->x[2])||!ld_read_heap(c->x[2]+0x13,raw,sizeof raw)) {
+        ld_rf_note(LD_RF_RECT_DATA,"rect rejected: receiver or values"); return;
+    }
+    int event=ld_rf_update(id,(struct ld_rf_rect){raw[0],raw[2],raw[4],raw[6]},ld_rf_clock());
+    if(event==1) ld_rf_note(LD_RF_RECT_FIRST,"rect accepted: first actual sample");
+    else if(event==-1) ld_rf_note(LD_RF_RECT_INVALID,"end: invalid or expired sample");
 }
 static void ld_rf_clear_cb(const struct ld_dart_context*c) {
     (void)c;
-    if(ld_rf_tracking()) ld_rf_end(-1);
+    if(ld_rf_tracking() && ld_rf_end(-1)) ld_rf_note(LD_RF_END_RESET,"end: reset");
 }
+#ifndef LD_RF_SOURCE_TEST
+static void ld_rf_cancel_cb(const struct ld_dart_context*c) {
+    (void)c; if(ld_rf_tracking() && ld_rf_end(-1)) ld_rf_note(LD_RF_END_CANCEL,"end: cancel");
+}
+static void ld_rf_offset_cb(const struct ld_dart_context*c) {
+    (void)c; if(ld_rf_tracking() && ld_rf_end(-1)) ld_rf_note(LD_RF_END_OFFSET,"end: target adjustment");
+}
+#endif
 static void ld_rf_status_cb(const struct ld_dart_context*c) {
     if(!ld_rf_tracking() || !ld_rf_obj(c,c->x[1])) return;
     int64_t id;
     if(ld_read_heap(c->x[1]+0xf,&id,8) && id>=0 && id==(int64_t)c->x[3] &&
        !ld_rf_pp_equal(c,c->x[2],0x2b658) && !ld_rf_pp_equal(c,c->x[2],0x2b660))
-        ld_rf_end(id);
+        if(ld_rf_end(id)) ld_rf_note(LD_RF_END_STATUS,"end: matching terminal state");
 }
 #ifndef LD_RF_SOURCE_TEST
 /* The generic observer preserves integer NZCV and SIMD registers. Preserve
@@ -129,8 +169,8 @@ LD_RF_OBS(success,ld_rf_started_cb)
 LD_RF_OBS(rect,ld_rf_sample_cb)
 LD_RF_OBS(status,ld_rf_status_cb)
 LD_RF_OBS(reset,ld_rf_clear_cb)
-LD_RF_OBS(cancel,ld_rf_clear_cb)
-LD_RF_OBS(offset,ld_rf_clear_cb)
+LD_RF_OBS(cancel,ld_rf_cancel_cb)
+LD_RF_OBS(offset,ld_rf_offset_cb)
 #undef LD_RF_OBS
 
 static int ld_rf_digest_equal(const unsigned char d[32],const char *hex) {

@@ -330,6 +330,9 @@ static void ld_fsp_enter_load(struct ld_ws_ctx *c)
             if (mcid && !g_fsp_model_cid) g_fsp_model_cid = mcid;
 
             int64_t fid = ld_heap_i64(model, g_ld_off.item_id);
+#ifdef LD_PREVIEW_LATTICE_H
+            ld_preview_lattice_reset(fid);
+#endif
             int64_t sx = ld_heap_i64(model, g_ld_off.item_span_x);
             int64_t sy = ld_heap_i64(model, g_ld_off.item_span_y);
             int64_t cx = ld_heap_i64(model, g_ld_off.item_cell_x);

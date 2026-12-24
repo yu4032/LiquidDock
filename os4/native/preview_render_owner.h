@@ -9,7 +9,9 @@ static void *g_orig_preview_render_owner __attribute__((used));
 static uintptr_t g_owner_return;
 static int g_owner_attempted;
 __attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context *c) {
-    if(c->x[30]!=g_owner_return || !__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
+    if(c->x[30]!=g_owner_return ||
+        (!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
+         !__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))) return;
     const uintptr_t element=c->x[2], widget=c->x[1];
     if (ld_preview_diag_ref(c,element,0x17)!=widget) return;
     uintptr_t glass_el=ld_preview_diag_ref(c,element,7);
@@ -49,12 +51,13 @@ __attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context
     static unsigned reports;
     static __thread struct ld_preview_diag_seen seen[LD_PREVIEW_DIAG_SEEN_MAX];
     struct ld_preview_diag_sample s={.id=id,.sx=sx,.sy=sy,.index=status,.status=status};
-    if(ld_preview_diag_new_sample(seen,&s) && ld_preview_diag_claim(&reports,1,80))
+    if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) && ld_preview_diag_new_sample(seen,&s) && ld_preview_diag_claim(&reports,1,80))
         LD_PREVIEW_RECORD("preview owner render id=%lld span=%lldx%lld status=%u", (long long)id,(long long)sx,(long long)sy,status);
 }
 LD_DART_OBSERVER(repl_preview_render_owner,ld_preview_render_owner,g_orig_preview_render_owner)
 static void ld_preview_owner_install(const struct native_api *api, const ld_lib_info *lib) {
-    if (g_owner_attempted || !__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
+    if (g_owner_attempted || (!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
+         !__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))) return;
     g_owner_attempted=1;
     uintptr_t site=0,caller=0;
     for(size_t i=0;i<sizeof(ld_owner_sig)/sizeof(ld_owner_sig[0]);i++) {

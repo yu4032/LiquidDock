@@ -2,6 +2,7 @@
 #define LD_ICON_SF_RENDER_POLICY_H
 #include <stdint.h>
 #include <math.h>
+#include <string.h>
 
 /* Root framebuffer pixels only. Refuse projected, rotated, skewed and mirrored
  * clip transforms rather than fitting a guessed bounding box. */
@@ -36,9 +37,34 @@ static inline int ld_rf_render_match(struct ld_rf_render_rect r,
     return fabs(r.cx-t.cx)<=center && fabs(r.cy-t.cy)<=center &&
            fabs(r.w-t.w)<=t.w*.25 && fabs(r.h-t.h)<=t.h*.25;
 }
-static inline int ld_rf_render_full_root(uint64_t screen,const float rect[4],const float m[16]) {
-    unsigned rot=screen&0xffu,w=(screen>>16)&0xffffu,h=(screen>>32)&0xffffu;
-    if (!w || !h || rot<1 || rot>4 || !rect || !m) return 0;
+/* 1383 RenderToTarget reads target+0x38 (present color attachment), then
+ * texture pointer at target+0 and the vtable+0x28 GetSize() slot. Both
+ * TextureGLES/VK implement this leaf as ldp x8,x1,[x0,#0x20];mov x0,x8;ret.
+ * After verifying the leaf address in the live vtable, read the exact same
+ * immutable dimensions; never invoke C++ methods or retain texture pointers. */
+static inline int ld_rf_target_extent(const void *target,uintptr_t getsize,
+                                       unsigned *w,unsigned *h) {
+    if(!target || !getsize || ((uintptr_t)target&7u)) return 0;
+    const unsigned char *t=target;
+    uintptr_t texture=0,vtable=0,fn=0;
+    if(t[0x38]!=1) return 0;
+    memcpy(&texture,t,sizeof texture);
+    if(texture<4096 || (texture&7u)) return 0;
+    memcpy(&vtable,(const void*)texture,sizeof vtable);
+    if(vtable<4096 || (vtable&7u)) return 0;
+    memcpy(&fn,(const void*)(vtable+0x28),sizeof fn);
+    if(fn!=getsize) return 0;
+    int64_t size[2];
+    memcpy(size,(const void*)(texture+0x20),sizeof size);
+    if(size[0]<=0 || size[0]>65535 || size[1]<=0 || size[1]>65535) return 0;
+    *w=(unsigned)size[0]; *h=(unsigned)size[1];
+    return 1;
+}
+static inline int ld_rf_render_full_root(uint64_t screen,const float rect[4],const float m[16],
+                                        unsigned w,unsigned h) {
+    unsigned rot=screen&0xffu,fw=(screen>>16)&0xffffu,fh=(screen>>32)&0xffffu;
+    if (!w || !h || w>65535u || h>65535u || rot<1 || rot>4 || !rect || !m ||
+        ((fw||fh) && (fw!=w || fh!=h))) return 0;
     if (rect[0]!=0 || rect[1]!=0 || rect[2]!=(float)w || rect[3]!=(float)h) return 0;
     for(unsigned i=0;i<16;i++) if(m[i]!=(i%5==0?1.0f:0.0f)) return 0;
     return 1;

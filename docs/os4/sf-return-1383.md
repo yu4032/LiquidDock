@@ -27,7 +27,12 @@ vendor's separate icon bitmap layer, force a local Flutter flight, or claim a de
 * SfAnimParamsBuilder.build writes the four SfAnimSingleParam references at +0xf/+0x13/+0x17/+0x1b.
   _single forwards its two doubles as +7/+0xf. These are center X/Y, width, height in display pixels
   **after** the builder's rotation conversion. The type stored at +0x8f must be 2, not open 1.
-  Only near-fullscreen sources and an onscreen square destination are currently admitted.
+  Only near-fullscreen sources and an onscreen square destination are admitted by the renderer.
+  Framework screen size was zero throughout the device log after the original fix, so a verified
+  source can now retain pending geometry with a known rotation but unavailable dimensions.
+  That does not authorize fading: each root render must attest its actual texture extent and
+  compare the viewport, identity transform, fullscreen start and onscreen end against it.
+  No previous render dimensions are cached, and no guessed source dimensions are substituted.
 * AnimStatusParam.fromFrb is observed only from the accepted branch of _handleParamsEvent (return
   address 0x196b5c8). That caller's frame[-8] is the current SfAnim receiver; its session ID
   must match. Only raw center X/Y and width/height from +0x13/+0x23/+0x33/+0x43 are consumed.
@@ -39,3 +44,22 @@ vendor's separate icon bitmap layer, force a local Flutter flight, or claim a de
 The host suite covers the open/return width series seen on device and builds synthetic, bounded
 Dart stacks for both ownership paths. These checks do not prove the destination is drawn by Flutter
 before SurfaceFlinger releases its icon layer.
+
+## Root texture extent (1383)
+
+The exact RenderToTarget body (0xc621dc) at 0xc62268..0xc62288 checks the color attachment
+present byte at target+0x38, loads its texture at target+0 and calls vtable+0x28. TextureGLES
+and TextureVK share the attested GetSize leaf at 0xdb2860 (ldp x8,x1,[x0,#0x20]; mov x0,x8;
+ret), so the adapter verifies the live function pointer and copies those two int64 dimensions
+from the in-flight texture. It never calls an arbitrary vtable function. The three full
+GPUSurfaceGL/Vulkan AcquireFrame callback bodies are attested, not just their BL instructions.
+The viewport must equal the texture extent and the matrix must be identity. If the framework
+does provide a size, it must agree. The same launcher rotation publication must still be
+current at UBO application. A missing or partial root texture never authorizes a fade.
+
+When diagnostic logging is enabled, bounded process-lifetime stage breadcrumbs distinguish
+claim direction/stack/model rejection, start ownership/config/session rejection, first accepted
+actual rect, explicit termination and root texture/viewport/fresh-return rejection. They contain
+no item names, IDs, heap addresses or per-frame coordinates; repeated root rejects of the same
+reason are suppressed. The source still observes only real vendor callbacks; diagnostic logging
+does not modify any eligibility, geometry, progress or SF behavior.

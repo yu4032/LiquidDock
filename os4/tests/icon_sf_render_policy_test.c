@@ -17,11 +17,23 @@ int main(void) {
     m[15]=1;rect[2]=NAN;assert(!ld_rf_render_transform(rect,m,&r));
     uint64_t screen=UINT64_C(1880)<<32|UINT64_C(3008)<<16|1;
     assert(ld_rf_render_full_root(screen,(float[]){0,0,3008,1880},
-        (float[]){1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1}));
+        (float[]){1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},3008,1880));
     assert(!ld_rf_render_full_root(screen,(float[]){1,0,3008,1880},
-        (float[]){1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1}));
+        (float[]){1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},3008,1880));
     assert(!ld_rf_render_full_root(screen,(float[]){0,0,3008,1880},
-        (float[]){1,0,0,0,0,1,0,0,0,0,1,0,1,0,0,1}));
+        (float[]){1,0,0,0,0,1,0,0,0,0,1,0,1,0,0,1},3008,1880));
+    float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    assert(ld_rf_render_full_root(4,(float[]){0,0,3008,1880},identity,3008,1880));
+    assert(!ld_rf_render_full_root(4,(float[]){0,0,3008,1880},identity,1880,3008));
+    assert(!ld_rf_render_full_root(0,(float[]){0,0,3008,1880},identity,3008,1880));
+    uintptr_t target_memory[8]={0},texture[6]={0},vtable[6]={0};
+    target_memory[0]=(uintptr_t)texture;
+    ((unsigned char*)target_memory)[0x38]=1;
+    texture[0]=(uintptr_t)vtable; texture[4]=3008;texture[5]=1880;vtable[5]=0x100000;
+    unsigned w,h;
+    assert(ld_rf_target_extent(target_memory,0x100000,&w,&h)&&w==3008&&h==1880);
+    assert(!ld_rf_target_extent(target_memory,0x100001,&w,&h));
+    texture[4]=0;assert(!ld_rf_target_extent(target_memory,0x100000,&w,&h));
     struct ld_rf_render_guard g={0};
     ld_rf_render_begin(&g,8); assert(ld_rf_render_candidate(&g)); assert(!ld_rf_render_candidate(&g));
     ld_rf_render_end(&g);ld_rf_render_begin(&g,8);assert(!ld_rf_render_candidate(&g));

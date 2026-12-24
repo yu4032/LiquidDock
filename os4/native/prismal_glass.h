@@ -956,6 +956,54 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
             ld_write_f32(ubo, 0x7cu, cur_alpha * ld_clampf(fade_a, 0.0f, 1.0f));
         }
     }
+#if defined(LD_PREVIEW_LATTICE_H) && defined(LD_GLASS_SUPERELLIPSE_H)
+    /* A real linked parent draw and a complete current occupied child
+     * lattice are necessary. The grid is a uniform extension to this
+     * parent's existing pass, never a second capture or a child filter. */
+    if (ld_gse_preview_active() && g_home_options.glass_enabled &&
+        g_home_options.glass_icons && g_home_options.large_folder_glass &&
+        !is_small_icon && kind==LD_GLASS_KIND_LARGE_FOLDER) {
+        const struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+        if (draw && draw->known && draw->kind==LD_GLASS_KIND_LARGE_FOLDER &&
+            draw->folder.seen && draw->folder.model>0) {
+            const float *rect=draw->folder.observed_rect;
+            float rw=rect[2]-rect[0],rh=rect[3]-rect[1];
+            int moving=0;
+#ifdef LD_FOLDER_SWIPE_PAGE_H
+            uint64_t until=__atomic_load_n(&g_fsp_clip_until_ms,__ATOMIC_ACQUIRE);
+            moving=until && __atomic_load_n(&g_fsp_clip_folder_id,__ATOMIC_RELAXED)==draw->folder.model &&
+                ld_fsp_now_ms()<=until;
+#endif
+            struct ld_preview_lattice l;
+            int status=0;
+            if (moving) status=1;
+            else if (!(isfinite(rw)&&isfinite(rh)&&rw>1.f&&rh>1.f&&
+                       eff_gx>1.f&&eff_gy>1.f&&
+                       fabsf(eff_gx*rh-eff_gy*rw)<=.035f*eff_gy*rw)) status=2;
+            else if (!ld_preview_lattice_get(draw->folder.model,rw,rh,&l)) status=3;
+            else {
+                _Static_assert(sizeof(struct ld_preview_lattice)==32u,"Preview UBO ABI");
+                memcpy(ubo+0x140u,&l,sizeof l);
+                flags|=32u;
+                status=4;
+            }
+            if (g_home_options.debug_logging) {
+                static __thread int64_t last_model[8];
+                static __thread int last_status[8];
+                static unsigned reports;
+                unsigned i=(unsigned)draw->folder.model&7u;
+                if ((last_model[i]!=draw->folder.model || last_status[i]!=status) &&
+                    __atomic_load_n(&reports,__ATOMIC_RELAXED)<64u) {
+                    last_model[i]=draw->folder.model;last_status[i]=status;
+                    if (__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<64u)
+                        ld_blog("preview grid UBO model=%lld status=%d cells=%u mask=%08x",
+                            (long long)draw->folder.model,status,status==4?l.dims:0,
+                            status==4?l.mask:0);
+                }
+            }
+        }
+    }
+#endif
     ld_write_u32(ubo, 0x94u, flags);
     memcpy(ubo + 0x98u, b->blk3, sizeof b->blk3);
     ld_write_f32(ubo, 0xacu, orig_edge_px);

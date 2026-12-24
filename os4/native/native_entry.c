@@ -51,6 +51,7 @@ static volatile int g_count_cols,g_count_rows;
 static struct ld_grid_conf g_home_options;
 #include "icon_sf_renderer.h"
 /* Folder capture tracing reads the published native settings. */
+#include "preview_lattice.h"
 #include "glass_superellipse.h"
 static double ld_ws_icon_ratio(int *out_pct);
 #include "divider_paint.h"
@@ -187,6 +188,7 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "glass_filter_fingerprints.h"
 #include "glass_filter_hook.h"
 #include "preview_render_owner.h"
+#include "preview_lattice_bridge.h"
 #include "glass_scope.h"
 static void *g_orig_home_pipeline __attribute__((used));
 __attribute__((used)) static void ld_post_home_pipeline(struct ld_ws_ctx *ws)
@@ -665,6 +667,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_rotation_provider_install(api, &lib);
     ld_install_mirror_shortcut(api, &lib);
     /* Retry independent rendering/feature modules on every entry regardless of g_installed. */
+    ld_preview_lattice_install(api,&lib);
     ld_preview_owner_install(api,&lib);
     ld_preview_diag_install(api,&lib);
     ld_folder_grid_install(api,&lib,g_home_options.folder_grid_cols,g_home_options.folder_grid_rows);

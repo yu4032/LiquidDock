@@ -9,6 +9,7 @@ static void ld_blog(const char *fmt, ...) { (void)fmt; }
 static struct ld_grid_conf g_home_options;
 static unsigned g_ld_conf_inotify_active, g_ld_conf_inotify_gen, g_dock_size_dirty;
 static int g_icon_glass_radius_installed;
+#include "preview_lattice.h"
 #include "glass_superellipse.h"
 #include "prismal_glass.h"
 
@@ -201,7 +202,42 @@ static void test_component_edge_render(void) {
 }
 
 
+/* This uses the production UBO write path with a verified model/clip and
+ * encoded occupied cells, not a synthetic renderer texture. */
+static void test_preview_grid_ubo(void) {
+    struct ld_prismal_options o;
+    struct ld_prismal_baked_ubo baked;
+    ld_prismal_options_defaults(&o);
+    ld_prismal_bake_ubo(&baked,&o,3.0f);
+    g_home_options.glass_enabled=1;g_home_options.glass_icons=1;
+    g_home_options.large_folder_glass=1;g_preview_lattice_enabled=1;
+    g_preview_lattice_direction=1;
+    unsigned slot=ld_preview_slot(17);
+    struct ld_preview_lattice l={{.15f,.30f},{.3f,.4f},{.1f,.2f},3u|(2u<<8),0x25u};
+    g_preview_views[slot].id=17;g_preview_views[slot].fw=393.0;g_preview_views[slot].fh=170.0;
+    g_preview_encoded[slot][0]=l;g_preview_encoded_ok[slot][0]=1;
+    struct ld_gse_draw_kind draw={.kind=LD_GLASS_KIND_LARGE_FOLDER,.known=1};
+    draw.folder.seen=1;draw.folder.model=17;
+    draw.folder.observed_rect[2]=393;draw.folder.observed_rect[3]=170;
+    g_ld_gse_draw_kind=&draw;
+    uint8_t ubo[0x180]={0}; uint32_t flags;
+    ld_write_vec3(ubo,0x10u,1179,510,30);
+    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4);assert(flags&32u);
+    assert(!memcmp(ubo+0x140,&l,32));
+    /* A different geometry/model or another component must not reuse a grid. */
+    draw.folder.model=18;
+    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4);assert(!(flags&32u));
+    draw.folder.model=17;
+    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_WIDGET,1,0);
+    memcpy(&flags,ubo+0x94,4);assert(!(flags&32u));
+    g_ld_gse_draw_kind=NULL;g_preview_lattice_enabled=0;
+    g_home_options.glass_enabled=0;g_home_options.glass_icons=0;g_home_options.large_folder_glass=0;
+}
+
 int main(void) {
+    test_preview_grid_ubo();
     (void)ld_glass_superellipse_install;
     (void)ld_soft_glass_corner_install;
     (void)ld_soft_glass_se_install;

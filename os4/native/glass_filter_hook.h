@@ -74,7 +74,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     ld_gse_set_filter_popup(scope == LD_GLASS_SCOPE_POPUP);
     if (scope == LD_GLASS_SCOPE_GLOBAL)
         scope = ld_prismal_scope_for_kind(g_ld_gse_tls_kind);
-    if (g_home_options.debug_logging && scope == LD_GLASS_SCOPE_LARGE_FOLDER) {
+    if ((g_home_options.debug_logging || ld_gse_preview_active()) && scope == LD_GLASS_SCOPE_LARGE_FOLDER) {
         int32_t rate, group;
         memcpy(&rate, (const uint8_t *)obj + 0x34u, sizeof rate);
         memcpy(&group, (const uint8_t *)obj + 0x12cu, sizeof group);
