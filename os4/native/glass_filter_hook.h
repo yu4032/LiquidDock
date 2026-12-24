@@ -152,16 +152,21 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
             __atomic_load_n(&g_preview_diag_ready, __ATOMIC_ACQUIRE) &&
             __atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
             static unsigned preview_acquires;
-            if (ld_preview_diag_claim(&preview_acquires, 1, 128)) {
+            if (__atomic_load_n(&preview_acquires,__ATOMIC_RELAXED)<128u) {
                 int32_t group = 0, rate = 0;
                 memcpy(&group, (const uint8_t *)filter + 0x12cu, sizeof group);
                 memcpy(&rate, (const uint8_t *)filter + 0x34u, sizeof rate);
                 uintptr_t lr = (uintptr_t)__builtin_return_address(0);
                 uintptr_t off = g_glass_eng_base && lr >= g_glass_eng_base &&
                     lr - g_glass_eng_base < 0x4000000u ? lr - g_glass_eng_base : 0;
-                LOGI("preview diag folder-acquire scope=%d native_lr_off=0x%lx effective_rate=%d group=%d model_id=unlinked",
-                     ld_glass_filter_scope_lookup((uintptr_t)filter),
-                     (unsigned long)off, rate, group);
+                int scope=ld_glass_filter_scope_lookup((uintptr_t)filter);
+                struct ld_preview_diag_sample sample={.id=group,.index=(int64_t)off,
+                    .sx=scope,.sy=rate,.status=LD_PREVIEW_OK};
+                static __thread struct ld_preview_diag_seen seen[LD_PREVIEW_DIAG_SEEN_MAX];
+                if (ld_preview_diag_new_sample(seen,&sample) &&
+                    ld_preview_diag_claim(&preview_acquires,1,128))
+                    LOGI("preview diag folder-acquire scope=%d native_lr_off=0x%lx effective_rate=%d group=%d model_id=unlinked",
+                         scope,(unsigned long)off,rate,group);
             }
         }
 #endif

@@ -126,6 +126,50 @@ static void test_fade_work_is_scoped(void) {
     }
 }
 
+/* Opt-in observation has no authority over the actual fade calculation.
+ * Identical controlled detector state yields the same UBO bytes off and on. */
+static void test_fade_probe_does_not_change_output(void) {
+    struct ld_prismal_options o;
+    uint8_t reference[sizeof draw_ubo];
+    ld_prismal_options_defaults(&o);
+    o.icon_return_fade=1;
+    ld_prismal_publish_scoped_opts(&o,NULL);
+    g_prismal_glass_active=1;
+    g_fn_devbuf_get_contents=map_ubo;
+    g_orig_bind_ubo=bind_ok;
+    g_tls_is_small_icon=1;
+    for (unsigned probe=0;probe<=1;++probe) {
+        memset(&g_rf_diag_bucket,0,sizeof g_rf_diag_bucket);
+        __atomic_store_n(&g_rf_diag_active,probe,__ATOMIC_RELEASE);
+        g_tls_fade_frame_ns=1000000000LL;
+        g_tls_close_fade_start_ns=1000000000LL;
+        g_tls_fade_armed_until_ns=0;
+        g_tls_fade_consec_frames=0;
+        g_tls_cur_icon_n=g_tls_prev_icon_n=0;
+        g_tls_icon_scale=0.8f;
+        for (int i=0;i<LD_ICON_FADE_MAX;++i) g_tls_icon_fades[i].active=0;
+        memset(draw_ubo,0,sizeof draw_ubo);
+        ld_write_vec3(draw_ubo,0x10u,160.0f,160.0f,30.0f);
+        ld_write_f32(draw_ubo,0x7cu,0.75f);
+        bind_test_ubo();
+        assert(read_f32(draw_ubo,0x7cu)==0.0f);
+        if (!probe) {
+            memcpy(reference,draw_ubo,sizeof reference);
+            assert(g_rf_diag_bucket.binds==0);
+        } else {
+            assert(!memcmp(reference,draw_ubo,sizeof reference));
+            assert(g_rf_diag_bucket.small_binds==1 && g_rf_diag_bucket.enabled_small_binds==1);
+            assert(g_rf_diag_bucket.decisions==1 && g_rf_diag_bucket.fade_below_one==1);
+            assert(g_rf_diag_bucket.alpha_changed==1 && g_rf_diag_bucket.min_alpha_before==0.75f &&
+                   g_rf_diag_bucket.min_alpha_after==0.0f);
+        }
+    }
+    __atomic_store_n(&g_rf_diag_active,0u,__ATOMIC_RELEASE);
+    g_tls_is_small_icon=0;
+    g_tls_close_fade_start_ns=0;
+    g_tls_fade_frame_ns=0;
+}
+
 static void test_reload_during_render(void) {
     _Alignas(16) uint8_t contents[0x200] = {0};
     struct ld_prismal_options o;
@@ -331,6 +375,7 @@ int main(void) {
     (void)ld_prismal_glass_install;
     (void)ld_prismal_current_blur_px;
     test_fade_work_is_scoped();
+    test_fade_probe_does_not_change_output();
     test_reload_during_render();
     puts("PASS prismal_glass_test");
     return 0;

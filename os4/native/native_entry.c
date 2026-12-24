@@ -326,6 +326,32 @@ static void update_layout_ready(void) {
 #include "icon_materials_install.h"
 #include "madvise_guard.h"
 
+/* This is called under the existing install lock, including after the engine
+ * arrives. Its independent outcome explains missing native/parent events. */
+static void ld_preview_diag_report_hooks(void)
+{
+    if (!__atomic_load_n(&g_preview_diag_ready,__ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
+    unsigned mask= (!!g_home_options.glass_enabled) |
+        ((!!g_home_options.soft_glass_enabled)<<1) |
+        ((!!g_home_options.large_folder_glass)<<2) |
+        ((!!g_glass_scope_installed)<<3) |
+        ((g_orig_folder_light_gate!=NULL &&
+          g_scope_folder_light_start==g_preview_diag_parent_site)<<4) |
+        ((g_orig_unwrap_glass!=NULL)<<5) |
+        ((g_orig_acquire_blur!=NULL)<<6) |
+        ((g_ld_gse_orig_dhm!=NULL)<<7) |
+        ((!!__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))<<8);
+    static unsigned prev=~0u,reports;
+    if (mask==prev || reports>=8u) return;
+    prev=mask;
+    ++reports;
+    LOGI("preview diag hook-status glass=%u soft=%u folder_glass=%u scope=%u light_gate_exact=%u unwrap=%u acquire=%u draw=%u prismal=%u",
+        (mask>>0)&1u,(mask>>1)&1u,(mask>>2)&1u,(mask>>3)&1u,(mask>>4)&1u,
+        (mask>>5)&1u,(mask>>6)&1u,(mask>>7)&1u,(mask>>8)&1u);
+}
+
+
 /* Track the original verified process-screen body, not its patched prologue.
  * Accessed only while g_install_lock is held. */
 static uintptr_t g_layout_process_target;
@@ -566,6 +592,8 @@ static void install_layout_observers(const struct native_api *api, ld_lib_info *
     }
 }
 
+#include "sf_probe.h"
+
 static void install_grid_hook_unlocked(const struct native_api *api)
 {
     if (!api || !api->hook) return;
@@ -679,6 +707,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                                   (float)g_home_options.prismal.widget_corner,
                                   (float)g_home_options.prismal.small_folder_corner);
     ld_glass_filter_hook_install(api);
+    ld_preview_diag_report_hooks();
     ld_he_release_debugdata_cache();
     ld_home_margins_install(api,&lib);
     ld_folder_layout_sync_install(api,&lib);
@@ -1018,6 +1047,11 @@ static void install_grid_hook(const struct native_api *api) {
             || g_home_options.shortcut_popup_dark_mode
             || ld_hm_has_any_offsets()))
         install_grid_hook_unlocked(api);
+    /* Diagnostic installs after normal feature hooks; full-body verification
+     * refuses any already-patched target. Existing stale APK policy applies. */
+    if (app_loaded && (!g_home_options.launcher_apk_path[0] || !divider_lib.apk_path[0] ||
+            !strcmp(g_home_options.launcher_apk_path, divider_lib.apk_path)))
+        ld_sf_probe_install(api, &divider_lib);
     if (app_loaded) ld_write_hook_status();
     ld_rust_release_debugdata_cache();
     if((g_installed || g_os4_glass_installed || g_hm_cc_orig != NULL) && !g_trace_started) {
@@ -1056,6 +1090,7 @@ static void on_library_loaded(const char *name, void *handle)
                                           (float)g_home_options.prismal.widget_corner,
                                           (float)g_home_options.prismal.small_folder_corner);
             ld_glass_filter_hook_install(g_api);
+            ld_preview_diag_report_hooks();
             ld_he_release_debugdata_cache();
             ld_write_hook_status(); /* engine may load after libapp; refresh capability */
             pthread_mutex_unlock(&g_install_lock);

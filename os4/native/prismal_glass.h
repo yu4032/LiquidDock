@@ -25,6 +25,7 @@
 #include "bootlog.h"
 #include "grid_conf.h"
 #include "glass_sampling_policy.h"
+#include "sf_fade_trace.h"
 #include "hyper_engine_resolver.h"
 #include "native_api.h"
 #include "prismal_os4_spv.h"
@@ -300,6 +301,16 @@ static __thread int g_tls_fade_consec_frames;
 static __thread int g_tls_fade_new_this_frame;
 static __thread int g_tls_fade_scroll_detected;
 static __thread float g_tls_icon_scale = 1.0f;
+
+/* Read-only diagnostics follow actual render/bind invocation time independently
+ * of the existing inferred frame clock and pass-pointer heuristic. */
+static inline struct ld_rf_sample *ld_prismal_fade_trace_touch(void)
+{
+    return ld_rf_trace_touch(g_tls_fade_frame_ns,g_tls_fade_armed_until_ns,
+        g_tls_close_fade_start_ns,g_tls_fade_consec_frames,g_tls_prev_icon_n,
+        g_tls_fade_new_this_frame,g_tls_fade_scroll_detected);
+}
+
 
 static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns)
 {
@@ -942,9 +953,14 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
     ld_write_f32(ubo, 0x4cu, lens_px);
 
     if (is_small_icon && b->icon_return_fade) {
+        int trace_decision=ld_rf_trace_active() && g_rf_diag_bucket.first_ns!=0;
+        int was_armed=trace_decision && g_tls_fade_frame_ns>0 &&
+            g_tls_fade_frame_ns<=g_tls_fade_armed_until_ns;
         float fade_a = ld_prismal_icon_return_fade(
             g_tls_ubo_orig_ox + g_tls_entity_tx,
             g_tls_ubo_orig_oy + g_tls_entity_ty);
+        if (trace_decision)
+            ld_rf_decision(&g_rf_diag_bucket,fade_a,was_armed,g_tls_close_fade_start_ns>0);
         if (fade_a < 0.999f) {
             float cur_alpha = 1.0f;
             memcpy(&cur_alpha, ubo + 0x7cu, sizeof cur_alpha);
@@ -1360,6 +1376,12 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
         } else {
             g_tls_icon_scale = 1.0f;
         }
+        if (ld_rf_trace_active()) {
+            struct ld_rf_sample *trace=ld_prismal_fade_trace_touch();
+            if (trace) ld_rf_render(trace,g_tls_is_small_icon,material->icon_return_fade,
+                g_tls_render_scope,g_tls_render_kind_known && g_tls_render_scope==LD_GLASS_SCOPE_ICON,
+                g_tls_icon_scale);
+        }
         float pad_dp = material->pad_dp;
         int icon_scope = g_tls_render_kind_known && g_tls_render_scope == LD_GLASS_SCOPE_ICON;
         if (icon_scope) pad_dp = material->icon_shadow_pad_dp;
@@ -1693,7 +1715,26 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
                             gx, gy, gz, ix, iy, sx, sy, um, cs, density, sharp, baked->blur_dp);
                 }
 
+                struct ld_rf_sample *fade_trace=ld_rf_trace_active()
+                    ? ld_prismal_fade_trace_touch() : NULL;
+                float alpha_before=0.0f;
+                if (fade_trace) memcpy(&alpha_before,ubo+0x7cu,sizeof alpha_before);
                 ld_prismal_fill_ubo_baked(ubo, baked, density, sharp, known_kind, has_known_kind, g_tls_is_small_icon);
+                if (fade_trace) {
+                    float alpha_after=0.0f;
+                    memcpy(&alpha_after,ubo+0x7cu,sizeof alpha_after);
+                    ld_rf_bind(fade_trace,g_tls_is_small_icon,baked->icon_return_fade,
+                        scope,alpha_before,alpha_after);
+                    if (has_known_kind && scope==LD_GLASS_SCOPE_ICON) ++fade_trace->icon_kind_binds;
+                    /* Only compare an actual nested render/bind pair; a bind
+                     * with no outer Prismal render is not evidence of mismatch. */
+                    if (g_tls_is_small_icon && g_tls_glass_contents && g_tls_prismal_depth>1 &&
+                        g_tls_render_scope>=0 && g_tls_render_scope<LD_GLASS_SCOPE_COUNT) {
+                        if (scope!=g_tls_render_scope) ++fade_trace->bind_scope_mismatches;
+                        if (baked->icon_return_fade!=snapshot->scope[g_tls_render_scope].icon_return_fade)
+                            ++fade_trace->bind_flag_mismatches;
+                    }
+                }
                 ld_prismal_snapshot_leave();
                 if (g_fn_devbuf_flush) {
                     ld_opt_range_t range = { offset, length, 1u, {0} };
