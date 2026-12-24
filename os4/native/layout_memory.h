@@ -130,8 +130,8 @@ static inline int ld_layout_reflow_allapps(const struct ld_layout_item *source, 
 }
 
 /* Output remains untouched unless every item fits on its existing page. */
-static inline int ld_layout_plan(const struct ld_layout_item *source,size_t n,int c,int r,
-        const struct ld_layout_item *remembered,size_t rn,struct ld_layout_item *output) {
+static inline int ld_layout_plan_once(const struct ld_layout_item *source,size_t n,int c,int r,
+        const struct ld_layout_item *remembered,size_t rn,int first_fit,struct ld_layout_item *output) {
     if(!source || !output || n>LD_LAYOUT_MAX_ITEMS || rn>LD_LAYOUT_MAX_ITEMS
             || c<2 || c>LD_LAYOUT_MAX_DIM || r<2 || r>LD_LAYOUT_MAX_DIM || (rn && !remembered)) return 0;
     struct ld_layout_item *tmp=calloc(n?n:1,sizeof *tmp);
@@ -157,24 +157,61 @@ static inline int ld_layout_plan(const struct ld_layout_item *source,size_t n,in
                 || (tmp[i].sx*tmp[i].sy==tmp[best].sx*tmp[best].sy && tmp[i].id<tmp[best].id))) best=i;
         if(best==n) break;
         struct ld_layout_item a=tmp[best], winner=a;
-        int64_t distance=INT64_MAX;
-        for(int y=0;y+a.sy<=r;y++) for(int x=0;x+a.sx<=c;x++) {
+        uint64_t distance=UINT64_MAX;
+        for(int y=0;y+a.sy<=r && distance;y++) for(int x=0;x+a.sx<=c && distance;x++) {
             a.x=x; a.y=y;
             if(!ld_layout_free(&a,tmp,placed,n)) continue;
             int64_t dx=(int64_t)x-source[best].x, dy=(int64_t)y-source[best].y;
-            int64_t d=dx*dx+dy*dy;
+            /* A single squared int32 coordinate delta fits int64; the sum
+             * may not. First-fit accepts the first free cell in row order. */
+            uint64_t d=first_fit?0:(uint64_t)(dx*dx)+(uint64_t)(dy*dy);
             if(d<distance) { distance=d; winner=a; }
         }
-        if(distance==INT64_MAX) goto done;
+        if(distance==UINT64_MAX) goto done;
         tmp[best]=winner; placed[best]=1;
     }
     if(!ld_layout_valid(tmp,n,c,r)) goto done;
     memcpy(output,tmp,n*sizeof *tmp); ok=1;
 done:
     free(tmp); free(placed);
-    /* New rectangular items may need to squeeze remembered icons. Preserve
-     * exact positions first, then relax them only when that cannot fit. */
-    if(!ok && rn) return ld_layout_plan(source,n,c,r,NULL,0,output);
+    return ok;
+}
+static inline int ld_layout_plan(const struct ld_layout_item *source,size_t n,int c,int r,
+        const struct ld_layout_item *remembered,size_t rn,struct ld_layout_item *output) {
+    if(!source || !output || n>LD_LAYOUT_MAX_ITEMS || rn>LD_LAYOUT_MAX_ITEMS
+            || c<2 || c>LD_LAYOUT_MAX_DIM || r<2 || r>LD_LAYOUT_MAX_DIM || (rn && !remembered)) return 0;
+    /* Keep the existing two nearest policies ahead of any packing fallback.
+     * A full but feasible page may fragment under nearest-first placement.
+     * Retry independently on each page, preserving its nearest solution
+     * where possible; last resort is a bounded row-major first-fit pass. */
+    if(ld_layout_plan_once(source,n,c,r,remembered,rn,0,output)) return 1;
+    if(rn && ld_layout_plan_once(source,n,c,r,NULL,0,0,output)) return 1;
+    if(!ld_layout_valid(remembered,rn,c,r)) rn=0;
+    struct ld_layout_item *plan=calloc(n?n:1,sizeof *plan),
+        *page=calloc(n?n:1,sizeof *page),*packed=calloc(n?n:1,sizeof *packed),
+        *saved=calloc(rn?rn:1,sizeof *saved);
+    size_t *indices=calloc(n?n:1,sizeof *indices);
+    unsigned char *done=calloc(n?n:1,1);
+    int ok=0;
+    if(!plan || !page || !packed || !saved || !indices || !done) goto finish;
+    for(size_t i=0;i<n;i++) {
+        if(done[i]) continue;
+        size_t count=0,sc=0;
+        for(size_t j=i;j<n;j++) if(source[j].screen==source[i].screen) {
+            indices[count]=j;page[count++]=source[j];done[j]=1;
+        }
+        for(size_t j=0;j<rn;j++) if(remembered[j].screen==source[i].screen)
+            saved[sc++]=remembered[j];
+        if(!ld_layout_plan_once(page,count,c,r,saved,sc,0,packed)
+                && !(sc && ld_layout_plan_once(page,count,c,r,NULL,0,0,packed))
+                && !ld_layout_plan_once(page,count,c,r,NULL,0,1,packed)) goto finish;
+        for(size_t j=0;j<count;j++) plan[indices[j]]=packed[j];
+    }
+    /* Validate across pages too (e.g. duplicated IDs on different pages).
+     * Never publish a partial plan if one page did not fit. */
+    if(ld_layout_valid(plan,n,c,r)) {memcpy(output,plan,n*sizeof *plan);ok=1;}
+finish:
+    free(plan);free(page);free(packed);free(saved);free(indices);free(done);
     return ok;
 }
 static inline uint32_t ld_layout_checksum(const void *p,size_t n) {

@@ -235,8 +235,20 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     int known=ld_layout_load(layout_file,memory) &&
               memory->columns==g_grid_cols && memory->rows==g_grid_rows;
     if(known && !ld_layout_items_cover(memory,source,count)) {
+        static unsigned g_missing_runtime_trace_count;
+        ld_blog("layout restore skipped: runtime batch missing remembered IDs slot=%d live=%zu active=%d counts=%u/%u",
+                slot,count,memory->active_direction,memory->count[0],memory->count[1]);
+        for(int d=0;d<2;d++) {
+            if(memory->active_direction>=0 && memory->active_direction!=d) continue;
+            for(size_t i=0;i<memory->count[d];i++) {
+                const struct ld_layout_item *old=&memory->items[d][i];
+                size_t j=0; while(j<count && source[j].id!=old->id) j++;
+                if(j==count && __atomic_fetch_add(&g_missing_runtime_trace_count,1u,__ATOMIC_RELAXED)<64u)
+                    ld_blog("runtime missing: id=%lld screen=%lld x=%d y=%d sx=%d sy=%d dir=%d",
+                            (long long)old->id,(long long)old->screen,old->x,old->y,old->sx,old->sy,d);
+            }
+        }
         pthread_mutex_unlock(&g_layout_io_lock);
-        ld_blog("layout restore skipped: runtime batch missing remembered IDs slot=%d",slot);
         free(memory);
         goto done;
     }
