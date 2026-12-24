@@ -7,17 +7,28 @@ static int closef(float a,float b){return fabsf(a-b)<.02f;}
 int main(void) {
     const struct ld_preview_icon_material m={
         .radius=30,.edge=8,.highlight=1.5f,.lens=20,.reach=28,
-        .front=.36f,.opposite=.25f,.outline=2,.backlit=.2f,.lx=.6f,.ly=-.8f,.continuous=1};
+        .front=.36f,.opposite=.25f,.outline=2,.backlit=.2f,.lx=.6f,.ly=-.8f,.continuous=1,
+        .shadow_radius=12,.shadow_offset=-6,.shadow_follow=.5f,.shadow_rgba={.2f,.4f,.6f,.8f}};
     struct ld_preview_icon_style a,b;
     assert(closef(ld_preview_style_reference_px(60,3,1,120,2),228));
     assert(closef(ld_preview_style_reference_px(60,3,0,120,0),180));
     assert(!ld_preview_style_reference_px(0,3,1,100,0));
     assert(ld_preview_style_make(100,200,&m,&a));
     assert(ld_preview_style_make(50,200,&m,&b));
-    assert(closef(a.radius,15)&&closef(b.radius,7.5f));
-    assert(closef(a.edge,4)&&closef(b.edge,2));
-    assert(closef(a.lens,10)&&closef(b.lens,5));
-    assert(closef(a.reach,14)&&closef(b.reach,7));
+    assert(closef(ld_preview_style_radius(a),15)&&closef(ld_preview_style_radius(b),7.5f));
+    assert(closef(ld_preview_style_edge(a),4)&&closef(ld_preview_style_edge(b),2));
+    assert(closef(ld_preview_style_lens(a),10)&&closef(ld_preview_style_lens(b),5));
+    assert(closef(ld_preview_style_reach(a),14)&&closef(ld_preview_style_reach(b),7));
+    assert(closef(ld_preview_style_shadow_radius(a.shadow_params),6));
+    assert(closef(ld_preview_style_shadow_radius(b.shadow_params),3));
+    assert(closef(ld_preview_style_shadow_offset(a.shadow_params),-3));
+    assert(closef(ld_preview_style_shadow_offset(b.shadow_params),-1.5f));
+    assert(closef(ld_preview_style_shadow_follow(a.shadow_params),.5f));
+    assert(a.shadow_rgba==0xcc996633u);
+    struct ld_preview_icon_material no_shadow=m;no_shadow.shadow_radius=0;
+    struct ld_preview_icon_style disabled;
+    assert(ld_preview_style_make(100,200,&no_shadow,&disabled));
+    assert(disabled.shadow_rgba==0 && disabled.shadow_params==0);
     assert(closef(ld_preview_style_outline(a.outline),1));
     assert(closef(ld_preview_style_outline(b.outline),.5f));
     assert(closef(ld_preview_style_backlit(a.outline),.2f));
@@ -31,14 +42,14 @@ int main(void) {
     assert(b.outline==0);
     assert(ld_preview_style_make(40,0,&m,&a));
     assert(ld_preview_style_make(20,0,&m,&b));
-    assert(a.radius<=20&&b.radius<=10&&closef(a.radius,2*b.radius));
-    assert(a.edge<=40*.035f&&b.edge<=20*.035f&&closef(a.edge,2*b.edge));
-    assert(a.lens<=40*.16f+.0001f&&b.lens<=20*.16f+.0001f&&closef(a.lens,2*b.lens));
+    assert(ld_preview_style_radius(a)<=20&&ld_preview_style_radius(b)<=10&&closef(ld_preview_style_radius(a),2*ld_preview_style_radius(b)));
+    assert(ld_preview_style_edge(a)<=40*.035f&&ld_preview_style_edge(b)<=20*.035f&&closef(ld_preview_style_edge(a),2*ld_preview_style_edge(b)));
+    assert(ld_preview_style_lens(a)<=40*.16f+.0001f&&ld_preview_style_lens(b)<=20*.16f+.0001f&&closef(ld_preview_style_lens(a),2*ld_preview_style_lens(b)));
     assert(ld_preview_style_outline(a.outline)<=40*.025f+.004f);
     assert(ld_preview_style_make(40,NAN,&m,&a));
     struct ld_preview_icon_material big=m;big.radius=1e9;big.edge=1e9;big.lens=1e9;big.reach=1e9;big.outline=1e9;
     assert(ld_preview_style_make(30,100,&big,&a));
-    assert(a.radius<=15&&a.edge<=30*.18f+.001f&&a.lens<=30*.16f+.001f&&a.reach<=30*.49f+.001f);
+    assert(ld_preview_style_radius(a)<=15&&ld_preview_style_edge(a)<=30*.18f+.001f&&ld_preview_style_lens(a)<=30*.16f+.001f&&ld_preview_style_reach(a)<=30*.49f+.001f);
     assert(!ld_preview_style_make(NAN,200,&m,&a));
     assert(!ld_preview_style_make(4,200,&m,&a));
     assert(sizeof a==28 && offsetof(struct ld_preview_icon_style,outline)==20);

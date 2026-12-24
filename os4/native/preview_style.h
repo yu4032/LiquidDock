@@ -9,15 +9,18 @@
 #define LD_PREVIEW_STYLE_CONTINUOUS 64u
 struct ld_preview_icon_material {
     float radius,edge,highlight,lens,reach,front,opposite,outline,backlit,lx,ly;
+    float shadow_radius,shadow_offset,shadow_follow,shadow_rgba[4];
     unsigned continuous;
 };
 /* std140 scalar layout at UBO 0x164..0x17f. 0x160 belongs to the engine.
- * Light: 10-bit front/opposite in [0,4], highlight in [0,3].
+ * Geometry/optics: two unsigned 11.5 physical-pixel components each.
+ * Shadow RGBA8; radius / signed Y offset (12-bit, 1/8 physical px),
+ * followed by UNORM8 directional light-follow. Widths are bounded before
+ * packing. Light: 10-bit front/opposite in [0,4], highlight in [0,3].
  * Outline: unsigned 8.8 physical-pixel width, 16-bit unorm strength.
  * Direction: two 16-bit unorm values mapping [-1,1]. */
 struct ld_preview_icon_style {
-    float radius,edge,lens,reach;
-    uint32_t light,outline,direction;
+    uint32_t geometry,optics,shadow_rgba,shadow_params,light,outline,direction;
 };
 _Static_assert(sizeof(struct ld_preview_icon_style)==28u,"child style UBO ABI");
 static inline float ld_preview_style_clamp(float value,float lo,float hi) {
@@ -26,6 +29,18 @@ static inline float ld_preview_style_clamp(float value,float lo,float hi) {
 static inline unsigned ld_preview_style_quant(float x,float hi,unsigned max) {
     return (unsigned)floorf(ld_preview_style_clamp(x,0,hi)*(float)max/hi+.5f);
 }
+static inline uint32_t ld_preview_style_px_pair(float x,float y) {
+    unsigned a=(unsigned)floorf(ld_preview_style_clamp(x,0,2047.96875f)*32.0f);
+    unsigned b=(unsigned)floorf(ld_preview_style_clamp(y,0,2047.96875f)*32.0f);
+    return a|(b<<16);
+}
+static inline float ld_preview_style_radius(struct ld_preview_icon_style s){return (float)(s.geometry&65535u)/32.0f;}
+static inline float ld_preview_style_edge(struct ld_preview_icon_style s){return (float)(s.geometry>>16)/32.0f;}
+static inline float ld_preview_style_lens(struct ld_preview_icon_style s){return (float)(s.optics&65535u)/32.0f;}
+static inline float ld_preview_style_reach(struct ld_preview_icon_style s){return (float)(s.optics>>16)/32.0f;}
+static inline float ld_preview_style_shadow_radius(uint32_t p){return (float)(p&4095u)/8.0f;}
+static inline float ld_preview_style_shadow_offset(uint32_t p){int t=(int)((p>>12)&4095u);return (float)(t>=2048?t-4096:t)/8.0f;}
+static inline float ld_preview_style_shadow_follow(uint32_t p){return (float)(p>>24)/255.0f;}
 static inline float ld_preview_style_outline(uint32_t packed){return (float)(packed&65535u)/256.0f;}
 static inline float ld_preview_style_backlit(uint32_t packed){return (float)(packed>>16)/65535.0f;}
 static inline float ld_preview_style_front(uint32_t packed){return (float)(packed&1023u)*(4.0f/1023.0f);}
@@ -60,22 +75,39 @@ static inline int ld_preview_style_make(float child_px,float reference_px,
     float normal_reach=ld_preview_style_clamp(m->reach,0,4096);
     float normal_outline=ld_preview_style_clamp(m->outline,0,4096);
     float backlit=ld_preview_style_clamp(m->backlit,0,1);
-    float stroke;
+    float stroke,radius,edge,lens,reach;
     if(measured) {
-        o->radius=normal_radius>0?fminf(normal_radius*ratio,child_px*.5f):child_px*.21f;
-        o->edge=fminf(normal_edge*ratio,child_px*.18f);
-        o->lens=fminf(normal_lens*ratio,child_px*.16f);
-        o->reach=fminf(normal_reach*ratio,child_px*.49f);
+        radius=normal_radius>0?fminf(normal_radius*ratio,child_px*.5f):child_px*.21f;
+        edge=fminf(normal_edge*ratio,child_px*.18f);
+        lens=fminf(normal_lens*ratio,child_px*.16f);
+        reach=fminf(normal_reach*ratio,child_px*.49f);
         stroke=fminf(normal_outline*ratio,child_px*.08f);
     } else {
         /* No guessed normal icon size. Preserve the visible lens with a
          * bounded child-relative fallback. Configured absolute values remain
          * ceilings, so reducing a setting still reduces the tiny lens. */
-        o->radius=normal_radius>0?fminf(normal_radius,child_px*.21f):child_px*.21f;
-        o->edge=fminf(normal_edge,child_px*.035f);
-        o->lens=fminf(normal_lens,child_px*.16f);
-        o->reach=fminf(normal_reach,child_px*.18f);
+        radius=normal_radius>0?fminf(normal_radius,child_px*.21f):child_px*.21f;
+        edge=fminf(normal_edge,child_px*.035f);
+        lens=fminf(normal_lens,child_px*.16f);
+        reach=fminf(normal_reach,child_px*.18f);
         stroke=fminf(normal_outline,child_px*.025f);
+    }
+    o->geometry=ld_preview_style_px_pair(radius,edge);
+    o->optics=ld_preview_style_px_pair(lens,reach);
+    /* A bounded support (< half the actual child dimension) permits the
+     * shader to resolve the nearest occupied cell even beside sparse slots.
+     * Preserve configured tint and enablement; never reuse parent shadow. */
+    float normal_shadow=ld_preview_style_clamp(m->shadow_radius,0,4096);
+    float sh=measured?fminf(normal_shadow*ratio,child_px*.16f):fminf(normal_shadow,child_px*.06f);
+    float offset=ld_preview_style_clamp(m->shadow_offset,-4096,4096);
+    float offset_cap=child_px*(measured?.10f:.04f);
+    offset=ld_preview_style_clamp(measured?offset*ratio:offset,-offset_cap,offset_cap);
+    unsigned sr=(unsigned)floorf(fminf(sh,511.875f)*8.f);
+    int sy=(int)(ld_preview_style_clamp(offset,-256,255.875f)*8.f);
+    unsigned sa=ld_preview_style_quant(m->shadow_rgba[3],1,255);
+    if(sr&&sa) {
+        for(unsigned i=0;i<4;i++)o->shadow_rgba|=ld_preview_style_quant(m->shadow_rgba[i],1,255)<<(8*i);
+        o->shadow_params=sr|(((uint32_t)sy&4095u)<<12)|(ld_preview_style_quant(m->shadow_follow,1,255)<<24);
     }
     o->light=ld_preview_style_quant(m->front,4,1023u) |
         (ld_preview_style_quant(m->opposite,4,1023u)<<10) |

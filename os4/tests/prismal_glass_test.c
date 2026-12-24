@@ -275,6 +275,34 @@ static void test_reused_pass_and_app_open(void) {
     assert(read_f32(draw_ubo,0x7cu)==0.75f);
     test_monotonic_ns=0;
 }
+static void test_icon_outline_pad_independent(void) {
+    struct ld_prismal_options o;
+    struct ld_prismal_baked_ubo b;
+    ld_prismal_options_defaults(&o);
+    o.outer_shadow_enabled=0; o.icon_outer_shadow_enabled=0;
+    o.backlit_enabled=0; o.icon_backlit_enabled=1;
+    o.backlit_strength=.5; o.backlit_width=1.5;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(fabsf(b.icon_shadow_pad_dp-3.5f)<1e-5f);
+    assert(read_f32(b.tail_icon,0x60u)==4.5f);
+    assert(read_f32(b.tail_icon,0x64u)==.5f);
+    assert(b.pad_dp==0);
+    o.backlit_enabled=1; o.icon_backlit_enabled=0;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(b.icon_shadow_pad_dp==0 && fabsf(b.pad_dp-3.5f)<1e-5f);
+    o.icon_backlit_enabled=-1;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(fabsf(b.icon_shadow_pad_dp-3.5f)<1e-5f);
+    o.icon_outer_shadow_enabled=1; o.outer_shadow_a=128; o.outer_shadow_radius=4;
+    o.outer_shadow_offset_y=-2; o.outer_shadow_light_follow=.75; o.icon_backlit_enabled=0;
+    float sh=4.f*(2.f+.42f*.75f)+2.f+2.f;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(fabsf(b.icon_shadow_pad_dp-sh)<1e-5f);
+    o.icon_backlit_enabled=1; o.backlit_width=20;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(fabsf(b.icon_shadow_pad_dp-22.f)<1e-5f);
+}
+
 int main(void) {
     test_reused_pass_and_app_open();
     test_popup_compose_isolation();
@@ -380,6 +408,7 @@ int main(void) {
     (void)ld_prismal_inotify_reload_cb;
     (void)ld_prismal_glass_install;
     (void)ld_prismal_current_blur_px;
+    test_icon_outline_pad_independent();
     test_fade_work_is_scoped();
     test_reload_during_render();
     puts("PASS prismal_glass_test");

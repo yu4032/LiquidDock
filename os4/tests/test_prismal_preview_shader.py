@@ -62,11 +62,11 @@ class PreviewShaderAbiTest(unittest.TestCase):
         self.assertIn("unpackSnorm2x16(ubo.p_previewSize.y)", text)
         self.assertIn("(previewDimensions >> 10u) & 15u", text)
         self.assertIn("2u, 2u, miniMask", text)
-        self.assertIn("if (!found && compactPreview", text)
+        self.assertIn("if (compactPreview", text)
         self.assertIn("childMin / mainMin", text)
         for uniform in ("RadiusPx", "EdgePx", "LensPx", "ReachPx"):
-            self.assertIn(f"ubo.p_preview{uniform} * childStyleScale", text)
-        self.assertIn("float(ubo.p_previewOutline & 65535u) / 256.0 * childStyleScale", text)
+            self.assertIn(f"preview{uniform} * childStyleScale", text)
+        self.assertIn("outlineBase * childStyleScale", text)
         # One common shading branch, not a second independently sampled child.
         self.assertEqual(text.count("previewBendPx = -childNormal"), 1)
 
@@ -134,6 +134,47 @@ class PreviewShaderAbiTest(unittest.TestCase):
         ratio = min(unpack_unorm2(pack_unorm2(mini_size))) / min(unpack_unorm2(pack_unorm2(size)))
         self.assertAlmostEqual(ratio, .07/.23, places=3)
 
+    def test_child_exterior_decoration_support(self):
+        text = (ROOT / "prismal_os4.frag").read_text()
+        self.assertIn("uint  p_previewGeometry", text)
+        self.assertIn("uint  p_previewShadowColor", text)
+        self.assertIn("uint  p_previewShadowParams", text)
+        self.assertIn("previewShadowSupport", text)
+        self.assertIn("previewOutline = outlineStrength * outlineEntry * outlineExit", text)
+        self.assertIn("previewShadow =", text)
+        self.assertIn("previewShadowColor.rgb", text)
+        self.assertIn("max(mainHalo,miniHalo)", text)
+        self.assertIn("uv+shadowShift/innerSize", text)
+        self.assertIn("previewBody<.999", text)
+        self.assertIn("miniDistance < mainDistance", text)
+        self.assertIn("if (compactPreview", text)
+        self.assertNotIn("max(0.0,-childSd))) * outlineStrength * previewBody", text)
+
+    def test_exterior_halo_and_sparse_neighbor_numeric_contract(self):
+        # The old AA-only gate erased useful decoration beyond ±AA.
+        # Real 1D center-line cases exercise the bounded nearest-shifted
+        # caster and max composition. Rounded corners are evaluated by GLSL.
+        def halo(x, origin, pitch, cols, mask, width, radius, offset):
+            shifted=x+offset
+            nominal=max(0,min(cols-1,math.floor((shifted-origin)/pitch+.5)))
+            candidates=[i for i in range(max(0,nominal-1),min(cols,nominal+2))
+                        if mask&(1<<i)]
+            if not candidates or radius<=0:return 0
+            sd=min(abs(shifted-(origin+i*pitch))-width/2 for i in candidates)
+            t=max(0,min(1,sd/(radius*2)))
+            return (1-t*t*(3-2*t))**2
+
+        self.assertGreater(halo(36,20,44,2,1,24,5,0),0)  # 4px beyond body
+        self.assertEqual(halo(64,20,44,2,1,24,5,0),0)  # empty slot has no shadow
+        self.assertGreater(halo(42,20,30,2,1,24,6,0),0)  # real halo enters empty slot
+        self.assertGreater(halo(36,20,44,2,1,24,5,-3),halo(36,20,44,2,1,24,5,3))
+        self.assertAlmostEqual(halo(42-1e-4,20,44,2,3,24,6,0),
+                               halo(42+1e-4,20,44,2,3,24,6,0),places=5)
+        main=halo(36,20,44,2,1,24,5,0)
+        mini=halo(36,40,22,2,1,12,2.5,0)
+        self.assertLessEqual(max(main,mini),1)
+        self.assertEqual(halo(36,20,44,2,1,24,0,0),0)
+
     def test_feature_is_explicit_and_occupancy_checked(self):
         text = (ROOT / "prismal_os4.frag").read_text()
         self.assertIn("(ubo.p_flags & 32u) != 0u", text)
@@ -142,7 +183,7 @@ class PreviewShaderAbiTest(unittest.TestCase):
         self.assertIn("(cKy + halfSz) / innerSize", text)
         self.assertIn("dLens * lensDir + previewBendPx * previewAlpha", text)
         self.assertIn("(ubo.p_flags & 64u) != 0u", text)
-        self.assertIn("ubo.p_previewLensPx", text)
+        self.assertIn("previewLensPx", text)
         self.assertIn("outlineStrength > 0.0", text)
         self.assertNotIn("previewBody * 0.045", text)
 

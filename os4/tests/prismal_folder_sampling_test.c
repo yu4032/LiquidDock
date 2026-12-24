@@ -135,7 +135,15 @@ static void test_icon_edge_render(void) {
     ld_prismal_publish_scoped_opts(&global, scopes);
     repl_set_scissor(&pass, 0, ((uint64_t)1000 << 32) | 1000);
     assert(repl_glass_contents_render(contents, NULL, entity, &pass));
+    // Shadow off must not remove the separately enabled outline's margin.
+    assert(icon_f32(0x12c) == 0 && icon_f32(0x130) == 0);
+    assert(icon_f32(0x114) > 0 && fabsf(icon_f32(0x13c) - 3.2f*d) < 1e-4f);
+    assert(fabsf(icon_render_w - (160.f + 6.4f*d)) < 1e-4f);
+    icon->icon_backlit_enabled = 0;
+    ld_prismal_publish_scoped_opts(&global, scopes);
+    assert(repl_glass_contents_render(contents, NULL, entity, &pass));
     assert(icon_f32(0x12c) == 0 && icon_f32(0x130) == 0 && icon_render_w == 160);
+    assert(icon_f32(0x114)==0 && icon_f32(0x13c)==0);
     g_ld_gse_tls_kind = LD_GLASS_KIND_NONE;
     g_ld_gse_tls_kind_known = 0;
 }
@@ -218,6 +226,13 @@ static void test_preview_grid_ubo(void) {
     scopes[LD_GLASS_SCOPE_ICON].lens_refraction=0;
     scopes[LD_GLASS_SCOPE_ICON].icon_backlit_enabled=0;
     scopes[LD_GLASS_SCOPE_ICON].continuous_corners=1;
+    scopes[LD_GLASS_SCOPE_ICON].icon_outer_shadow_enabled=1;
+    scopes[LD_GLASS_SCOPE_ICON].outer_shadow_radius=6;
+    scopes[LD_GLASS_SCOPE_ICON].outer_shadow_offset_y=-2;
+    scopes[LD_GLASS_SCOPE_ICON].outer_shadow_r=51;
+    scopes[LD_GLASS_SCOPE_ICON].outer_shadow_g=102;
+    scopes[LD_GLASS_SCOPE_ICON].outer_shadow_b=153;
+    scopes[LD_GLASS_SCOPE_ICON].outer_shadow_a=204;
     ld_prismal_publish_scoped_opts(&o,scopes);
     ld_prismal_snapshot_enter();
 
@@ -243,10 +258,13 @@ static void test_preview_grid_ubo(void) {
     uint32_t native_cs;memcpy(&native_cs,ubo+0x160u,4);assert(native_cs==0x12345678u);
     struct ld_preview_icon_style child_style;
     memcpy(&child_style,ubo+0x164u,sizeof child_style);
-    assert(child_style.radius>0 && child_style.edge>0);
-    assert(child_style.lens==0 && child_style.outline==0); /* ICON scope, not parent */
+    assert(ld_preview_style_radius(child_style)>0 && ld_preview_style_edge(child_style)>0);
+    assert(ld_preview_style_lens(child_style)==0 && child_style.outline==0); /* ICON scope, not parent */
+    assert(child_style.shadow_rgba==0xcc996633u);
+    assert(ld_preview_style_shadow_radius(child_style.shadow_params)>0);
+    assert(ld_preview_style_shadow_offset(child_style.shadow_params)<0);
 #ifdef LD_PREVIEW_REFERENCE_DP
-    assert(fabsf(child_style.radius-27.2f)<.1f); /* child 102px / normal 180px × 48px radius */
+    assert(fabsf(ld_preview_style_radius(child_style)-27.2f)<.1f); /* child 102px / normal 180px × 48px radius */
 #endif
     /* A frozen motion packet is attached to this native filter operation,
      * not a newer page's lattice. Verify actual UBO flag/packed alpha and

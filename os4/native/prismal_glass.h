@@ -493,13 +493,17 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
      * Y offset. Never emit a partially padded exterior icon shadow. */
     int icon_shadow_on = (opt->icon_outer_shadow_enabled >= 0)
         ? opt->icon_outer_shadow_enabled : opt->outer_shadow_enabled;
+    int icon_backlit_on = (opt->icon_backlit_enabled >= 0)
+        ? opt->icon_backlit_enabled : opt->backlit_enabled;
     if (icon_shadow_on && opt->outer_shadow_radius > 0.0 && opt->outer_shadow_a > 0.0) {
         out->icon_shadow_pad_dp = (float)(opt->outer_shadow_radius *
             (2.0 + 0.42 * ld_clampf((float)opt->outer_shadow_light_follow, 0.0f, 1.0f))
             + fabs(opt->outer_shadow_offset_y) + 2.0);
-        if (opt->backlit_enabled && opt->backlit_strength > 0.0)
-            out->icon_shadow_pad_dp = fmaxf(out->icon_shadow_pad_dp, (float)opt->backlit_width + 2.0f);
     }
+    /* An exterior outline needs its own padding even with cast shadow off.
+     * Use the same resolved icon override as the icon UBO below. */
+    if (icon_backlit_on && opt->backlit_strength > 0.0 && opt->backlit_width > 0.0)
+        out->icon_shadow_pad_dp = fmaxf(out->icon_shadow_pad_dp, (float)opt->backlit_width + 2.0f);
     out->blur_dp = (float)opt->blur;
     out->blur_px = fmaxf(0.0f, out->blur_dp * d);
     float ior = ld_clampf((float)opt->ior, 1.0f, 3.0f);
@@ -621,8 +625,6 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
 
     /* Small-icon tail */
     uint8_t *ti = out->tail_icon;
-    int icon_backlit_on = (opt->icon_backlit_enabled >= 0)
-        ? opt->icon_backlit_enabled : opt->backlit_enabled;
     ld_write_vec4(ti, 0x60u,
                   (float)opt->backlit_width * d,
                   icon_backlit_on ? (float)opt->backlit_strength : 0.0f,
@@ -892,6 +894,13 @@ static inline int ld_prismal_write_preview_style(uint8_t *ubo,
         .backlit=ld_preview_baked_float(icon->tail_icon,0x64u),
         .lx=ld_preview_baked_float(icon->blk3,0x08u),
         .ly=ld_preview_baked_float(icon->blk3,0x0cu),
+        .shadow_radius=ld_preview_baked_float(icon->tail_icon,0x80u),
+        .shadow_offset=ld_preview_baked_float(icon->tail_icon,0x84u),
+        .shadow_follow=ld_preview_baked_float(icon->tail_icon,0x88u),
+        .shadow_rgba={ld_preview_baked_float(icon->tail_icon,0x70u),
+                      ld_preview_baked_float(icon->tail_icon,0x74u),
+                      ld_preview_baked_float(icon->tail_icon,0x78u),
+                      ld_preview_baked_float(icon->tail_icon,0x7cu)},
         .continuous=(icon->flags_base&1u)!=0};
     struct ld_preview_icon_style style;
     if(!ld_preview_style_make(child_px,ref_px,&m,&style))return 0;
