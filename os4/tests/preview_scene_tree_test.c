@@ -77,10 +77,10 @@ static void check_full_walk(void){
     ld_preview_read_cache_end();full_dispatch=0;
 }
 static void check_indexed_scene(void){
-    /* A realistic broad tree: 60 branches / 99 levels, one native layer at
+    /* A realistic broad tree: 30 branches / 199 levels, one native layer at
      * each leaf. A cold full-index walk can serve subsequent distinct layers
-     * without traversing the 5,941-node scene again. */
-    const unsigned branches=60,depth=99;const uintptr_t root=OBJ(1024),arr=OBJ(2048),first=OBJ(16384);
+     * without traversing the 5,971-node scene again. */
+    const unsigned branches=30,depth=199;const uintptr_t root=OBJ(1024),arr=OBJ(2048),first=OBJ(16384);
     const size_t stride=256;memset(mem,0,sizeof mem);full_dispatch=1;
     cid(root,2);cid(arr,0x5a);ref(root+0x43,arr);w32(arr+0xb,branches*2);
     for(unsigned branch=0;branch<branches;branch++){
@@ -101,7 +101,7 @@ static void check_indexed_scene(void){
         assert(e&&match(&q,e)==branch+1&&t.visited==depth+1);
         ++hits;replayed+=t.visited;
     }
-    assert(hits>=55&&replayed==hits*(depth+1));
+    assert(hits>=28&&replayed==hits*(depth+1));
     printf("owner indexed scene: %u distinct layers replayed in %u nodes (cold scan=%u)\n",hits,replayed,1+branches*depth);
     full_dispatch=0;
 }

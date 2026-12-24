@@ -5,6 +5,7 @@
 #include "dart_observer.h"
 #include "folder_size_policy.h"
 #include "folder_preview_inset.h"
+#include "preview_open_policy.h"
 #include "home_widget_bridge.h"
 
 static void *g_orig_percent_width, *g_orig_percent_height, *g_orig_aligned_width;
@@ -315,11 +316,31 @@ static void ld_folder_toggle_open_title(struct ld_dart_context *c, bool hide)
 
 static volatile int g_fsp_folder_open __attribute__((used));
 static uint64_t g_fsp_folder_open_epoch __attribute__((used));
+static int g_preview_open_lifecycle_ready;
+/* Exact 1383 bindFolderInfo stores the model in Cling+0x33 and the
+ * corresponding icon controller in +0x2f. Verify both live scalar identities
+ * using the already decoded model offsets; independent of title preference. */
+static int64_t ld_preview_cling_model_id(const struct ld_dart_context *c) {
+    if(!__atomic_load_n(&g_preview_open_lifecycle_ready,__ATOMIC_ACQUIRE)||
+       g_cling_icon_ctrl_off!=0x2fu||g_icon_model_off!=0x83u)return 0;
+    uintptr_t cling=c->x[1],ctrl=ld_heap_pointer(c,cling,g_cling_icon_ctrl_off);
+    uintptr_t bound=ld_heap_pointer(c,cling,0x33u),model=ld_heap_pointer(c,ctrl,g_icon_model_off);
+    int64_t a=0,b=0,sx=0,sy=0,bsx=0,bsy=0,cont=0,bcont=0;
+    if(!bound||!model||!ctrl||!ld_read_heap(model+g_ld_off.item_id,&a,8)||a<=0||
+       !ld_read_heap(bound+g_ld_off.item_id,&b,8)||a!=b||
+       !ld_read_heap(model+g_ld_off.item_container,&cont,8)||cont!=-100||
+       !ld_read_heap(bound+g_ld_off.item_container,&bcont,8)||bcont!=cont||
+       !ld_read_heap(model+g_ld_off.item_span_x,&sx,8)||!ld_read_heap(model+g_ld_off.item_span_y,&sy,8)||
+       !ld_read_heap(bound+g_ld_off.item_span_x,&bsx,8)||!ld_read_heap(bound+g_ld_off.item_span_y,&bsy,8)||
+       sx<2||sy<2||sx>16||sy>16||sx!=bsx||sy!=bsy)return 0;
+    return a;
+}
 
 __attribute__((used)) static void ld_observe_folder_open_title(struct ld_dart_context *c)
 {
     if(!__atomic_exchange_n(&g_fsp_folder_open,1,__ATOMIC_ACQ_REL))
         __atomic_add_fetch(&g_fsp_folder_open_epoch,1u,__ATOMIC_RELEASE);
+    ld_preview_open_begin(__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE)?ld_preview_cling_model_id(c):0);
     ld_folder_toggle_open_title(c, true);
 }
 
@@ -328,6 +349,7 @@ __attribute__((used)) static void ld_observe_folder_start_anim_title(struct ld_d
     /* startAnim(this, isOpen): x2 is Dart false (null + 0x30) when close anim starts. */
     if ((uintptr_t)c->x[2] == (uintptr_t)c->x[22] + 0x30u) {
         __atomic_store_n(&g_fsp_folder_open, 0, __ATOMIC_RELEASE);
+        ld_preview_open_end(ld_preview_cling_model_id(c));
         ld_folder_toggle_open_title(c, false);
     }
 }

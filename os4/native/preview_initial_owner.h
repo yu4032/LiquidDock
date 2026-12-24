@@ -24,6 +24,7 @@ struct ld_preview_scene_match {
     const struct ld_preview_tree_path *traversal_path;
     uintptr_t target_layer,target_recipe;
     int icon_candidate,folder_candidate,icon_match,folder_match,target_found,index_only;
+    unsigned indexed_paths,target_depth;
     struct ld_icon_bg_probe icon_probe;
 };
 static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
@@ -40,8 +41,9 @@ static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
         uintptr_t recipe=ld_preview_source_ref(h,r,0x6f);
         uintptr_t handle=ld_preview_source_ref(h,r,0x33),layer=ld_preview_source_ref(h,handle,0xb);
         if(m->traversal_path&&ld_preview_source_cid(h,layer)==0x170du&&
-           ld_preview_source_cid(h,recipe)==0x27bfu&&ld_preview_source_ref(h,layer,0x4f)==recipe)
-            ld_preview_path_put(layer,m->traversal_path,0);
+           ld_preview_source_cid(h,recipe)==0x27bfu&&ld_preview_source_ref(h,layer,0x4f)==recipe){
+            ld_preview_path_put(layer,m->traversal_path,0);++m->indexed_paths;
+        }
         if(recipe!=m->target_recipe||layer!=m->target_layer)return 0;
     }
     if(m->index_only)return 0;
@@ -52,7 +54,7 @@ static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     uintptr_t handle=ld_preview_diag_ref(c,render,0x33);
     if(ld_preview_diag_ref(c,handle,0xb)!=m->target_layer)return 0;
     m->target_found=1;
-    if(m->traversal_path)ld_preview_path_put(m->target_layer,m->traversal_path,1);
+    if(m->traversal_path){m->target_depth=m->traversal_path->depth;ld_preview_path_put(m->target_layer,m->traversal_path,1);}
     /* Exact parent ownership already demonstrated in retained-update logs.
      * Here no inference from rectangle, group, draw order or matching text. */
     uintptr_t glass_el=ld_preview_diag_ref(c,element,7);
@@ -114,7 +116,7 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
     if(ref_px>0.f)ref_px=fmaxf(ref_px,(float)ld_icon_get_dock_size()*density);
     int icon_candidate=ld_icon_bg_enabled()&&!ld_icon_bg_owner_get(filter)&&ld_icon_bg_size_candidate(width,height,ref_px);
     int folder_candidate=__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)&&
-        !ld_preview_owner_get(filter)&&ld_preview_lattice_size_candidate(width,height);
+        !ld_preview_owner_get(filter)&&ld_preview_lattice_size_candidate_except(width,height,ld_preview_opening_id());
     if(icon_candidate||folder_candidate){
         struct ld_preview_scene_match match={.ctx=c,.target_layer=layer,.target_recipe=recipe,
             .icon_candidate=icon_candidate,.folder_candidate=folder_candidate};
@@ -197,8 +199,8 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
         if(nodes&&__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)){
             static unsigned reports;
             if(ld_preview_diag_claim(&reports,1,64))
-                ld_blog("preview scene owner id=%lld nodes=%u unsupported=%u walk_us=%llu cache_raw=%u cache_hits=%u path=%d path_nodes=%u index=%d",
-                    (long long)id,nodes,unsupported,(unsigned long long)walk_us,cache_stats.raw_reads,cache_stats.block_hits,path_hit,path_nodes,full_index);
+                ld_blog("preview scene owner id=%lld nodes=%u unsupported=%u walk_us=%llu cache_raw=%u cache_hits=%u path=%d path_nodes=%u index=%d depth=%u indexed_routes=%u",
+                    (long long)id,nodes,unsupported,(unsigned long long)walk_us,cache_stats.raw_reads,cache_stats.block_hits,path_hit,path_nodes,full_index,match.target_depth,match.indexed_paths);
         }
     }
 

@@ -191,6 +191,7 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "preview_lattice_bridge.h"
 #include "preview_render_owner.h"
 #include "preview_initial_owner.h"
+#include "preview_open_transition.h"
 #include "preview_motion_ui.h"
 #include "glass_scope.h"
 static void *g_orig_home_pipeline __attribute__((used));
@@ -675,6 +676,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_preview_initial_owner_install(api,&lib);
     ld_preview_diag_install(api,&lib);
     ld_folder_grid_install(api,&lib,g_home_options.folder_grid_cols,g_home_options.folder_grid_rows);
+    ld_preview_open_transition_install(api,&lib);
     ld_folder_size_install(api,&lib,&g_home_options);
     ld_install_icon_materials(api,&lib);
     ld_rf_install_source(api,&lib);

@@ -307,17 +307,20 @@ static inline int ld_preview_lattice_has_snapshot(int64_t id) {
     pthread_mutex_unlock(&g_preview_views_lock);
     return has;
 }
-static inline int ld_preview_lattice_size_candidate(double width,double height) {
+static inline int ld_preview_lattice_size_candidate_except(double width,double height,int64_t excluded) {
     if(!isfinite(width)||!isfinite(height)||width<=0||height<=0||
        pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
     int found=0;
     for(unsigned i=0;i<LD_PREVIEW_LATTICE_SLOTS;i++){
         const struct ld_preview_view *v=&g_preview_views[i];
-        if(v->id>0&&v->direction>=1&&v->direction<=2&&g_preview_encoded_ok[i][v->direction-1]&&
+        if(v->id>0&&v->id!=excluded&&v->direction>=1&&v->direction<=2&&g_preview_encoded_ok[i][v->direction-1]&&
            fabs(width-v->fw)<=fmax(2.0,v->fw*0.05)&&fabs(height-v->fh)<=fmax(2.0,v->fh*0.05)){found=1;break;}
     }
     pthread_mutex_unlock(&g_preview_views_lock);
     return found;
+}
+static inline int ld_preview_lattice_size_candidate(double width,double height) {
+    return ld_preview_lattice_size_candidate_except(width,height,0);
 }
 static inline int ld_preview_lattice_get_full(int64_t id,float rw,float rh,struct ld_preview_lattice *out,
                                                          float *reference_dp,struct ld_preview_mini *mini) {

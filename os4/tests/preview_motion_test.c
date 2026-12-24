@@ -143,6 +143,22 @@ int main(void){
     q.generation=201;q.item[0]=invalid;assert(ld_preview_scene_store(t2,root+8,&q));
     assert(!ld_preview_scene_lookup(t2,root,&r));assert(ld_preview_scene_lookup(t2,root+8,&r));
     assert(ld_preview_scene_item(&r,11,&x)==LD_PREVIEW_MOTION_INVALID);assert(ld_preview_scene_item(&r,12,&x)==LD_PREVIEW_MOTION_UNKNOWN);
+    /* Opening handoff suppresses only the exposed lattice for that exact
+     * submitted model. Old/other scene packets retain their own material. */
+    struct ld_preview_scene_packet opening={.generation=202,.hidden_folder_id=11,.count=1,.item={newer}};
+    assert(ld_preview_scene_store(t1,root,&opening));
+    assert(ld_preview_scene_lookup(t1,root,&r)&&ld_preview_scene_item(&r,11,&x)==LD_PREVIEW_MOTION_INVALID&&x.id==11&&x.layout_generation==202);
+    assert(ld_preview_scene_item(&r,12,&x)==LD_PREVIEW_MOTION_UNKNOWN);
+    opening.hidden_folder_id=12;opening.generation=203;
+    assert(ld_preview_scene_store(t2,root,&opening));
+    assert(ld_preview_scene_lookup(t2,root,&r)&&ld_preview_scene_item(&r,11,&x)==LD_PREVIEW_MOTION_VALID);
+    assert(ld_preview_scene_item(&r,12,&x)==LD_PREVIEW_MOTION_INVALID);
+    opening.count=0;opening.generation=204;
+    assert(ld_preview_scene_store(t2,root,&opening)&&ld_preview_scene_lookup(t2,root,&r));
+    assert(ld_preview_scene_item(&r,12,&x)==LD_PREVIEW_MOTION_INVALID);
+    ld_preview_open_begin(11);ld_preview_open_end(12);assert(ld_preview_opening_id()==11);
+    ld_preview_open_end(11);assert(!ld_preview_opening_id());
+    ld_preview_scene_erase(t1);
     const uintptr_t f1=0x3000u,f2=0x3008u,f3=0x3010u;
     assert(ld_preview_clone_store(f1,&old));assert(ld_preview_clone_store(f2,&newer));
     assert(ld_preview_clone_lookup(f2,11,&x)==LD_PREVIEW_MOTION_VALID&&x.layout_generation==2);

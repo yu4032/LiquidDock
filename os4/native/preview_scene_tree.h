@@ -106,8 +106,26 @@ static inline int ld_preview_tree_children(struct ld_preview_tree *t,uintptr_t e
     }
     return !off||ld_preview_tree_push(t,e,ld_preview_source_ref(&t->heap,e,off),stack,count);
 }
-#define LD_PREVIEW_PATH_MAX 128u
-struct ld_preview_tree_path {unsigned depth;uint8_t ordinal[LD_PREVIEW_PATH_MAX];};
+/* Every nonzero child ordinal leaves at least one pending sibling in the
+ * LIFO stack. Hence at most STACK-1 nonzero edges can appear on any route
+ * reachable by this bounded walk, regardless of unary-chain depth. Zero
+ * edges are implicit; support the entire 6000-node traversal depth. */
+#define LD_PREVIEW_PATH_MAX LD_PREVIEW_TREE_LIMIT
+#define LD_PREVIEW_PATH_BRANCH_MAX (LD_PREVIEW_TREE_STACK-1u)
+_Static_assert(LD_PREVIEW_PATH_MAX<UINT16_MAX,"path depth representation");
+struct ld_preview_tree_path {
+    uint16_t depth,branches,edge_depth[LD_PREVIEW_PATH_BRANCH_MAX];
+    uint8_t ordinal[LD_PREVIEW_PATH_BRANCH_MAX];
+};
+static inline int ld_preview_tree_path_valid(const struct ld_preview_tree_path *p){
+    if(!p||p->depth>=LD_PREVIEW_PATH_MAX||p->branches>LD_PREVIEW_PATH_BRANCH_MAX)return 0;
+    unsigned previous=0;
+    for(unsigned i=0;i<p->branches;i++){
+        if(!p->ordinal[i]||p->edge_depth[i]<=previous||p->edge_depth[i]>p->depth)return 0;
+        previous=p->edge_depth[i];
+    }
+    return 1;
+}
 typedef int64_t (*ld_preview_path_match_fn)(void*,uintptr_t,const struct ld_preview_tree_path*,int);
 /* Index paths during the existing traversal, without climbing every target's
  * ancestry again. Depth overflow disables the hint, never the live walk. */
@@ -115,15 +133,21 @@ static inline int64_t ld_preview_tree_walk_indexed(struct ld_preview_tree *t,uin
         ld_preview_path_match_fn match,void *opaque,int finish_index) {
     struct pending {uintptr_t element;unsigned depth;uint8_t ordinal;} stack[LD_PREVIEW_TREE_STACK];
     struct ld_preview_tree_path path={0};
-    unsigned count=0;int64_t result=0;
+    unsigned count=0,overflow_depth=0;int64_t result=0;
     if(root)stack[count++]=(struct pending){.element=root};
     while(count&&t->visited<LD_PREVIEW_TREE_LIMIT){
         struct pending here=stack[--count];++t->visited;
         /* LIFO processing visits a subtree before its sibling; the ancestor
          * prefix is unchanged and only this edge's ordinal must be written. */
-        path.depth=here.depth;
-        if(here.depth&&here.depth<=LD_PREVIEW_PATH_MAX)path.ordinal[here.depth-1u]=here.ordinal;
-        int64_t owner=match(opaque,here.element,here.depth<=LD_PREVIEW_PATH_MAX?&path:NULL,result>0);
+        while(path.branches&&path.edge_depth[path.branches-1u]>=here.depth)--path.branches;
+        if(overflow_depth&&here.depth<=overflow_depth)overflow_depth=0;
+        path.depth=(uint16_t)here.depth;
+        if(here.ordinal&&!overflow_depth){
+            if(path.branches>=LD_PREVIEW_PATH_BRANCH_MAX)overflow_depth=here.depth;
+            else {unsigned i=path.branches++;path.edge_depth[i]=(uint16_t)here.depth;path.ordinal[i]=here.ordinal;}
+        }
+        int path_ok=!overflow_depth&&here.depth<LD_PREVIEW_PATH_MAX;
+        int64_t owner=match(opaque,here.element,path_ok?&path:NULL,result>0);
         if(owner>0&&!result){result=owner;if(!finish_index)return result;}
         uintptr_t child[LD_PREVIEW_TREE_STACK];unsigned n=0;
         if(!ld_preview_tree_children(t,here.element,child,&n)||n>LD_PREVIEW_TREE_STACK-count)return result;
@@ -149,12 +173,13 @@ static inline int64_t ld_preview_tree_find(struct ld_preview_tree *t,uintptr_t r
  * current layer+recipe+ancestry afresh at the resulting Element. */
 static inline uintptr_t ld_preview_tree_replay_path(struct ld_preview_tree *t,uintptr_t root,
         const struct ld_preview_tree_path *path) {
-    if(!root||!path||path->depth>LD_PREVIEW_PATH_MAX)return 0;
-    uintptr_t element=root;++t->visited;
-    for(unsigned i=0;i<path->depth;i++){
-        uintptr_t child[LD_PREVIEW_TREE_STACK];unsigned count=0;
-        if(!ld_preview_tree_children(t,element,child,&count)||path->ordinal[i]>=count)return 0;
-        element=child[path->ordinal[i]];++t->visited;
+    if(!root||!ld_preview_tree_path_valid(path))return 0;
+    uintptr_t element=root;++t->visited;unsigned branch=0;
+    for(unsigned i=1;i<=path->depth;i++){
+        uintptr_t child[LD_PREVIEW_TREE_STACK];unsigned count=0,ordinal=0;
+        if(branch<path->branches&&path->edge_depth[branch]==i)ordinal=path->ordinal[branch++];
+        if(!ld_preview_tree_children(t,element,child,&count)||ordinal>=count)return 0;
+        element=child[ordinal];++t->visited;
     }
     return element;
 }

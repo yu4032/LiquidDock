@@ -1,6 +1,7 @@
 #ifndef LD_PREVIEW_MOTION_H
 #define LD_PREVIEW_MOTION_H
 #include "preview_lattice.h"
+#include "preview_open_policy.h"
 #define LD_PREVIEW_MOTION_ITEMS (LD_PREVIEW_LATTICE_SLOTS + LD_PREVIEW_ARM_SLOTS)
 static int g_preview_motion_enabled __attribute__((unused));
 #define LD_PREVIEW_MOTION_POSES 64u
@@ -14,7 +15,7 @@ enum ld_preview_motion_status { LD_PREVIEW_MOTION_UNKNOWN=0, LD_PREVIEW_MOTION_I
 struct ld_preview_pose_slot { uint64_t frame_epoch; double dx,dy,sx,sy,alpha; };
 struct ld_preview_pose { int64_t id; uint64_t generation; uint32_t seen,bad; struct ld_preview_pose_slot slot[32]; };
 struct ld_preview_motion_item { int64_t id; uint64_t layout_generation; unsigned valid; float fw,fh,reference_dp; struct ld_preview_lattice lattice; struct ld_preview_mini mini; };
-struct ld_preview_scene_packet { uintptr_t tree,root; uint64_t generation; unsigned count; struct ld_preview_motion_item item[LD_PREVIEW_MOTION_ITEMS]; };
+struct ld_preview_scene_packet { uintptr_t tree,root; uint64_t generation; int64_t hidden_folder_id; unsigned count; struct ld_preview_motion_item item[LD_PREVIEW_MOTION_ITEMS]; };
 static struct ld_preview_pose ld_preview_motion_poses[LD_PREVIEW_MOTION_POSES];
 static pthread_mutex_t ld_preview_motion_lock=PTHREAD_MUTEX_INITIALIZER;
 static inline unsigned ld_preview_motion_pose_index(int64_t id) {
@@ -111,7 +112,8 @@ static struct ld_preview_scene_packet ld_preview_scenes[LD_PREVIEW_SCENES];
 static pthread_mutex_t ld_preview_scene_lock=PTHREAD_MUTEX_INITIALIZER;
 static inline int ld_preview_scene_store(uintptr_t tree,uintptr_t root,const struct ld_preview_scene_packet *packet) {
     if(!tree)return 0;
-    int ok=packet&&root&&packet->generation&&packet->count&&packet->count<=LD_PREVIEW_MOTION_ITEMS;
+    int ok=packet&&root&&packet->generation&&packet->hidden_folder_id>=0&&
+        (packet->count||packet->hidden_folder_id>0)&&packet->count<=LD_PREVIEW_MOTION_ITEMS;
     if(ok)for(unsigned i=0;i<packet->count;i++){
         const struct ld_preview_motion_item *a=&packet->item[i];
         if(a->id<=0||!a->layout_generation||a->valid>1){ok=0;break;}
@@ -137,6 +139,7 @@ static inline int ld_preview_scene_lookup(uintptr_t tree,uintptr_t root,struct l
 }
 static inline enum ld_preview_motion_status ld_preview_scene_item(const struct ld_preview_scene_packet *p,int64_t id,struct ld_preview_motion_item *out){
     if(!p||!p->generation||p->count>LD_PREVIEW_MOTION_ITEMS||id<=0||!out)return LD_PREVIEW_MOTION_UNKNOWN;
+    if(p->hidden_folder_id==id){*out=(struct ld_preview_motion_item){.id=id,.layout_generation=p->generation};return LD_PREVIEW_MOTION_INVALID;}
     for(unsigned i=0;i<p->count;i++)if(p->item[i].id==id&&p->item[i].layout_generation){*out=p->item[i];return out->valid?LD_PREVIEW_MOTION_VALID:LD_PREVIEW_MOTION_INVALID;}
     return LD_PREVIEW_MOTION_UNKNOWN;
 }
