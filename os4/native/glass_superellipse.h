@@ -129,6 +129,7 @@ struct ld_gse_folder_trace {
     int32_t rate, group;
     uintptr_t filter, context;
     unsigned window_blur, snap, wp;
+    float observed_rect[4];
 };
 struct ld_gse_draw_kind {
     enum ld_glass_kind kind;
@@ -168,21 +169,33 @@ static inline void ld_gse_note_folder_compose(uintptr_t context, int snap, int w
 static inline void ld_gse_log_folder_trace(const struct ld_gse_folder_trace *t, const void *canvas)
 {
     if (!t->seen) return;
-    /* Only transitions are useful during continuous rendering. Ignore group
-     * identity for deduplication (many folders can render in one frame). */
+    /* In the diagnostic build, distinguish group and candidate draw rect.
+     * Neither proves a model ID; this is the selected native clip record. */
     static __thread struct ld_gse_folder_trace last;
     if (last.seen && last.scope == t->scope && last.rate == t->rate &&
         last.window_blur == t->window_blur && last.unwraps == t->unwraps &&
         last.acquisitions == t->acquisitions && last.compositions == t->compositions &&
-        last.snap == t->snap && last.wp == t->wp) return;
+        last.snap == t->snap && last.wp == t->wp && last.group == t->group &&
+        !memcmp(last.observed_rect, t->observed_rect, sizeof t->observed_rect)) return;
     last = *t;
     static unsigned reports;
-    if (__atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) >= 128u) return;
-    ld_blog("folder capture: filter=%p canvas=%p ctx=%p scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u no_downsample=%d",
+    unsigned report = __atomic_load_n(&reports, __ATOMIC_RELAXED);
+    do { if (report >= 128u) return; } while (!__atomic_compare_exchange_n(
+        &reports, &report, report + 1u, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    ld_blog("folder capture: filter=%p canvas=%p ctx=%p scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u no_downsample=%d rect=%.3f,%.3f,%.3f,%.3f model_id=unlinked",
             (void *)t->filter, canvas, (void *)t->context,
             t->scope, t->rate, t->window_blur, t->group, t->unwraps,
             t->acquisitions, t->compositions, t->snap, t->wp,
-            g_home_options.prismal.disable_stationary_downsample);
+            g_home_options.prismal.disable_stationary_downsample,
+            t->observed_rect[0], t->observed_rect[1],
+            t->observed_rect[2], t->observed_rect[3]);
+#ifdef LOGI
+    /* The investigative APK collects all three boundaries in one logcat. */
+    LOGI("preview diag folder-draw scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u rect=%.3f,%.3f,%.3f,%.3f model_id=unlinked",
+         t->scope, t->rate, t->window_blur, t->group, t->unwraps, t->acquisitions,
+         t->compositions, t->snap, t->wp, t->observed_rect[0], t->observed_rect[1],
+         t->observed_rect[2], t->observed_rect[3]);
+#endif
 }
 static inline void ld_gse_set_filter_popup(int popup)
 {
@@ -435,6 +448,7 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
     int prev_known = g_ld_gse_tls_kind_known;
     enum ld_glass_kind glass_kind = LD_GLASS_KIND_NONE;
     int kind_known = 0;
+    float observed_rect[4] = {0};
     {
         unsigned call = __atomic_fetch_add(&g_ld_gse_calls, 1u, __ATOMIC_RELAXED);
         uintptr_t canvas = (uintptr_t)self;
@@ -543,9 +557,13 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
         g_ld_gse_tls_kind = glass_kind;
         g_ld_gse_tls_kind_known = kind_known;
         (void)patched;
+        if (g_home_options.debug_logging && rec)
+            memcpy(observed_rect, rect, sizeof observed_rect);
     }
 
     struct ld_gse_draw_kind draw_kind = {.kind = glass_kind, .known = kind_known};
+    if (g_home_options.debug_logging)
+        memcpy(draw_kind.folder.observed_rect, observed_rect, sizeof observed_rect);
     struct ld_gse_draw_kind *previous_draw = g_ld_gse_draw_kind;
     g_ld_gse_draw_kind = &draw_kind;
     void *ret = NULL;

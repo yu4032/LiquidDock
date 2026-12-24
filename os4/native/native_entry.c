@@ -67,6 +67,7 @@ static void (*g_orig_rust_orientation)(void *);
 
 #include "folder_grid.h"
 #include "icon_glass.h"
+#include "preview_diag.h"
 #include "folder_size.h"
 #include "maml_widget_materials.h"
 #include "widget_resize.h"
@@ -256,7 +257,7 @@ static void load_grid_config(void)
     g_grid_cols = conf.cols;
     g_grid_rows = conf.rows;
     g_home_options=conf;
-    g_diag_logging=conf.debug_logging;
+    __atomic_store_n(&g_diag_logging, conf.debug_logging, __ATOMIC_RELAXED);
     LOGI("grid config %dx%d source=%s", conf.cols, conf.rows, source);
     ld_blog("grid config %dx%d source=%s", conf.cols, conf.rows, source);
     if (conf.cols > 0 && conf.rows > 0) {
@@ -633,6 +634,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_rotation_provider_install(api, &lib);
     ld_install_mirror_shortcut(api, &lib);
     /* Retry independent rendering/feature modules on every entry regardless of g_installed. */
+    ld_preview_diag_install(api,&lib);
     ld_folder_grid_install(api,&lib,g_home_options.folder_grid_cols,g_home_options.folder_grid_rows);
     ld_folder_size_install(api,&lib,&g_home_options);
     ld_install_icon_materials(api,&lib);

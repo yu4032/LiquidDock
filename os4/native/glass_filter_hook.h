@@ -145,6 +145,26 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
     if (filter && (g_home_options.soft_glass_enabled ||
                    __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) {
         mode = ld_glass_apply_obj_with_policy(filter, 0, sampling);
+#ifdef LD_PREVIEW_DIAG_H
+        /* Observe producer-side Acquire even outside DrawHyperMaterial.
+         * Its caller offset is raw evidence, not an inferred folder model ID. */
+        if (mode == LD_GLASS_ACQUIRE_FOLDER &&
+            __atomic_load_n(&g_preview_diag_ready, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
+            static unsigned preview_acquires;
+            if (ld_preview_diag_claim(&preview_acquires, 1, 128)) {
+                int32_t group = 0, rate = 0;
+                memcpy(&group, (const uint8_t *)filter + 0x12cu, sizeof group);
+                memcpy(&rate, (const uint8_t *)filter + 0x34u, sizeof rate);
+                uintptr_t lr = (uintptr_t)__builtin_return_address(0);
+                uintptr_t off = g_glass_eng_base && lr >= g_glass_eng_base &&
+                    lr - g_glass_eng_base < 0x4000000u ? lr - g_glass_eng_base : 0;
+                LOGI("preview diag folder-acquire scope=%d native_lr_off=0x%lx effective_rate=%d group=%d model_id=unlinked",
+                     ld_glass_filter_scope_lookup((uintptr_t)filter),
+                     (unsigned long)off, rate, group);
+            }
+        }
+#endif
         static unsigned calls;
         unsigned n = __atomic_fetch_add(&calls, 1u, __ATOMIC_RELAXED);
         float orig_s0 = s0;
