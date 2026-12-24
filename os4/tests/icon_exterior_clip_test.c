@@ -20,6 +20,14 @@ static void test_stack(void){
     memcpy(rec,m,64);memcpy(rec+0x8c,m,64);memcpy(rec+0x7c,rect,16);rec[0x63]=1;float radii[2]={12,12};memcpy(rec+0x64,radii,8);wr32(rec,0x40,12);wr64(rec,0x48,2);
     struct ld_icon_clip_proof p;
     assert(ld_icon_clip_snapshot(canvas,&p));assert(p.parent.l==25&&p.leaf.r==267);
+    /* The real root has no SaveLayerState, even a zero-origin genuine layer
+     * cannot use the root-only proof. Incorrect old 16-byte ABI is rejected. */
+    _Alignas(8) uint8_t saved_layer[0x138]={0};
+    vector(canvas,0x178,saved_layer,sizeof saved_layer);
+    int reason=0;assert(!ld_icon_clip_snapshot_checked(canvas,&p,&reason)&&reason==23);
+    vector(canvas,0x178,saved_layer,16);
+    assert(!ld_icon_clip_snapshot_checked(canvas,&p,&reason)&&reason==22);
+    vector(canvas,0x178,saved_layer,0);assert(ld_icon_clip_snapshot(canvas,&p));
     wr64(replay,8,1);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(replay,8,0);
     wr32(replay,0xc4,2);assert(!ld_icon_clip_snapshot(canvas,&p));wr32(replay,0xc4,1);
     wr32(replay+0x120,0x11c,11);assert(!ld_icon_clip_snapshot(canvas,&p));wr32(replay+0x120,0x11c,12);

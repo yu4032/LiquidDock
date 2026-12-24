@@ -164,10 +164,11 @@ static void test_icon_local_clip_render(void){
     g_orig_glass_contents_render=render_icon_test;g_fn_devbuf_get_contents=map_icon_ubo;g_orig_bind_ubo=icon_bind_ok;g_orig_set_scissor=icon_set_scissor;
     g_prismal_glass_active=1;g_ld_gse_tls_kind=LD_GLASS_KIND_SMALL_ICON;g_ld_gse_tls_kind_known=1;
     _Alignas(8) uint8_t canvas[0x190]={0},sub[0x30]={0},cov[0x40]={0},replay[0x120]={0},rec[0x260]={0},contents[0x200]={0},pass[0x1980]={0},ctx[0x28]={0};
-    uintptr_t pages[]={(uintptr_t)rec},contexts[]={(uintptr_t)ctx},vt[12]={0};
+    /* Actual LazyRenderingConfig is 24 bytes; last word owns InlinePassContext. */
+    uintptr_t pages[]={(uintptr_t)rec},contexts[6]={0,0,(uintptr_t)ctx,0,0,(uintptr_t)ctx},vt[12]={0};
     g_icon_clip_engine_base=(uintptr_t)vt-0x119e938u;vt[0x58/8]=g_icon_clip_engine_base+0xe01148u;icon_wr64(pass,0,(uintptr_t)vt);icon_wr64(pass,0x20,1000);icon_wr64(pass,0x28,1000);icon_wr64(pass,0x2d0,0x123456);
     float vp[6]={0,1000,1000,0,0,1},P[16]={.002f,0,0,0,0,-.002f,0,0,0,0,1,0,-1,1,0,1};memcpy(pass+0x1958,vp,24);memcpy(pass+0x178,P,64);
-    icon_wr64(ctx,0x20,(uintptr_t)pass);icon_vec(canvas,0x160,contexts,sizeof contexts);
+    icon_wr64(ctx,0x20,(uintptr_t)pass);icon_vec(canvas,0x160,contexts,3*sizeof(uintptr_t));
     icon_vec(canvas,0xf8,sub,sizeof sub);icon_vec(sub,0x18,cov,sizeof cov);icon_vec(sub,0,replay,sizeof replay);icon_wr64(canvas,0x120,(uintptr_t)pages);icon_wr64(canvas,0x128,(uintptr_t)(pages+1));icon_wr64(canvas,0x140,1);
     float base[4]={0,0,1000,1000},leaf[4]={100,100,260,260},matrix[16]={160.f/60,0,0,0,0,160.f/60,0,0,0,0,1,0,100,100,0,1},entity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
     memcpy(cov,base,16);cov[0x10]=1;memcpy(cov+0x20,leaf,16);cov[0x30]=1;icon_wr64(cov+0x20,0x18,1);memcpy(replay+0x108,leaf,16);replay[0x118]=1;ld_write_u32(replay,0xc4,1);ld_write_u32(replay,0x11c,7);ld_write_u32(rec,0x40,7);icon_wr64(rec,0x48,1);rec[0x63]=1;ld_write_vec2(rec,0x64,12,12);ld_write_vec4(rec,0x7c,0,0,60,60);memcpy(rec,matrix,64);memcpy(rec+0x8c,matrix,64);
@@ -180,7 +181,12 @@ static void test_icon_local_clip_render(void){
     assert(!memcmp(contents,orig,sizeof orig));
     draw.icon_identity=0;icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_f32(0x12c)==0&&icon_scissor_calls==0);
-    draw.icon_identity=1;icon_wr64(pass,0x2d0,0x987654);icon_scissor_calls=0;
+    draw.icon_identity=1;
+    /* Nested pass (two full records) still cannot widen the leaf. */
+    icon_vec(canvas,0x160,contexts,sizeof contexts);icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
+    icon_vec(canvas,0x160,contexts,3*sizeof(uintptr_t));
+    icon_wr64(pass,0x2d0,0x987654);icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
     g_icon_clip_engine_base=0;g_ld_gse_draw_kind=NULL;g_ld_gse_tls_kind=LD_GLASS_KIND_NONE;g_ld_gse_tls_kind_known=0;
 }

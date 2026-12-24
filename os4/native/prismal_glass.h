@@ -1413,8 +1413,10 @@ static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,floa
     if(!entity||!pass||!g_orig_set_scissor||g_tls_scissor_pass!=pass||!g_tls_scissor_cmd||ld_icon_clip_ptr(pass,0x2d0)!=g_tls_scissor_cmd)LD_ICON_DRAW_DENY(3);
     uintptr_t vt=ld_icon_clip_ptr(pass,0);if(vt!=g_icon_clip_engine_base+0x119e938u||ld_icon_clip_ptr((void*)vt,0x58)!=g_icon_clip_engine_base+0xe01148u)LD_ICON_DRAW_DENY(4);
     uintptr_t contexts=0;unsigned n=0;
-    if(!ld_icon_clip_vector(draw->canvas,0x160,8,1,&contexts,&n)||n!=1)LD_ICON_DRAW_DENY(5);
-    uintptr_t ctx=ld_icon_clip_ptr((void*)contexts,0);if(ctx<4096||ld_icon_clip_ptr((void*)ctx,0x20)!=(uintptr_t)pass)LD_ICON_DRAW_DENY(6);
+    if(!ld_icon_clip_vector(draw->canvas,0x160,0x18,1,&contexts,&n)||n!=1)LD_ICON_DRAW_DENY(5);
+    /* LazyRenderingConfig::push_back and Restore attest a 24-byte record;
+     * DrawHyperMaterial reads the last word, not the vector head. */
+    uintptr_t ctx=ld_icon_clip_ptr((void*)contexts,0x10);if(ctx<4096||ld_icon_clip_ptr((void*)ctx,0x20)!=(uintptr_t)pass)LD_ICON_DRAW_DENY(6);
     int64_t pw=(int64_t)ld_icon_clip_u64(pass,0x20),ph=(int64_t)ld_icon_clip_u64(pass,0x28);
     if(pw<1||ph<1||pw>32768||ph>32768)LD_ICON_DRAW_DENY(7);
     /* Stock full negative-height VkViewport; reject rotated/custom viewport
@@ -2274,6 +2276,14 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         ld_rf_engine_hash(&eng,0xc39134u,0x3b8u,"d4947887449b9e0fd522c57342181df9f2e3e7c7a0d3b007f8828c97cdabddf7")&&
         ld_rf_engine_hash(&eng,0xc2ae84u,0x265cu,"4d26f849a73b5da18c334a80450536bd65d31e0de3caa269a1e8fc4d34d3183c")&&
         ld_rf_engine_hash(&eng,0xc356f4u,0x48u,"c0b9a5d93390982168cc0afd41685542c133a5f630cfa76429014a060dbfc279")&&
+        ld_rf_engine_hash(&eng,0xc4219cu,0x50u,"4c4dc6b7868696a1e460d9daf8e69f9d659d17177a99287abdd1069311d30b98")&&
+        ld_rf_engine_hash(&eng,0xc423dcu,0x12cu,"aec2fa00a7e724f785ccd3113712bb060b1a175e7e2b9922b58d8ac9dbe0da13")&&
+        ld_rf_engine_hash(&eng,0xc28dd8u,0x844u,"ae3839e187e8bdc4517b7ead0612b8bd390ba07bfe89f3ecc4cf4a8ea4de0d16")&&
+        ld_rf_engine_hash(&eng,0xc5cc9cu,0x518u,"a9dbc7f9680914efef0d20bda8de3577aeef191a595294fbec4050369e38f20b")&&
+        ld_rf_engine_hash(&eng,0xc37448u,0x98u,"b816d3c751b78cea0a49b792528e7f1f90ab110eea7cebd00930af545c415b1c")&&
+        ld_rf_engine_hash(&eng,0xc2d4e0u,0x184u,"1cdec450252219c663129fc8e5f087868e6beb2f1e1655846b6502adc0eef3c1")&&
+        ld_rf_engine_hash(&eng,0xd7b700u,0x1d4u,"64bd1fee9e6493368ed9406f110b31bbdfbd06b624e99ae8fbb8984bcfc573a2")&&
+        ld_rf_engine_hash(&eng,0xd7b8d4u,0x150u,"16cfd0f72efd2d95cac131afa6f6e2476ba0a63691d114d22bca48c9832a9521")&&
         ld_rf_engine_hash(&eng,0xc50cf8u,1416u,"caa77ef21f6f8ac37c27071bbca7de2f70f855c5d683e05bf719624867d5bbf8")&&
         ld_rf_engine_hash(&eng,0xc51280u,476u,"4efd0c5e6a47b4a6bdf7b5461ad6149ff83b7dca295c9476a0dc607cf645fc4d")&&
         ld_rf_engine_hash(&eng,0xb2a270u,216u,"3fb118d20211fc60f92a8a3b90a5140a42b47cee0fb197a83a349b233bc03b37")){

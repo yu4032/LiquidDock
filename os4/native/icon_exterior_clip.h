@@ -68,9 +68,11 @@ static inline int ld_icon_clip_snapshot_checked(const void *canvas,struct ld_ico
     if(reason)*reason=0;
     if(!canvas||!out)LD_ICON_CLIP_DENY(21);
     uintptr_t sub=0,cov=0,replay=0,origins=0;unsigned ns=0,nc=0,nr=0,no=0;
-    if(!ld_icon_clip_vector(canvas,0xf8,0x30,1,&sub,&ns)||ns!=1||!ld_icon_clip_vector((void*)sub,0x18,0x20,64,&cov,&nc)||nc<2||!ld_icon_clip_vector((void*)sub,0,0x120,64,&replay,&nr)||!nr||!ld_icon_clip_vector(canvas,0x178,0x10,64,&origins,&no))LD_ICON_CLIP_DENY(22);
+    if(!ld_icon_clip_vector(canvas,0xf8,0x30,1,&sub,&ns)||ns!=1||!ld_icon_clip_vector((void*)sub,0x18,0x20,64,&cov,&nc)||nc<2||!ld_icon_clip_vector((void*)sub,0,0x120,64,&replay,&nr)||!nr||!ld_icon_clip_vector(canvas,0x178,0x138,64,&origins,&no))LD_ICON_CLIP_DENY(22);
     memset(out,0,sizeof *out);
-    if(no){memcpy(&out->ox,(void*)(origins+0x10u*(no-1)),8);if(out->ox!=0||out->oy!=0)LD_ICON_CLIP_DENY(23);}
+    /* Root Canvas starts with no SaveLayerState. Every genuine nested
+     * layer appends a 0x138-byte record and its own subpass/config. */
+    if(no)LD_ICON_CLIP_DENY(23);
     uint64_t start=ld_icon_clip_u64(canvas,0x138),count=ld_icon_clip_u64(canvas,0x140);
     uintptr_t pages=ld_icon_clip_ptr(canvas,0x120),pages_end=ld_icon_clip_ptr(canvas,0x128);
     if(!pages||pages<4096||!count||count>0x10000||start>0x100000||start+count>0x100000)LD_ICON_CLIP_DENY(24);
