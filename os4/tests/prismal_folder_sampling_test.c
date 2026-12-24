@@ -25,11 +25,125 @@ static int elide_square(float size) {
     return ld_should_elide_icon_savelayer(paint, bounds, NULL, 2, 0);
 }
 
+/* Exercise the same render -> BindUBO path as Impeller. The fake native
+ * renderer supplies its current geometry to the UBO and records what was drawn. */
+static uint8_t icon_ubo[0x180];
+static int icon_scissor_calls;
+static float icon_render_w, icon_render_h;
+static float icon_f32(size_t off) {
+    float v;
+    memcpy(&v, icon_ubo + off, sizeof v);
+    return v;
+}
+static uint8_t *map_icon_ubo(void *buffer) { return buffer; }
+static uint8_t icon_bind_ok(void *binder, void *view) { (void)binder; (void)view; return 1; }
+static void icon_set_scissor(void *pass, uint64_t lt, uint64_t rb) {
+    (void)pass; (void)lt; (void)rb;
+    icon_scissor_calls++;
+}
+static uint8_t render_icon_test(void *self, const void *ctx, const void *entity, void *pass) {
+    (void)ctx; (void)entity; (void)pass;
+    memcpy(&icon_render_w, (uint8_t *)self + 0x1c8u, 4);
+    memcpy(&icon_render_h, (uint8_t *)self + 0x1ccu, 4);
+    memset(icon_ubo, 0, sizeof icon_ubo);
+    ld_write_vec3(icon_ubo, 0x10u, icon_render_w, icon_render_h, 30.0f);
+    struct { void *buf, *p1, *p2; uint64_t offset, len; } view =
+        {icon_ubo, NULL, NULL, 0, sizeof icon_ubo};
+    return repl_bind_ubo(NULL, &view);
+}
+static void test_icon_edge_render(void) {
+    struct ld_prismal_options global, scopes[LD_GLASS_SCOPE_COUNT];
+    ld_prismal_options_defaults(&global);
+    for (int i = 0; i < LD_GLASS_SCOPE_COUNT; i++) scopes[i] = global;
+    struct ld_prismal_options *icon = &scopes[LD_GLASS_SCOPE_ICON];
+    icon->outer_shadow_enabled = 1;
+    icon->outer_shadow_radius = 4.0;
+    icon->outer_shadow_offset_y = -2.0;
+    icon->outer_shadow_r = 19;
+    icon->outer_shadow_g = 45;
+    icon->outer_shadow_b = 83;
+    icon->outer_shadow_a = 120;
+    icon->outer_shadow_light_follow = 0.75;
+    icon->backlit_width = 1.2;
+    icon->backlit_strength = 0.65;
+    ld_prismal_publish_scoped_opts(&global, scopes);
+    g_orig_glass_contents_render = render_icon_test;
+    g_fn_devbuf_get_contents = map_icon_ubo;
+    g_orig_bind_ubo = icon_bind_ok;
+    g_orig_set_scissor = icon_set_scissor;
+    g_prismal_glass_active = 1;
+    g_ld_gse_tls_kind = LD_GLASS_KIND_SMALL_ICON;
+    g_ld_gse_tls_kind_known = 1;
+    uint8_t contents[0x200] = {0};
+    ld_write_vec4(contents, 0x1d8u, 0, 0, 160, 160);
+    ld_write_vec2(contents, 0x1c8u, 160, 160);
+    uint8_t original[sizeof contents];
+    memcpy(original, contents, sizeof contents);
+    float entity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 200,200,0,1};
+    int pass = 0, other = 0;
+    repl_set_scissor(&pass, 0, ((uint64_t)1000 << 32) | 1000);
+    icon_scissor_calls = 0;
+    assert(repl_glass_contents_render(contents, NULL, entity, &pass));
+    float d = ld_prismal_get_density();
+    assert(fabsf(icon_f32(0x12c) - 120.0f / 255.0f) < 1e-5f);
+    assert(fabsf(icon_f32(0x130) - 4.0f * d) < 1e-5f);
+    assert(fabsf(icon_f32(0x134) + 2.0f * d) < 1e-5f);
+    assert(fabsf(icon_f32(0x138) - 0.75f) < 1e-5f);
+    assert(fabsf(icon_f32(0x120) - 19.0f / 255.0f) < 1e-5f);
+    assert(fabsf(icon_f32(0x124) - 45.0f / 255.0f) < 1e-5f);
+    assert(fabsf(icon_f32(0x128) - 83.0f / 255.0f) < 1e-5f);
+    assert(fabsf(icon_f32(0x110) - 1.2f * d) < 1e-5f);
+    assert(fabsf(icon_f32(0x114) - 0.65f) < 1e-5f);
+    float pad = icon_f32(0x13c);
+    assert(pad >= (2.0f + 4.0f * (2.0f + 0.42f * 0.75f) + 2.0f) * d - 1e-3f);
+    assert(fabsf(icon_render_w - (160.0f + 2.0f * pad)) < 1e-4f);
+    assert(fabsf(icon_render_h - icon_render_w) < 1e-4f);
+    assert(!memcmp(contents, original, sizeof contents));
+    assert(icon_scissor_calls == 0);
+    assert(!g_tls_icon_shadow_draw && g_tls_expand_pad_px == 0.0f);
+
+    // A rotated affine icon still fits a roomy pass; perspective is unknown.
+    float rotated[16] = {0,1,0,0, -1,0,0,0, 0,0,1,0, 400,200,0,1};
+    assert(repl_glass_contents_render(contents, NULL, rotated, &pass));
+    assert(icon_f32(0x12c) > 0 && icon_render_w > 160);
+    assert(!memcmp(contents, original, sizeof contents));
+    rotated[3] = 0.1f;
+    assert(repl_glass_contents_render(contents, NULL, rotated, &pass));
+    assert(icon_f32(0x12c) == 0 && icon_render_w == 160);
+
+    // Tight clip and unmatched pass never draw a corner-only shadow.
+    repl_set_scissor(&pass, ((uint64_t)200 << 32) | 200,
+                     ((uint64_t)360 << 32) | 360);
+    icon_scissor_calls = 0;
+    assert(repl_glass_contents_render(contents, NULL, entity, &pass));
+    assert(icon_f32(0x12c) == 0 && icon_f32(0x130) == 0 && icon_f32(0x13c) == 0);
+    assert(icon_render_w == 160 && icon_render_h == 160);
+    assert(fabsf(icon_f32(0x114) - 0.65f) < 1e-5f);
+    assert(!memcmp(contents, original, sizeof contents) && icon_scissor_calls == 0);
+    repl_set_scissor(&other, 0, ((uint64_t)1000 << 32) | 1000);
+    assert(repl_glass_contents_render(contents, NULL, entity, &pass));
+    assert(icon_f32(0x12c) == 0 && icon_render_w == 160);
+    g_orig_set_scissor = NULL;
+    assert(repl_glass_contents_render(contents, NULL, entity, &other));
+    assert(icon_f32(0x12c) == 0 && icon_render_w == 160);
+    g_orig_set_scissor = icon_set_scissor;
+
+    // Explicit switch off is not a global change.
+    icon->outer_shadow_enabled = 0;
+    ld_prismal_publish_scoped_opts(&global, scopes);
+    repl_set_scissor(&pass, 0, ((uint64_t)1000 << 32) | 1000);
+    assert(repl_glass_contents_render(contents, NULL, entity, &pass));
+    assert(icon_f32(0x12c) == 0 && icon_f32(0x130) == 0 && icon_render_w == 160);
+    g_ld_gse_tls_kind = LD_GLASS_KIND_NONE;
+    g_ld_gse_tls_kind_known = 0;
+}
+
 int main(void) {
     (void)ld_glass_superellipse_install;
     (void)ld_soft_glass_corner_install;
     (void)ld_soft_glass_se_install;
     (void)ld_prismal_inotify_reload_cb;
+    test_icon_edge_render();
     g_prismal_glass_active = 1;
     ld_gse_record_large_folder_dim(2, 2, 0, 183.f);
     ld_gse_record_large_folder_dim(2, 2, 1, 183.f);

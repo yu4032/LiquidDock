@@ -677,6 +677,8 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
             for (int s = 1; s < LD_GLASS_SCOPE_COUNT; ++s) {
                 ld_prismal_inherit_unset(&c.prismal_scopes[s], &c.prismal, prismal_scope_seen[s]);
             }
+            ld_prismal_normalize_icon_switches(c.prismal_scopes, &c.prismal,
+                                               prismal_scope_seen[LD_GLASS_SCOPE_ICON]);
             ok = 1;
         }
         /* done 后仍有内容 / 未见 end=1（截断）/ 末行无 LF —— 全部保持 ok=0 */

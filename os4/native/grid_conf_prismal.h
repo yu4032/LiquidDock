@@ -230,6 +230,32 @@ static inline void ld_prismal_inherit_unset(struct ld_prismal_options *dst,
     dst->large_folder_2x1_corner = base->large_folder_2x1_corner;
 }
 
+/* Compatibility with old publishers which emitted two special global icon
+ * switches. Generic, explicit icon-scope fields take precedence. Never let an
+ * old switch override another component's inherited edge material. */
+static inline void ld_prismal_normalize_icon_switches(
+        struct ld_prismal_options scopes[LD_GLASS_SCOPE_COUNT],
+        const struct ld_prismal_options *base, const uint64_t icon_seen[2])
+{
+    struct ld_prismal_options *icon = &scopes[LD_GLASS_SCOPE_ICON];
+    size_t n = 0;
+    const struct ld_prismal_conf_entry *tbl = ld_prismal_conf_table(&n);
+    for (size_t i = 0; i < n; ++i) {
+        size_t word = i >> 6;
+        if (word >= 2u || (icon_seen[word] & (1ull << (i & 63u)))) continue;
+        if (tbl[i].off == offsetof(struct ld_prismal_options, backlit_enabled) &&
+            base->icon_backlit_enabled >= 0)
+            icon->backlit_enabled = base->icon_backlit_enabled;
+        if (tbl[i].off == offsetof(struct ld_prismal_options, outer_shadow_enabled) &&
+            base->icon_outer_shadow_enabled >= 0)
+            icon->outer_shadow_enabled = base->icon_outer_shadow_enabled;
+    }
+    for (int i = 0; i < LD_GLASS_SCOPE_COUNT; ++i) {
+        scopes[i].icon_backlit_enabled = -1;
+        scopes[i].icon_outer_shadow_enabled = -1;
+    }
+}
+
 /* Plain decimal only (no exponent, whitespace, NaN or infinity). */
 static inline int ld_grid_parse_plain_decimal(const char *s, double lo, double hi, double *outv)
 {

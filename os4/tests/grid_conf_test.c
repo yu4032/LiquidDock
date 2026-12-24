@@ -142,6 +142,32 @@ int main(void)
         fabs(glass.prismal.backlit_width - 1.2) > 1e-6) {
         puts("FAIL: valid prismal config rejected or misparsed"); return 1;
     }
+    const char *icon_scope_conf = "glass_enabled=1\n"
+        "prismal_outer_shadow_enabled=1\nprismal_outer_shadow_radius=5.0\n"
+        "prismal_icon_outer_shadow_enabled=0\nprismal_icon_backlit_enabled=0\n"
+        "prismal_scope_icon_outer_shadow_enabled=1\nprismal_scope_icon_backlit_enabled=1\n"
+        "prismal_scope_icon_outer_shadow_radius=7.5\nprismal_scope_icon_backlit_width=1.2\nend=1\n";
+    if (!ld_grid_conf_parse(icon_scope_conf, strlen(icon_scope_conf), &glass) ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_ICON].outer_shadow_enabled ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_ICON].backlit_enabled ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_ICON].icon_outer_shadow_enabled != -1 ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_ICON].icon_backlit_enabled != -1 ||
+        fabs(glass.prismal_scopes[LD_GLASS_SCOPE_ICON].outer_shadow_radius - 7.5) > 1e-6 ||
+        fabs(glass.prismal_scopes[LD_GLASS_SCOPE_ICON].backlit_width - 1.2) > 1e-6 ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_DOCK].outer_shadow_enabled ||
+        fabs(glass.prismal_scopes[LD_GLASS_SCOPE_DOCK].outer_shadow_radius - 5.0) > 1e-6 ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_DOCK].icon_backlit_enabled != -1) {
+        puts("FAIL: scoped icon fields must beat old switches and remain isolated"); return 1;
+    }
+    const char *legacy_icon_conf = "glass_enabled=1\n"
+        "prismal_icon_backlit_enabled=0\nprismal_icon_outer_shadow_enabled=0\nend=1\n";
+    if (!ld_grid_conf_parse(legacy_icon_conf, strlen(legacy_icon_conf), &glass) ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_ICON].backlit_enabled ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_ICON].outer_shadow_enabled ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_WIDGET].backlit_enabled ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_WIDGET].outer_shadow_enabled) {
+        puts("FAIL: old icon switches are not migrated into icon scope"); return 1;
+    }
     const char *bad_prismal[] = {
         "glass_enabled=1\nprismal_unknown=1.0\nend=1\n",
         "glass_enabled=1\nprismal_ior=2.5\nend=1\n",
