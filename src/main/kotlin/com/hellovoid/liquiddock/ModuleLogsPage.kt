@@ -72,17 +72,13 @@ private object ModuleLogStore {
         val sb = StringBuilder()
         for (item in sources) {
             val fileName = item.fileName ?: continue
-            val file = File(mediaDir, fileName)
-            val content = runCatching {
-                if (file.isFile && file.canRead()) file.readText() else ""
-            }.getOrDefault("")
-            if (content.isNotBlank()) {
-                if (sources.size > 1) {
+            for ((name, content) in ModuleLogFiles.read(mediaDir, fileName)) {
+                if (sources.size > 1 || ModuleLogFiles.names(fileName).size > 1) {
                     if (sb.isNotEmpty()) sb.append("\n")
                     sb.append("===== ").append(item.label)
-                        .append(" (").append(fileName).append(") =====\n")
+                        .append(" (").append(name).append(") =====\n")
                 }
-                sb.append(content.trimEnd()).append("\n")
+                sb.append(content).append("\n")
             }
         }
         return sb.toString().trimEnd()
@@ -105,10 +101,7 @@ private object ModuleLogStore {
         }
         for (item in targets) {
             val fileName = item.fileName ?: continue
-            runCatching {
-                val file = File(mediaDir, fileName)
-                if (file.exists()) file.writeText("")
-            }
+            ModuleLogFiles.clear(mediaDir, fileName)
         }
     }
 }

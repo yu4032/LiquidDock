@@ -1133,6 +1133,28 @@ static void on_library_loaded(const char *name, void *handle)
     }
 }
 
+/* Worker-only atomic snapshot: survives bootlog rollover and requires no
+ * raster-thread filesystem I/O. Keep it small and replace, never append. */
+static void ld_write_icon_shadow_diag(uint64_t *written){
+    uint64_t now=__atomic_load_n(&g_icon_shadow_diag.generation,__ATOMIC_ACQUIRE);
+    if(now==*written)return;
+    char data[LD_ICON_SHADOW_DIAG_TEXT_MAX],tmp[192];uint64_t captured=0;
+    struct timespec ts={0};(void)clock_gettime(CLOCK_MONOTONIC,&ts);
+    uint64_t ms=(uint64_t)ts.tv_sec*1000u+(uint64_t)ts.tv_nsec/1000000u;
+    size_t n=ld_icon_shadow_format(&g_icon_shadow_diag,data,sizeof data,(int)getpid(),ms,&captured);
+    if(!n)return;
+    const char *path="/sdcard/Android/media/com.hellovoid.liquiddock/liquiddock-icon-shadow-diagnostics.log";
+    int k=snprintf(tmp,sizeof tmp,"%s.%d.tmp",path,(int)getpid());
+    if(k<0||(size_t)k>=sizeof tmp)return;
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0664);
+    if(fd<0)return;
+    size_t done=0;
+    while(done<n){ssize_t m=write(fd,data+done,n-done);if(m<0&&errno==EINTR)continue;if(m<=0)break;done+=(size_t)m;}
+    int closed=close(fd);
+    if(done==n&&!closed&&!rename(tmp,path))*written=captured;
+    else unlink(tmp);
+}
+
 static void *trace_thread(void *unused)
 {
     (void)unused;
@@ -1143,8 +1165,12 @@ static void *trace_thread(void *unused)
     unsigned last_hm_scopes = __atomic_load_n(&g_hm_scope_mask, __ATOMIC_RELAXED);
     unsigned last_hm_dirs = __atomic_load_n(&g_hm_dir_mask, __ATOMIC_RELAXED);
     unsigned idle_ticks = 0;
+    uint64_t shadow_written=UINT64_MAX;
     for (;;) {
         int dirty = 0;
+        int shadow_diag=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)&&
+                        g_home_options.glass_enabled&&g_home_options.glass_icons;
+        if(shadow_diag)ld_write_icon_shadow_diag(&shadow_written);
         int cur_hm_state = __atomic_load_n(&g_hm_status, __ATOMIC_RELAXED);
         int cur_hm_hit_seen = __atomic_load_n(&g_hm_context_hits, __ATOMIC_RELAXED) > 0 ? 1 : 0;
         unsigned cur_hm_scopes = __atomic_load_n(&g_hm_scope_mask, __ATOMIC_RELAXED);
@@ -1195,7 +1221,7 @@ static void *trace_thread(void *unused)
             idle_ticks++;
         }
         if (idle_ticks < 6u) usleep(500000);
-        else if (idle_ticks < 12u) sleep(2);
+        else if (idle_ticks < 12u || shadow_diag) {sleep(2);if(idle_ticks>=12u)idle_ticks=12u;}
         else break;
     }
     return NULL;

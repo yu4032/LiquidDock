@@ -34,6 +34,8 @@
 #ifndef LD_GLASS_SUPERELLIPSE_H
 #define LD_GLASS_SUPERELLIPSE_H
 
+#include "icon_shadow_diag.h"
+#include <time.h>
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
@@ -197,14 +199,14 @@ static inline void ld_gse_log_folder_trace(const struct ld_gse_folder_trace *t, 
         last.snap == t->snap && last.wp == t->wp && last.group == t->group && last.model == t->model &&
         !memcmp(last.observed_rect, t->observed_rect, sizeof t->observed_rect)) return;
     last = *t;
-    /* Two anonymous folder sizes alternate in CI254, exhausting the unknown
-     * budget before a documented origin can be seen. Keep a separate budget. */
-    static unsigned unlinked_reports, linked_reports;
-    unsigned *counter=t->model>0 ? &linked_reports : &unlinked_reports;
-    unsigned limit=t->model>0 ? 64u : 128u;
-    unsigned report=__atomic_load_n(counter,__ATOMIC_RELAXED);
-    do { if(report>=limit) return; } while (!__atomic_compare_exchange_n(
-        counter,&report,report+1u,1,__ATOMIC_RELAXED,__ATOMIC_RELAXED));
+    /* Alternating folder owners and subpixel animation changes defeat a
+     * last-sample comparison. Preserve distinct linked/unlinked evidence
+     * without producing a raster-rate persistent log. */
+    static struct ld_icon_diag_burst budget;
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts))return;
+    uint64_t ms=(uint64_t)ts.tv_sec*1000u+(uint64_t)ts.tv_nsec/1000000u;
+    if(!ld_icon_diag_burst_claim(&budget,t->model>0,ms,500u,32u))return;
     ld_blog("folder capture: filter=%p canvas=%p ctx=%p scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u no_downsample=%d rect=%.3f,%.3f,%.3f,%.3f model_id=%lld",
             (void *)t->filter, canvas, (void *)t->context,
             t->scope, t->rate, t->window_blur, t->group, t->unwraps,

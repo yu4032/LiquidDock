@@ -92,8 +92,8 @@ static void test_icon_edge_render(void) {
     icon_scissor_calls = 0;
     assert(repl_glass_contents_render(contents, NULL, entity, &pass));
     float d = ld_prismal_get_density();
-    assert(fabsf(icon_f32(0x12c) - 120.0f / 255.0f) < 1e-5f);
-    assert(fabsf(icon_f32(0x130) - 4.0f * d) < 1e-5f);
+    /* A geometry-only icon classification and roomy scissor are not ownership. */
+    assert(icon_f32(0x12c) == 0 && icon_f32(0x130) == 0);
     assert(fabsf(icon_f32(0x134) + 2.0f * d) < 1e-5f);
     assert(fabsf(icon_f32(0x138) - 0.75f) < 1e-5f);
     assert(fabsf(icon_f32(0x120) - 19.0f / 255.0f) < 1e-5f);
@@ -102,17 +102,17 @@ static void test_icon_edge_render(void) {
     assert(fabsf(icon_f32(0x110) - 1.2f * d) < 1e-5f);
     assert(fabsf(icon_f32(0x114) - 0.65f) < 1e-5f);
     float pad = icon_f32(0x13c);
-    assert(pad >= (2.0f + 4.0f * (2.0f + 0.42f * 0.75f) + 2.0f) * d - 1e-3f);
+    assert(pad == 0);
     assert(fabsf(icon_render_w - (160.0f + 2.0f * pad)) < 1e-4f);
     assert(fabsf(icon_render_h - icon_render_w) < 1e-4f);
     assert(!memcmp(contents, original, sizeof contents));
     assert(icon_scissor_calls == 0);
     assert(!g_tls_icon_shadow_draw && g_tls_expand_pad_px == 0.0f);
 
-    // A rotated affine icon still fits a roomy pass; perspective is unknown.
+    // A rotated affine matrix cannot replace a verified live owner.
     float rotated[16] = {0,1,0,0, -1,0,0,0, 0,0,1,0, 400,200,0,1};
     assert(repl_glass_contents_render(contents, NULL, rotated, &pass));
-    assert(icon_f32(0x12c) > 0 && icon_render_w > 160);
+    assert(icon_f32(0x12c) == 0 && icon_render_w == 160);
     assert(!memcmp(contents, original, sizeof contents));
     rotated[3] = 0.1f;
     assert(repl_glass_contents_render(contents, NULL, rotated, &pass));
@@ -140,10 +140,10 @@ static void test_icon_edge_render(void) {
     ld_prismal_publish_scoped_opts(&global, scopes);
     repl_set_scissor(&pass, 0, ((uint64_t)1000 << 32) | 1000);
     assert(repl_glass_contents_render(contents, NULL, entity, &pass));
-    // Shadow off must not remove the separately enabled outline's margin.
+    // Preserve separately enabled in-quad outline, but no unproven extrusion.
     assert(icon_f32(0x12c) == 0 && icon_f32(0x130) == 0);
-    assert(icon_f32(0x114) > 0 && fabsf(icon_f32(0x13c) - 3.2f*d) < 1e-4f);
-    assert(fabsf(icon_render_w - (160.f + 6.4f*d)) < 1e-4f);
+    assert(icon_f32(0x114) > 0 && icon_f32(0x13c) == 0);
+    assert(icon_render_w == 160);
     icon->icon_backlit_enabled = 0;
     ld_prismal_publish_scoped_opts(&global, scopes);
     assert(repl_glass_contents_render(contents, NULL, entity, &pass));
@@ -181,7 +181,12 @@ static void test_icon_local_clip_render(void){
     assert(!memcmp(contents,orig,sizeof orig));
     draw.icon_identity=0;icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_f32(0x12c)==0&&icon_scissor_calls==0);
+    /* Even a genuine owner cannot attest a stale wide scissor. */
     draw.icon_identity=1;
+    repl_set_scissor(pass,ld_icon_scissor_xy(0,0),ld_icon_scissor_xy(1000,1000));icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));
+    assert(icon_render_w==160&&icon_f32(0x12c)==0&&icon_scissor_calls==0);
+    repl_set_scissor(pass,lt,rb);
     /* Nested pass (two full records) still cannot widen the leaf. */
     icon_vec(canvas,0x160,contexts,sizeof contexts);icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
@@ -216,9 +221,9 @@ static void test_icon_local_clip_render(void){
     icon_wr64(outer_replay,8,1);icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
     icon_wr64(outer_replay,8,0);
-    /* A tight outer ancestor cannot be widened even with ample child storage. */
+    /* A genuine outer ancestor crops only the halo; body remains intact. */
     root_parent[0]=290;memcpy(outer_cov+0x20,root_parent,16);memcpy(outer_replay+0x108,root_parent,16);
-    icon_scissor_calls=0;assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
+    icon_scissor_calls=0;assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w>160&&icon_scissor_calls==2);
     root_parent[0]=100;memcpy(outer_cov+0x20,root_parent,16);memcpy(outer_replay+0x108,root_parent,16);
     icon_wr64(cov,0x18,0);icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);

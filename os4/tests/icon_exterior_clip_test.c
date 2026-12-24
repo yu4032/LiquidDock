@@ -22,7 +22,7 @@ static void test_stack(void){
     assert(ld_icon_clip_snapshot(canvas,&p));assert(p.parent.l==25&&p.leaf.r==267);
     /* Child transforms do not retroactively transform an already clipped
      * path. The replay freezes the original pass-local clip transform. */
-    float moved[16];memcpy(moved,m,sizeof moved);moved[12]+=20.f;memcpy(rec,moved,64);
+    float moved[16];memcpy(moved,m,sizeof moved);moved[12]+=20.f;moved[4]=.15f;memcpy(rec,moved,64);
     assert(ld_icon_clip_snapshot(canvas,&p));
     memcpy(replay+0x120+0xc8,moved,64);
     int frozen_reason=0;
@@ -37,7 +37,17 @@ static void test_stack(void){
     vector(canvas,0x178,saved_layer,16);
     assert(!ld_icon_clip_snapshot_checked(canvas,&p,&reason)&&reason==22);
     vector(canvas,0x178,saved_layer,0);assert(ld_icon_clip_snapshot(canvas,&p));
-    wr64(replay,8,1);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(replay,8,0);
+    wr64(replay,8,1);assert(!ld_icon_clip_snapshot(canvas,&p));
+    /* A GPU replay is not necessarily nonrectangular. Only a same-frame,
+     * native FillRect producer witness can certify this exact replay. */
+    struct ld_icon_rect_witness_scope witness={.canvas=canvas};
+    struct ld_icon_rect_witness_scope *old_witness=g_ld_icon_rect_witness;
+    g_ld_icon_rect_witness=&witness;
+    assert(ld_icon_rect_witness_record(&witness,0,replay,parent));
+    assert(ld_icon_clip_snapshot(canvas,&p));
+    wr64(replay,8,2);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(replay,8,1);
+    ld_icon_rect_witness_prune(&witness,0);assert(!ld_icon_clip_snapshot(canvas,&p));
+    g_ld_icon_rect_witness=old_witness;wr64(replay,8,0);
     wr32(replay,0xc4,2);assert(!ld_icon_clip_snapshot(canvas,&p));wr32(replay,0xc4,1);
     wr32(replay+0x120,0x11c,11);assert(!ld_icon_clip_snapshot(canvas,&p));wr32(replay+0x120,0x11c,12);
     cov[0x30]=0;assert(!ld_icon_clip_snapshot(canvas,&p));cov[0x30]=1;
@@ -84,6 +94,28 @@ static void test_inherited_save_depth(void){
     wr64(records,0x48,0);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(records,0x48,1);
     rect[2]=166;memcpy(records+0x7c,rect,16);assert(!ld_icon_clip_snapshot(canvas,&p));
 }
+/* Actual CI267 PID3487 stage46 and stage42. The raw body and clip
+ * agree, but screen-edge clipping must not turn off the entire halo. */
+static void test_actual_screen_edge(void){
+    const float s=2.8687f, x=26.8f,y=24.92f,w=58.07f,h=58.07f,pad=37.65f;
+    struct ld_icon_clip_proof p={.base={0,0,1880,3008},.parent={0,0,1880,3008},
+        .clip={x,y,x+w,y+h},.matrix={-s,0,0,0,0,-s,0,0,0,0,1,0,1926.29f,972.38f,0,1}};
+    uint64_t lt=0,rb=0;int reason=0;
+    assert(ld_icon_bounds(p.matrix,x,y,x+w,y+h,&p.leaf));
+    assert(ld_icon_clip_scissor_checked(&p,p.matrix,x,y,w,h,s*w,s*h,pad,1880,3008,xy(1682,734),xy(1850,901),&lt,&rb,&reason));
+    assert(lt==xy(1645,696)&&rb==xy(1880,939));
+    p.matrix[12]=2034.60f;
+    assert(ld_icon_bounds(p.matrix,x,y,x+w,y+h,&p.leaf));p.leaf.r=1880;
+    assert(ld_icon_clip_scissor_checked(&p,p.matrix,x,y,w,h,s*w,s*h,pad,1880,3008,xy(1791,734),xy(1880,901),&lt,&rb,&reason));
+    assert(lt==xy(1753,696)&&rb==xy(1880,939));
+    /* Different raw extent hidden behind the same edge is not the same leaf. */
+    assert(!ld_icon_clip_scissor(&p,p.matrix,x-4,y,w+4,h,s*(w+4),s*h,pad,1880,3008,xy(1791,734),xy(1880,901),&lt,&rb));
+    assert(!ld_icon_clip_scissor(&p,p.matrix,x,y,w,h,s*w,s*h,pad,1880,3008,xy(1790,734),xy(1880,901),&lt,&rb));
+    /* Fractional parent whose outward old scissor cannot be preserved:
+     * refuse instead of shrinking native pixels or drawing beyond parent. */
+    p.parent.r=p.leaf.r=1879.4f;
+    assert(!ld_icon_clip_scissor(&p,p.matrix,x,y,w,h,s*w,s*h,pad,1880,3008,xy(1791,734),xy(1880,901),&lt,&rb));
+}
 int main(void){
     struct ld_icon_clip_proof p={.base={100,200,900,800},.parent={100,200,900,800},.leaf={200,300,366.6f,466.6f},.ox=100,.oy=200,.clip={0,0,61,61},.matrix={166.6f/61,0,0,0,0,166.6f/61,0,0,0,0,1,0,200,300,0,1}};
     float m[16];memcpy(m,p.matrix,sizeof m);m[12]-=p.ox;m[13]-=p.oy;
@@ -91,14 +123,15 @@ int main(void){
     assert(ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
     assert(lt==xy(70,70)&&rb==xy(297,297));
     assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(99,100),xy(267,267),&lt,&rb));
-    p.parent.l=180;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));p.parent.l=100;
+    p.parent.l=180;assert(ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));assert(lt==xy(80,70)&&rb==xy(297,297));p.parent.l=100;
     m[12]+=5;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));m[12]-=5;
     m[3]=.03;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));m[3]=0;
-    assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,200,800,600,xy(100,100),xy(267,267),&lt,&rb));
+    assert(ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,200,800,600,xy(100,100),xy(267,267),&lt,&rb));assert(lt==xy(0,0)&&rb==xy(467,467));
     const float physical[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
     assert(ld_icon_clip_scissor(&p,physical,100,100,166.6f,166.6f,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
     assert(lt==xy(70,70)&&rb==xy(297,297));
     m[1]=.5;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
+    test_actual_screen_edge();
     test_proper_quarter_turns();
     test_stack();
     test_inherited_save_depth();

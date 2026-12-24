@@ -10,6 +10,8 @@
 #include "dart_heap.h"
 #include "hyper_engine_resolver.h"
 #include "sha256_region.h"
+#include "icon_exterior_clip.h"
+static uintptr_t g_ld_icon_rect_witness_base;
 
 struct ld_rf_hfa4 { float x,y,r,b; };
 typedef void (*ld_rf_render_target_fn)(void *, void *, void *, struct ld_rf_hfa4, unsigned, const float *);
@@ -44,6 +46,12 @@ static void ld_rf_dispatch_ctor(void *self,void *context,void *target,unsigned a
                                unsigned blend,uint64_t rect0,uint64_t rect1) {
     uintptr_t lr=(uintptr_t)__builtin_return_address(0);
     g_rf_dispatch_ctor_orig(self,context,target,a,b,blend,rect0,rect1);
+    if(g_ld_icon_rect_witness&&lr==g_rf_engine_base+0xc63218u&&self){
+        /* Exactly one dispatcher in this root lifetime. Multiple apparent
+         * canvases revoke the witness rather than reusing earlier tags. */
+        if(g_ld_icon_rect_witness->canvas)g_ld_icon_rect_witness=NULL;
+        else g_ld_icon_rect_witness->canvas=(uint8_t*)self+0x1d0u;
+    }
     if (g_rf_root_draw && g_rf_root_draw->valid &&
         lr==g_rf_engine_base+0xc63218u && self) {
         if (g_rf_root_draw->canvas) g_rf_root_draw->valid=0;
@@ -59,6 +67,18 @@ static inline void ld_rf_root_note(enum ld_rf_note_code code,const char*reason) 
         ld_rf_note(code,reason);
     }
 }
+/* Scoped to the original native present RenderToTarget calls, independent
+ * of whether the separate return-animation state machine has a flight. */
+static void ld_rf_render_target_scoped(void *context,void *target,void *list,
+        struct ld_rf_hfa4 rect,unsigned flag,const float *matrix,uintptr_t lr){
+    struct ld_icon_rect_witness_scope scope;
+    struct ld_icon_rect_witness_scope *prior=g_ld_icon_rect_witness;
+    scope.canvas=NULL;scope.valid=0;
+    g_ld_icon_rect_witness=(!prior&&__atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE)&&
+        (lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||lr==g_rf_engine_base+0xf4d2d0u))?&scope:NULL;
+    g_rf_render_target_orig(context,target,list,rect,flag,matrix);
+    g_ld_icon_rect_witness=prior;
+}
 static void ld_rf_render_target(void *context,void *target,void *list,
         struct ld_rf_hfa4 rect,unsigned flag,const float *matrix) {
     uintptr_t lr=(uintptr_t)__builtin_return_address(0);
@@ -66,7 +86,7 @@ static void ld_rf_render_target(void *context,void *target,void *list,
     struct ld_rf_root_draw *prior=g_rf_root_draw;
     if (!prior && (!ld_rf_renderer_ready() || !ld_rf_source_ready() || !ld_rf_tracking())) {
         g_rf_last_root_rejection=-1;
-        g_rf_render_target_orig(context,target,list,rect,flag,matrix);
+        ld_rf_render_target_scoped(context,target,list,rect,flag,matrix,lr);
         return;
     }
     if (!prior && ld_rf_renderer_ready() && ld_rf_source_ready() && ld_rf_tracking() &&
@@ -100,7 +120,7 @@ static void ld_rf_render_target(void *context,void *target,void *list,
     else if(!prior) ld_rf_root_note(LD_RF_ROOT_CALLER,"root rejected: unverified present-frame caller");
     /* Unknown/nested targets must not inherit an outer canvas. */
     g_rf_root_draw=&root;
-    g_rf_render_target_orig(context,target,list,rect,flag,matrix);
+    ld_rf_render_target_scoped(context,target,list,rect,flag,matrix,lr);
     g_rf_root_draw=prior;
     if (root.valid) {
         ld_rf_render_end(&g_rf_root_guard);
@@ -186,6 +206,65 @@ static inline int ld_rf_engine_hash(const struct ld_hyper_engine_info *eng,
     for(unsigned i=0;i<32;i++)
         if(expected[i*2]!=hex[digest[i]>>4]||expected[i*2+1]!=hex[digest[i]&15]) return 0;
     return expected[64]==0;
+}
+/* The exact FillRect geometry is the sole exception to the no-GPU
+ * ancestor rule. Observe the native append, not merely a matching AABB. */
+typedef void (*ld_icon_clip_geometry_fn)(void*,const void*,unsigned,bool,bool);
+static ld_icon_clip_geometry_fn g_ld_icon_clip_geometry_orig;
+static inline int ld_icon_root_replay(const void *canvas,uintptr_t *replay,unsigned *nr){
+    uintptr_t sub=0;unsigned ns=0;
+    return ld_icon_clip_vector(canvas,0xf8,0x30,8,&sub,&ns)&&ns==1&&
+           ld_icon_clip_vector((void*)sub,0,0x120,64,replay,nr);
+}
+static inline int ld_icon_read_root_matrix(const void *canvas,float m[16]){
+    uint64_t start=ld_icon_clip_u64(canvas,0x138),count=ld_icon_clip_u64(canvas,0x140);
+    uintptr_t pages=ld_icon_clip_ptr(canvas,0x120),end=ld_icon_clip_ptr(canvas,0x128);
+    if(!pages||pages<4096||end<pages||(end-pages)%8||!count||count>0x10000||
+       start>0x100000||start+count>0x100000)return 0;
+    uint64_t i=start+count-1;
+    if((i>>4)>=(end-pages)/8)return 0;
+    uintptr_t p=ld_icon_clip_ptr((void*)pages,(unsigned)(i>>4)*8u);
+    if(p<4096)return 0;
+    memcpy(m,(void*)(p+(i&15u)*0x260u),64);
+    return ld_icon_affine(m);
+}
+static void ld_icon_clip_geometry(void *canvas,const void *geometry,unsigned op,bool aa,bool special){
+    uintptr_t lr=(uintptr_t)__builtin_return_address(0);
+    uintptr_t base=__atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE);
+    struct ld_icon_rect_witness_scope *s=g_ld_icon_rect_witness;
+    uintptr_t replay=0;unsigned nr=0;
+    float m[16];struct ld_icon_clip_rect raw={0};int candidate=0;
+    if(base&&s&&s->canvas==canvas&&ld_icon_root_replay(canvas,&replay,&nr)){
+        /* Native Restore trims replay end; any new ClipGeometry may reuse
+         * its index. Revoke stale tags before even a nonrectangular append. */
+        ld_icon_rect_witness_prune(s,nr);
+        if(nr<64&&geometry&&op==1&&!special&&
+           (lr==base+0xc50c9cu||lr==base+0xc5127cu)&&
+           ld_icon_clip_ptr(geometry,0)==base+0x119b280u&&ld_icon_read_root_matrix(canvas,m)){
+            struct ld_icon_clip_rect r=ld_icon_clip_read_rect(geometry,8);
+            candidate=ld_icon_bounds(m,r.l,r.t,r.r,r.b,&raw);
+        }
+    }
+    g_ld_icon_clip_geometry_orig(canvas,geometry,op,aa,special);
+    unsigned after=0;
+    if(!candidate||g_ld_icon_rect_witness!=s||!ld_icon_root_replay(canvas,&replay,&after)||after!=nr+1)return;
+    const uint8_t *e=(const uint8_t*)(replay+nr*0x120u);
+    float frozen[16];memcpy(frozen,e+0xc8,64);
+    if(!ld_icon_affine(frozen))return;
+    for(unsigned k=0;k<16;k++)if(fabsf(frozen[k]-m[k])>.001f)return;
+    ld_icon_rect_witness_record(s,nr,e,raw);
+}
+static void ld_icon_rect_witness_install(const struct native_api *api,const struct ld_hyper_engine_info *eng){
+    if(g_ld_icon_clip_geometry_orig||!api||!api->hook||
+       !ld_rf_engine_hash(eng,0xc394ec,0x1c4c,"d5560b111561f1cc1332c7f58300a58bd827c709ac176cc915a3899772b36d92")||
+       !ld_rf_engine_hash(eng,0xc50c54,0x58,"cbd27383578dc73108df13b84439e4dde667bf74ff6ba0b055657678a592c6e4")||
+       !ld_rf_engine_hash(eng,0xd80dfc,0xf4,"1d826bfd0585efe241c400469a193756071d10738943ef1b4a945796d7d9cf66")||
+       !ld_rf_engine_hash(eng,0xc50cf8,1416,"caa77ef21f6f8ac37c27071bbca7de2f70f855c5d683e05bf719624867d5bbf8"))return;
+    uintptr_t base=eng->elf_base;
+    if(api->hook((void*)(base+0xc394ecu),(void*)ld_icon_clip_geometry,(void**)&g_ld_icon_clip_geometry_orig)==0&&g_ld_icon_clip_geometry_orig){
+        __atomic_store_n(&g_ld_icon_rect_witness_base,base,__ATOMIC_RELEASE);
+        ld_blog("icon exterior FillRect replay producer witness installed");
+    }
 }
 static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
     static int attempted;

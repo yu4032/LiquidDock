@@ -11,6 +11,9 @@ struct ld_icon_clip_proof {struct ld_icon_clip_rect base,parent,leaf;float ox,oy
 static inline int ld_icon_rect_ok(struct ld_icon_clip_rect v){return isfinite(v.l)&&isfinite(v.t)&&isfinite(v.r)&&isfinite(v.b)&&v.r>v.l&&v.b>v.t;}
 static inline int ld_icon_rect_contains(struct ld_icon_clip_rect a,struct ld_icon_clip_rect b,float eps){return ld_icon_rect_ok(a)&&ld_icon_rect_ok(b)&&b.l>=a.l-eps&&b.t>=a.t-eps&&b.r<=a.r+eps&&b.b<=a.b+eps;}
 static inline int ld_icon_rect_equal(struct ld_icon_clip_rect a,struct ld_icon_clip_rect b,float eps){return ld_icon_rect_contains(a,b,eps)&&ld_icon_rect_contains(b,a,eps);}
+static inline struct ld_icon_clip_rect ld_icon_clip_intersect(struct ld_icon_clip_rect a,struct ld_icon_clip_rect b){
+    return (struct ld_icon_clip_rect){fmaxf(a.l,b.l),fmaxf(a.t,b.t),fminf(a.r,b.r),fminf(a.b,b.b)};
+}
 static inline int ld_icon_affine(const float *m){
     for(unsigned i=0;i<16;i++)if(!isfinite(m[i]))return 0;
     if(fabsf(m[3])>1e-5f||fabsf(m[7])>1e-5f||fabsf(m[15]-1)>1e-5f)return 0;
@@ -49,16 +52,26 @@ static inline int ld_icon_clip_scissor_checked(const struct ld_icon_clip_proof *
     struct ld_icon_clip_rect roundbase={floorf(base.l),floorf(base.t),ceilf(base.r),ceilf(base.b)};
     if(!ld_icon_rect_ok(base)||!ld_icon_rect_equal(target,roundbase,0)||!ld_icon_rect_contains(base,parent,0)||!ld_icon_rect_contains(target,parent,0)||!ld_icon_rect_contains(parent,leaf,0)||ld_icon_rect_equal(parent,leaf,.01f)||!ld_icon_bounds(p->matrix,p->clip[0],p->clip[1],p->clip[2],p->clip[3],&clip))LD_ICON_MATH_DENY(41);
     clip=ld_icon_local_rect(clip,p->ox,p->oy);
-    if(!ld_icon_bounds(m,x,y,x+w,y+h,&body)||!ld_icon_rect_equal(clip,leaf,.75f)||!ld_icon_rect_equal(body,leaf,.75f))LD_ICON_MATH_DENY(42);
+    /* Compare the uncropped body and leaf geometry first. Their visible
+     * intersections must then match the actual retained clip coverage. */
+    if(!ld_icon_bounds(m,x,y,x+w,y+h,&body)||!ld_icon_rect_equal(clip,body,.75f)||
+       !ld_icon_rect_equal(ld_icon_clip_intersect(clip,parent),leaf,.75f)||
+       !ld_icon_rect_equal(ld_icon_clip_intersect(body,parent),leaf,.75f))LD_ICON_MATH_DENY(42);
     if(lt!=ld_icon_scissor_xy((int32_t)floorf(leaf.l),(int32_t)floorf(leaf.t))||rb!=ld_icon_scissor_xy((int32_t)ceilf(leaf.r),(int32_t)ceilf(leaf.b)))LD_ICON_MATH_DENY(43);
     float sx=sqrtf(m[0]*m[0]+m[1]*m[1]),sy=sqrtf(m[4]*m[4]+m[5]*m[5]),qs=gx/w;
     if(!isfinite(sx)||!isfinite(sy)||qs<.25f||qs>8||sx<=0||sy<=0||fabsf(sx-qs)>qs*.10f||fabsf(sy*h-gy)>gy*.10f||fabsf(qs-gy/h)>qs*.10f||fabsf(m[0]*m[4]+m[1]*m[5])>sx*sy*.02f)LD_ICON_MATH_DENY(44);
     float padq=pad/qs;
     if(!ld_icon_bounds(m,x-padq,y-padq,x+w+padq,y+h+padq,&expanded))LD_ICON_MATH_DENY(45);
-    /* Round the render quad to pixels, then require every pixel to be within
-     * the ancestor rectangle. Do not silently truncate the optical halo. */
+    /* Keep the full padded quad and its SDF; crop only at the genuine
+     * ancestor/target edge, so touching an edge doesn't toggle the entire
+     * shadow. Inward-round the proved parent, never drop native body pixels. */
     struct ld_icon_clip_rect pixels={floorf(expanded.l),floorf(expanded.t),ceilf(expanded.r),ceilf(expanded.b)};
-    if(!ld_icon_rect_contains(parent,pixels,0)||!ld_icon_rect_contains(target,pixels,0))LD_ICON_MATH_DENY(46);
+    struct ld_icon_clip_rect allowed={ceilf(parent.l),ceilf(parent.t),floorf(parent.r),floorf(parent.b)};
+    pixels=ld_icon_clip_intersect(ld_icon_clip_intersect(pixels,allowed),target);
+    struct ld_icon_clip_rect old={(float)(int32_t)(uint32_t)lt,(float)(int32_t)(lt>>32),
+                                  (float)(int32_t)(uint32_t)rb,(float)(int32_t)(rb>>32)};
+    if(!ld_icon_rect_contains(parent,pixels,0)||!ld_icon_rect_contains(target,pixels,0)||
+       !ld_icon_rect_contains(pixels,old,0)||ld_icon_rect_equal(pixels,old,0))LD_ICON_MATH_DENY(46);
     *new_lt=ld_icon_scissor_xy((int32_t)pixels.l,(int32_t)pixels.t);*new_rb=ld_icon_scissor_xy((int32_t)pixels.r,(int32_t)pixels.b);return 1;
 }
 #undef LD_ICON_MATH_DENY
@@ -75,12 +88,45 @@ static inline int ld_icon_clip_vector(const void *p,unsigned off,unsigned stride
     *begin=b;*count=(unsigned)((e-b)/stride);return 1;
 }
 static inline struct ld_icon_clip_rect ld_icon_clip_read_rect(const void *v,unsigned off){struct ld_icon_clip_rect r;memcpy(&r,(const uint8_t*)v+off,sizeof r);return r;}
-static inline struct ld_icon_clip_rect ld_icon_clip_intersect(struct ld_icon_clip_rect a,struct ld_icon_clip_rect b){
-    return (struct ld_icon_clip_rect){fmaxf(a.l,b.l),fmaxf(a.t,b.t),fminf(a.r,b.r),fminf(a.b,b.b)};
+
+/* A FillRect may generate a GPU replay under Vulkan quarter-turn. Its
+ * producer is observed synchronously only inside an attested root render.
+ * No retained native buffer or shape object is dereferenced by the proof. */
+struct ld_icon_rect_witness_tag {
+    struct ld_icon_clip_rect raw;
+    uint8_t buffers[0x40], tail[0x5c];
+};
+struct ld_icon_rect_witness_scope {
+    void *canvas;
+    uint64_t valid;
+    struct ld_icon_rect_witness_tag tags[64];
+};
+static __thread struct ld_icon_rect_witness_scope *g_ld_icon_rect_witness;
+static inline void ld_icon_rect_witness_prune(struct ld_icon_rect_witness_scope *s,unsigned index){
+    if(s&&index<64)s->valid&=(UINT64_C(1)<<index)-1u;
+}
+static inline int ld_icon_rect_witness_record(struct ld_icon_rect_witness_scope *s,unsigned index,const uint8_t *entry,struct ld_icon_clip_rect raw){
+    if(!s||!s->canvas||index>=64||!entry||!ld_icon_rect_ok(raw)||entry[0x118]!=1||ld_icon_clip_u32(entry,0xc4)!=1||
+       (!ld_icon_clip_u64(entry,8)&&!ld_icon_clip_u64(entry,0x18)))return 0;
+    struct ld_icon_rect_witness_tag *t=&s->tags[index];
+    t->raw=raw;memcpy(t->buffers,entry,sizeof t->buffers);memcpy(t->tail,entry+0xc4,sizeof t->tail);
+    s->valid|=UINT64_C(1)<<index;return 1;
+}
+static inline int ld_icon_rect_witness_match(const void *canvas,unsigned depth,unsigned index,const uint8_t *entry,
+       struct ld_icon_clip_rect previous,struct ld_icon_clip_rect *bound){
+    struct ld_icon_rect_witness_scope *s=g_ld_icon_rect_witness;
+    if(depth!=0||!s||s->canvas!=canvas||index>=64||!(s->valid&(UINT64_C(1)<<index)))return 0;
+    const struct ld_icon_rect_witness_tag *t=&s->tags[index];
+    if(memcmp(t->buffers,entry,sizeof t->buffers)||memcmp(t->tail,entry+0xc4,sizeof t->tail))return 0;
+    struct ld_icon_clip_rect actual=ld_icon_clip_read_rect(entry,0x108);
+    struct ld_icon_clip_rect expected=ld_icon_clip_intersect(t->raw,previous);
+    if(!ld_icon_rect_equal(expected,actual,.01f))return 0;
+    *bound=ld_icon_clip_intersect(*bound,t->raw);
+    return ld_icon_rect_ok(*bound);
 }
 /* Earlier subpasses retain their cumulative clip and are composited as
  * ancestors. Admit only rectangular coverage with no replay GPU geometry. */
-static inline int ld_icon_clip_outer(const void *sub,uint64_t inherited,struct ld_icon_clip_rect *last,uint64_t *height){
+static inline int ld_icon_clip_outer(const void *canvas,unsigned depth,const void *sub,uint64_t inherited,struct ld_icon_clip_rect *last,uint64_t *height){
     uintptr_t cov=0,replay=0;unsigned nc=0,nr=0;
     if(!ld_icon_clip_vector(sub,0x18,0x20,64,&cov,&nc)||!nc||
        !ld_icon_clip_vector(sub,0,0x120,64,&replay,&nr)||nr>nc-1)return 0;
@@ -97,9 +143,11 @@ static inline int ld_icon_clip_outer(const void *sub,uint64_t inherited,struct l
     for(unsigned i=0;i<nr;i++){
         const uint8_t *e=(const uint8_t*)(replay+0x120u*i);
         struct ld_icon_clip_rect r=ld_icon_clip_read_rect(e,0x108);
-        if(ld_icon_clip_u64(e,8)||ld_icon_clip_u64(e,0x18)||e[0x118]!=1||ld_icon_clip_u32(e,0xc4)!=1||!ld_icon_rect_ok(r))return 0;
+        if(e[0x118]!=1||ld_icon_clip_u32(e,0xc4)!=1||!ld_icon_rect_ok(r))return 0;
         while(at<nc&&!ld_icon_rect_equal(ld_icon_clip_read_rect((void*)(cov+at*0x20u),0),r,.75f))at++;
         if(at>=nc)return 0;
+        if((ld_icon_clip_u64(e,8)||ld_icon_clip_u64(e,0x18))&&
+           !ld_icon_rect_witness_match(canvas,depth,i,e,ld_icon_clip_read_rect((void*)(cov+(at-1)*0x20u),0),&bound))return 0;
         at++;
     }
     *last=bound;*height=h;return 1;
@@ -124,7 +172,7 @@ static inline int ld_icon_clip_snapshot_depth_checked(const void *canvas,unsigne
     struct ld_icon_clip_rect outer={0};
     for(unsigned i=0;i+1<ns;i++){
         struct ld_icon_clip_rect last;
-        if(!ld_icon_clip_outer((void*)(sub+i*0x30u),inherited,&last,&inherited))LD_ICON_CLIP_DENY(37);
+        if(!ld_icon_clip_outer(canvas,i,(void*)(sub+i*0x30u),inherited,&last,&inherited))LD_ICON_CLIP_DENY(37);
         outer=i?ld_icon_clip_intersect(outer,last):last;
         if(!ld_icon_rect_ok(outer))LD_ICON_CLIP_DENY(37);
     }
@@ -140,8 +188,10 @@ static inline int ld_icon_clip_snapshot_depth_checked(const void *canvas,unsigne
     const uint8_t *rec=(const uint8_t*)(page+(idx&15u)*0x260u);
     if(rec[0x63]!=1)LD_ICON_CLIP_DENY(27);
     float radii[2];memcpy(radii,rec+0x64,8);if(!isfinite(radii[0])||!isfinite(radii[1])||(radii[0]<=.5f&&radii[1]<=.5f))LD_ICON_CLIP_DENY(28);
-    memcpy(out->clip,rec+0x7c,16);memcpy(out->matrix,rec+0x8c,64);float current[16];memcpy(current,rec,64);
-    if(!ld_icon_affine(out->matrix)||!ld_icon_affine(current))LD_ICON_CLIP_DENY(29);
+    memcpy(out->clip,rec+0x7c,16);memcpy(out->matrix,rec+0x8c,64);
+    /* A later Canvas transform cannot change the frozen clip; the actual
+     * draw entity's matrix is separately checked by the scissor proof. */
+    if(!ld_icon_affine(out->matrix))LD_ICON_CLIP_DENY(29);
     struct ld_icon_clip_rect prev={0};uint64_t height=0;
     for(unsigned i=0;i<nc;i++){
         const uint8_t *entry=(const uint8_t*)(cov+i*0x20u);struct ld_icon_clip_rect r=ld_icon_clip_read_rect(entry,0);
@@ -163,9 +213,11 @@ static inline int ld_icon_clip_snapshot_depth_checked(const void *canvas,unsigne
     for(unsigned i=0;i+1<nr;i++){
         const uint8_t *entry=(const uint8_t*)(replay+i*0x120u);
         struct ld_icon_clip_rect r=ld_icon_clip_read_rect(entry,0x108);
-        if(ld_icon_clip_u64(entry,8)||ld_icon_clip_u64(entry,0x18)||entry[0x118]!=1||ld_icon_clip_u32(entry,0xc4)!=1||!ld_icon_rect_ok(r))LD_ICON_CLIP_DENY(33);
+        if(entry[0x118]!=1||ld_icon_clip_u32(entry,0xc4)!=1||!ld_icon_rect_ok(r))LD_ICON_CLIP_DENY(33);
         while(ancestor<nc-1&&!ld_icon_rect_equal(ld_icon_clip_read_rect((void*)(cov+ancestor*0x20u),0),r,.75f))ancestor++;
         if(ancestor>=nc-1)LD_ICON_CLIP_DENY(34);
+        if((ld_icon_clip_u64(entry,8)||ld_icon_clip_u64(entry,0x18))&&
+           !ld_icon_rect_witness_match(canvas,ns-1,i,entry,ld_icon_clip_read_rect((void*)(cov+(ancestor-1)*0x20u),0),&out->parent))LD_ICON_CLIP_DENY(33);
         ancestor++;
     }
     const uint8_t *last=(const uint8_t*)(replay+(nr-1)*0x120u);
@@ -193,8 +245,6 @@ static inline int ld_icon_clip_snapshot_depth_checked(const void *canvas,unsigne
         uintptr_t pg=ld_icon_clip_ptr((void*)pages,(unsigned)(k>>4)*sizeof(uintptr_t));if(pg<4096)break;
         const uint8_t *cand=(const uint8_t*)(pg+(k&15u)*0x260u);
         if(cand[0x63]!=1||ld_icon_clip_u64(cand,0x48)!=height||memcmp(cand+0x7c,rec+0x7c,16)||memcmp(cand+0x8c,rec+0x8c,64))break;
-        float matrix[16];memcpy(matrix,cand,64);
-        if(!ld_icon_affine(matrix))break;
         if(ld_icon_clip_u32(cand,0x40)==replay_depth)return 1;
     }
     LD_ICON_CLIP_DENY(36);

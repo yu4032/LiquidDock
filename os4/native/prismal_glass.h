@@ -27,6 +27,8 @@
 #include "glass_sampling_policy.h"
 #include "preview_style.h"
 #include "icon_exterior_clip.h"
+#include "icon_shadow_diag.h"
+static struct ld_icon_shadow_diag g_icon_shadow_diag;
 #include "hyper_engine_resolver.h"
 #include "native_api.h"
 #include "prismal_os4_spv.h"
@@ -1353,53 +1355,6 @@ static void repl_make_tinted_from_base(ld_sp_t *sret, void *ctx, const ld_sp_t *
     g_orig_make_tinted_from_base(sret, ctx, base_tex, refract_tex, tint_cfg, size, cmd_buf, blur);
 }
 
-/* The existing SaveLayer policy can leave a genuine standalone icon on
- * a larger pass, but it must never serve as proof that the layer was elided
- * (recording and rasterization are distinct). Require a matching observed
- * pass scissor and an affine entity transform consistent with the physical
- * geometry before expanding the quad. Never widen a small-icon scissor. */
-static inline int ld_prismal_icon_pad_fits(const void *entity, void *pass,
-                                          float x, float y, float w, float h,
-                                          float gx, float gy, float pad_px)
-{
-    if (!entity || !pass || !g_orig_set_scissor || g_tls_scissor_pass != pass ||
-        !isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) ||
-        !isfinite(gx) || !isfinite(gy) || !isfinite(pad_px) ||
-        w <= 8.0f || h <= 8.0f || gx <= 8.0f || gy <= 8.0f || pad_px <= 0.0f)
-        return 0;
-    float m[16];
-    memcpy(m, entity, sizeof m);
-    for (int i = 0; i < 16; ++i) if (!isfinite(m[i])) return 0;
-    if (fabsf(m[3]) > 1e-5f || fabsf(m[7]) > 1e-5f || fabsf(m[15] - 1.0f) > 1e-5f)
-        return 0;
-    /* The standalone NDK backend is linked without libm. Use the same
-     * sqrtf form as the existing entity-scale path; reject overflow. */
-    float sx = sqrtf(m[0] * m[0] + m[1] * m[1]);
-    float sy = sqrtf(m[4] * m[4] + m[5] * m[5]);
-    if (!isfinite(sx) || !isfinite(sy)) return 0;
-    float qs = gx / w;
-    if (qs < 0.25f || qs > 8.0f || sx <= 0.0f || sy <= 0.0f ||
-        fabsf(sx - qs) > qs * 0.10f || fabsf(sy * h - gy) > gy * 0.10f ||
-        fabsf(gx / w - gy / h) > qs * 0.10f ||
-        fabsf(m[0] * m[4] + m[1] * m[5]) > sx * sy * 0.02f)
-        return 0;
-    float pad_q = pad_px / qs;
-    float left = (float)(int32_t)(uint32_t)g_tls_scissor_lt;
-    float top = (float)(int32_t)(g_tls_scissor_lt >> 32);
-    float right = (float)(int32_t)(uint32_t)g_tls_scissor_rb;
-    float bottom = (float)(int32_t)(g_tls_scissor_rb >> 32);
-    if (right <= left || bottom <= top) return 0;
-    for (int i = 0; i < 4; ++i) {
-        float qx = (i & 1) ? x + w + pad_q : x - pad_q;
-        float qy = (i & 2) ? y + h + pad_q : y - pad_q;
-        float px = m[0] * qx + m[4] * qy + m[12];
-        float py = m[1] * qx + m[5] * qy + m[13];
-        if (!isfinite(px) || !isfinite(py) ||
-            px < left || px > right || py < top || py > bottom) return 0;
-    }
-    return 1;
-}
-
 /* Verified local native ClipRRect only. Active pass and command-buffer
  * identity, exact current clip, and every previous rectangular clip must
  * admit the complete padded quad. Never infer permission from size alone. */
@@ -1439,12 +1394,24 @@ static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,floa
     if(g_home_options.debug_logging){
         /* One sample per outcome: actual native geometry, no heap addresses.
          * A future rejection can be separated from shader/visibility problems. */
-        static unsigned samples[64];
+        static unsigned samples[LD_ICON_SHADOW_ROTATIONS][64];
         unsigned code=admitted?0u:(reason&&*reason>0&&*reason<64?(unsigned)*reason:63u);
-        if(__atomic_fetch_add(&samples[code],1u,__ATOMIC_RELAXED)==0){
+        int rotation=-1;
+#ifdef LD_SCREEN_ROTATION_H
+        rotation=ld_screen_rotation();
+#endif
+        unsigned rot=rotation>=0&&rotation<=3?(unsigned)rotation+1u:0u;
+        unsigned expected=0;
+        if(__atomic_compare_exchange_n(&samples[rot][code],&expected,1u,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){
+            if(code==29u){
+                const float *m=proof.matrix;
+                ld_blog("icon exterior rejected clip matrix rotation=%d depth=%u m=[%.5g,%.5g,%.5g,%.5g;%.5g,%.5g,%.5g,%.5g;%.5g,%.5g,%.5g,%.5g;%.5g,%.5g,%.5g,%.5g]",
+                    rotation,n,(double)m[0],(double)m[1],(double)m[2],(double)m[3],(double)m[4],(double)m[5],(double)m[6],(double)m[7],
+                    (double)m[8],(double)m[9],(double)m[10],(double)m[11],(double)m[12],(double)m[13],(double)m[14],(double)m[15]);
+            }
             const float *em=(const float*)entity;
-            ld_blog("icon exterior proof: stage=%u depth=%u target=%lldx%lld origin=%.2f,%.2f clipM=[%.4f %.4f %.4f %.4f;%.2f %.2f] drawM=[%.4f %.4f %.4f %.4f;%.2f %.2f] base=[%.2f %.2f %.2f %.2f] parent=[%.2f %.2f %.2f %.2f] leaf=[%.2f %.2f %.2f %.2f] body=[%.2f %.2f %.2f %.2f] scissor=[%d %d %d %d]",
-                code,n,(long long)pw,(long long)ph,(double)proof.ox,(double)proof.oy,
+            ld_blog("icon exterior proof: stage=%u rotation=%d depth=%u target=%lldx%lld origin=%.2f,%.2f clipM=[%.4f %.4f %.4f %.4f;%.2f %.2f] drawM=[%.4f %.4f %.4f %.4f;%.2f %.2f] base=[%.2f %.2f %.2f %.2f] parent=[%.2f %.2f %.2f %.2f] leaf=[%.2f %.2f %.2f %.2f] body=[%.2f %.2f %.2f %.2f] scissor=[%d %d %d %d]",
+                code,rotation,n,(long long)pw,(long long)ph,(double)proof.ox,(double)proof.oy,
                 (double)proof.matrix[0],(double)proof.matrix[1],(double)proof.matrix[4],(double)proof.matrix[5],(double)proof.matrix[12],(double)proof.matrix[13],
                 (double)em[0],(double)em[1],(double)em[4],(double)em[5],(double)em[12],(double)em[13],
                 (double)proof.base.l,(double)proof.base.t,(double)proof.base.r,(double)proof.base.b,
@@ -1668,25 +1635,43 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
 #endif
                     if (admit) {
                         float x=use_alt?orig_alt[0]:orig_rect[0],y=use_alt?orig_alt[1]:orig_rect[1];
-                        admit=ld_prismal_icon_pad_fits(entity,pass,x,y,w,h,orig_geo[0],orig_geo[1],eff_pad_dp*d);
-                        if(!admit){
-                            icon_scissor_expand=ld_prismal_icon_local_clip(entity,pass,x,y,w,h,orig_geo[0],orig_geo[1],eff_pad_dp*d,&icon_scissor_lt,&icon_scissor_rb,&icon_clip_reason);
-                            admit=icon_scissor_expand;
-                        }
+                        /* A roomy scissor is not evidence of an independent
+                         * icon owner, current pass or safe ancestor clips.
+                         * Ordinary exterior geometry always needs the same
+                         * live native leaf proof, even with spare space. */
+                        icon_scissor_expand=ld_prismal_icon_local_clip(entity,pass,x,y,w,h,orig_geo[0],orig_geo[1],eff_pad_dp*d,&icon_scissor_lt,&icon_scissor_rb,&icon_clip_reason);
+                        admit=icon_scissor_expand;
                     }
                     if (!admit) { eff_pad_dp = 0.0f; if(!icon_clip_reason)icon_clip_reason=11; }
                     g_tls_icon_shadow_draw = admit;
                     if (icon_scope && material->icon_shadow_pad_dp > 0.0f && g_home_options.debug_logging) {
-                        /* Keep a distinct bounded sample for each rejection
-                         * stage; early missing identity must not hide a later
-                         * verified leaf's actual native clip rejection. */
-                        static unsigned accepted[2], rejected[64];
-                        unsigned r=(unsigned)icon_clip_reason<64u?(unsigned)icon_clip_reason:63u;
-                        unsigned *counter = admit ? &accepted[!!icon_scissor_expand] : &rejected[r];
-                        if (__atomic_fetch_add(counter, 1u, __ATOMIC_RELAXED) < (admit?4u:2u))
-                            ld_blog("prismal icon exterior shadow %s: geo=%.1fx%.1f pad=%.1f current_scissor=%d clip_reason=%d",
-                                admit ? (icon_scissor_expand ? "local-leaf-expanded" : "admitted") : "clip-limited", (double)orig_geo[0], (double)orig_geo[1],
-                                (double)material->icon_shadow_pad_dp, g_tls_scissor_pass == pass,icon_clip_reason);
+                        int rotation=-1,identity=0;
+                        unsigned diagnostic_reason=(unsigned)icon_clip_reason;
+#ifdef LD_SCREEN_ROTATION_H
+                        rotation=ld_screen_rotation();
+#endif
+#ifdef LD_GLASS_SUPERELLIPSE_H
+                        if(g_ld_gse_draw_kind)identity=g_ld_gse_draw_kind->icon_identity;
+                        if(diagnostic_reason==2u){
+                            struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+                            diagnostic_reason=!draw?48u:(!draw->known||draw->kind!=LD_GLASS_KIND_SMALL_ICON)?49u:
+                                identity==0?50u:identity!=1?51u:52u;
+                        }
+#endif
+                        enum ld_icon_shadow_outcome outcome=!admit?LD_ICON_SHADOW_DENIED:
+                            (icon_scissor_expand?LD_ICON_SHADOW_EXPANDED:LD_ICON_SHADOW_FITS);
+                        ld_icon_shadow_record(&g_icon_shadow_diag,rotation,outcome,diagnostic_reason,identity,1);
+                        /* One example per outcome/reason and raw rotation. The
+                         * durable aggregate is exported separately even after log rotation. */
+                        static unsigned accepted[LD_ICON_SHADOW_ROTATIONS][2], rejected[LD_ICON_SHADOW_ROTATIONS][64];
+                        unsigned r=diagnostic_reason<64u?diagnostic_reason:63u;
+                        unsigned rot=(rotation>=0&&rotation<=3)?(unsigned)rotation+1u:0u;
+                        unsigned *counter=admit?&accepted[rot][!!icon_scissor_expand]:&rejected[rot][r];
+                        unsigned count=__atomic_load_n(counter,__ATOMIC_RELAXED);
+                        if(!count&&__atomic_compare_exchange_n(counter,&count,1u,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED))
+                            ld_blog("prismal icon exterior shadow %s: rotation=%d identity=%d geo=%.1fx%.1f pad=%.1f current_scissor=%d clip_reason=%d",
+                                admit?(icon_scissor_expand?"local-leaf-expanded":"admitted"):"clip-limited",rotation,identity,
+                                (double)orig_geo[0],(double)orig_geo[1],(double)material->icon_shadow_pad_dp,g_tls_scissor_pass==pass,(int)diagnostic_reason);
                     }
                 }
                 if (eff_pad_dp > 0.0f || taskbar_lr_ov_dp > 0.0f || taskbar_b_ov_dp > 0.0f ||
@@ -2319,6 +2304,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         ld_rf_engine_hash(&eng,0xc51280u,476u,"4efd0c5e6a47b4a6bdf7b5461ad6149ff83b7dca295c9476a0dc607cf645fc4d")&&
         ld_rf_engine_hash(&eng,0xb2a270u,216u,"3fb118d20211fc60f92a8a3b90a5140a42b47cee0fb197a83a349b233bc03b37")){
         g_icon_clip_engine_base=base;ld_blog("prismal icon leaf exterior clip exact engine gate ready");
+        ld_icon_rect_witness_install(api,&eng);
     }
 #endif
     int prc = -1, b1 = -1, b2 = -1, t1 = -1, r1 = -1, m1 = -1, u1 = -1, c1 = -1, s1 = -1, sl1 = -1;
