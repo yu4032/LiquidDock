@@ -54,6 +54,78 @@ static uint8_t bind_after_reload(void *self, const void *ctx, const void *entity
     assert(!(read_u32(draw_ubo, 0x94u) & 4u));
     return 1;
 }
+/* An ordinary draw must not calculate fade-specific entity/UBO state
+ * while the very same published material snapshot has fade disabled. */
+static int fade_enabled_expected;
+static int fade_nested_depth;
+static const float fade_inner_matrix[16] = {
+    0.6f,0,0,0, 0,0.6f,0,0, 0,0,1,0, 25,35,0,1
+};
+static uint8_t fade_render_fixture(void *self, const void *ctx, const void *entity, void *pass) {
+    (void)entity;
+    assert(g_tls_is_small_icon);
+    if (fade_enabled_expected) {
+        float expected_scale = fade_nested_depth ? 0.6f : 0.8f;
+        float expected_tx = fade_nested_depth ? 25.0f : 100.0f;
+        assert(fabsf(g_tls_icon_scale - expected_scale) < 1e-5f);
+        assert(g_tls_entity_tx == expected_tx);
+        if (!fade_nested_depth) {
+            fade_nested_depth++;
+            assert(repl_glass_contents_render(self, ctx, fade_inner_matrix, pass));
+            fade_nested_depth--;
+            assert(fabsf(g_tls_icon_scale - expected_scale) < 1e-5f);
+            assert(g_tls_entity_tx == expected_tx);
+        }
+    } else {
+        assert(g_tls_entity_tx == 0.0f && g_tls_entity_ty == 0.0f);
+        assert(g_tls_icon_scale == 1.0f);
+    }
+    memset(draw_ubo, 0, sizeof draw_ubo);
+    ld_write_vec2(draw_ubo, 0x00u, 17.0f, 19.0f);
+    ld_write_vec3(draw_ubo, 0x10u, 160.0f, 160.0f, 30.0f);
+    ld_write_f32(draw_ubo, 0x7cu, 0.75f);
+    bind_test_ubo();
+    assert(read_f32(draw_ubo, 0x7cu) == 0.75f);
+    if (fade_enabled_expected) {
+        assert(g_tls_ubo_orig_ox == 17.0f && g_tls_ubo_orig_oy == 19.0f);
+    } else {
+        assert(g_tls_ubo_orig_ox == 0.0f && g_tls_ubo_orig_oy == 0.0f);
+    }
+    return 1;
+}
+
+static void test_fade_work_is_scoped(void) {
+    _Alignas(16) uint8_t contents[0x200] = {0};
+    _Alignas(16) float matrix[16] = {
+        0.8f,0,0,0, 0,0.8f,0,0, 0,0,1,0, 100,200,0,1
+    };
+    ld_write_vec2(contents, 0x1c8u, 160.0f, 160.0f);
+    ld_write_vec4(contents, 0x1d8u, 0, 0, 60.0f, 60.0f);
+    struct ld_prismal_options o;
+    ld_prismal_options_defaults(&o);
+    g_prismal_glass_active = 1;
+    g_orig_glass_contents_render = fade_render_fixture;
+    g_fn_devbuf_get_contents = map_ubo;
+    g_orig_bind_ubo = bind_ok;
+    for (int enabled = 0; enabled <= 1; ++enabled) {
+        o.icon_return_fade = enabled;
+        fade_enabled_expected = enabled;
+        ld_prismal_publish_scoped_opts(&o, NULL);
+        g_tls_icon_scale = 0.9f;
+        g_tls_entity_tx = 9.0f; g_tls_entity_ty = 10.0f;
+        g_tls_ubo_orig_ox = 11.0f; g_tls_ubo_orig_oy = 12.0f;
+        /* Keep the old fade detector disarmed; this tests state computation,
+         * not a synthetic animation or changed visual calibration. */
+        g_tls_fade_armed_until_ns = 0;
+        g_tls_close_fade_start_ns = 0;
+        for (int i = 0; i < LD_ICON_FADE_MAX; ++i) g_tls_icon_fades[i].active = 0;
+        assert(repl_glass_contents_render(contents, NULL, matrix, NULL));
+        assert(fabsf(g_tls_icon_scale - 0.9f) < 1e-5f);
+        assert(g_tls_entity_tx == 9.0f && g_tls_entity_ty == 10.0f);
+        assert(g_tls_ubo_orig_ox == 11.0f && g_tls_ubo_orig_oy == 12.0f);
+    }
+}
+
 static void test_reload_during_render(void) {
     _Alignas(16) uint8_t contents[0x200] = {0};
     struct ld_prismal_options o;
@@ -83,8 +155,12 @@ static void test_popup_compose_isolation(void) {
     assert(ld_compose_resolve_wp(&context, &snap, &empty) == &empty);
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_FOLDER;
     assert(ld_compose_resolve_wp(&context, &snap, &empty) == &empty);
-    g_prismal_no_downsample = 1;
+    ld_glass_sampling_publish(1, 1, 1.0);
+    g_tls_glass_sampling_policy = ld_glass_sampling_snapshot();
     assert(ld_compose_should_upscale()); /* source isolation is not a quality change */
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON;
+    assert(ld_compose_resolve_wp(&context, &snap, &empty) == &empty);
+    assert(!ld_compose_should_upscale());
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_LIVE_POPUP;
     const ld_sp_t *cached = ld_compose_resolve_wp(&context, &snap, &empty);
     assert(cached != &empty && cached->ptr == wp.ptr);
@@ -100,11 +176,59 @@ static void test_popup_compose_isolation(void) {
     g_tls_cached_wp_tex = (ld_sp_t){0};
     g_tls_cached_wp_ctx = NULL;
     g_prismal_glass_active = 0;
-    g_prismal_no_downsample = 0;
+    ld_glass_sampling_publish(0, 1, 1.0);
+}
+
+static float blur_scale;
+static void record_blur_scale(ld_sp_t *out, void *ctx, const ld_sp_t *src,
+                              ld_sp_t *opt, const void *cmd, float blur, float scale) {
+    (void)out; (void)ctx; (void)src; (void)opt; (void)cmd; (void)blur;
+    blur_scale = scale;
+}
+
+static void test_icon_sampling_quality(void) {
+    g_orig_make_base_blur = record_blur_scale;
+    g_orig_make_reflect_blur = record_blur_scale;
+    g_ld_compose_scale_verified = 1;
+    g_prismal_glass_active = 1;
+    const float targets[] = {0.25f, 0.5f, 0.75f, 1.f};
+    for (unsigned t = 0; t < sizeof targets / sizeof targets[0]; ++t) {
+        for (int enabled = 0; enabled <= 1; ++enabled) {
+            ld_glass_sampling_publish(enabled, 1, targets[t]);
+            for (int mode = LD_GLASS_ACQUIRE_OUTSIDE; mode <= LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON; ++mode) {
+                g_tls_in_glass_acquire = mode;
+                g_tls_glass_sampling_policy = ld_glass_sampling_snapshot();
+                int exempt = mode == LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON;
+                int compose_override = enabled && mode != LD_GLASS_ACQUIRE_OUTSIDE && !exempt;
+                assert(ld_compose_should_upscale() == compose_override);
+                assert(ld_compose_sampling_scale(0.25f) == (compose_override ? targets[t] : 0.25f));
+                repl_make_base_blur(NULL, NULL, NULL, NULL, NULL, 4.f, 0.25f);
+                assert(blur_scale == (enabled && !exempt ? 1.f : 0.25f));
+                repl_make_reflect_blur(NULL, NULL, NULL, NULL, NULL, 4.f, 2.f);
+                assert(blur_scale == 2.f); /* real blur-radius adaptation is not the slider */
+            }
+        }
+    }
+    ld_glass_sampling_publish(1, 1, 0.5);
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_NATIVE;
+    g_tls_glass_sampling_policy = ld_glass_sampling_snapshot();
+    g_ld_compose_scale_verified = 0;
+    assert(ld_compose_sampling_scale(0.25f) == 1.f); /* unknown engine keeps legacy behavior */
+    g_ld_compose_scale_verified = 1;
+    ld_glass_sampling_publish(1, 1, 0.75);
+    ld_glass_sampling_initialize(1, 0, 1.0); /* late install must not reset live selection */
+    assert(ld_glass_sampling_target(ld_glass_sampling_snapshot()) == 0.75f);
+    assert(ld_compose_sampling_scale(0.25f) == 0.5f); /* snapshot wins until Acquire returns */
+    assert(ld_compose_sampling_scale(0.625f) == 1.f); /* unverified vendor path keeps prior override */
+    g_prismal_glass_active = 0;
+    assert(ld_compose_sampling_scale(0.25f) == 1.f); /* partial renderer install retains legacy policy */
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
+    ld_glass_sampling_publish(0, 1, 1.0);
 }
 
 int main(void) {
     test_popup_compose_isolation();
+    test_icon_sampling_quality();
     assert(sizeof(g_prismal_os4_spv) > 0);
     assert((sizeof(g_prismal_os4_spv) & 3u) == 0);
     assert(g_prismal_os4_spv[0] == 0x07230203u);
@@ -202,6 +326,7 @@ int main(void) {
     (void)ld_prismal_inotify_reload_cb;
     (void)ld_prismal_glass_install;
     (void)ld_prismal_current_blur_px;
+    test_fade_work_is_scoped();
     test_reload_during_render();
     puts("PASS prismal_glass_test");
     return 0;

@@ -74,8 +74,12 @@ internal fun SoftGlassPage(
                 BooleanSetting(
                     prefs,
                     ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE,
-                    "取消桌面玻璃静止时的下采样",
-                    "禁用桌面原生在玻璃静止时的采样降级与下采样，保持完整采样分辨率；实时生效。",
+                    if (liquidGlass) stationarySamplingOverrideTitle else "取消桌面玻璃静止时的下采样",
+                    if (liquidGlass) {
+                        "原取消下采样开关。具体倍率在液态玻璃的采样页面设置。"
+                    } else {
+                        "禁用桌面原生在玻璃静止时的采样降级与下采样，保持完整采样分辨率。"
+                    },
                     masterEnabled && (softGlass || liquidGlass),
                 )
                 BooleanSetting(

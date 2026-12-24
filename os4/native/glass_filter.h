@@ -1,6 +1,7 @@
 #ifndef LD_GLASS_FILTER_H
 #define LD_GLASS_FILTER_H
 #include <math.h>
+#include <stdbool.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <string.h>
@@ -47,10 +48,13 @@ static unsigned g_ld_filter_scope_active;
 static ptrdiff_t g_ld_glass_emplace_offset = 0x18;
 static pthread_mutex_t g_ld_filter_scope_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static inline void ld_glass_filter_icon_clone_erase(uintptr_t ptr);
+
 static inline void ld_glass_filter_scope_put(uintptr_t filter, int scope)
 {
     if (!filter || (filter & LD_FILTER_SCOPE_MASK) ||
         scope < LD_GLASS_SCOPE_GLOBAL || scope >= LD_GLASS_SCOPE_COUNT) return;
+    if (scope != LD_GLASS_SCOPE_ICON) ld_glass_filter_icon_clone_erase(filter);
     pthread_mutex_lock(&g_ld_filter_scope_lock);
     unsigned slot = LD_GLASS_FILTER_SCOPE_SLOTS;
     unsigned empty_slot = LD_GLASS_FILTER_SCOPE_SLOTS;
@@ -88,6 +92,7 @@ static inline void ld_glass_filter_scope_put(uintptr_t filter, int scope)
 static inline void ld_glass_filter_scope_erase(uintptr_t filter)
 {
     if (!filter || (filter & LD_FILTER_SCOPE_MASK)) return;
+    ld_glass_filter_icon_clone_erase(filter);
     if (__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == 0u) return;
     int hit = 0;
     for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {
@@ -112,13 +117,70 @@ static inline void ld_glass_filter_scope_erase(uintptr_t filter)
 
 static inline int ld_glass_filter_scope_lookup(uintptr_t filter)
 {
+    /* Unwrap and Acquire commonly visit the same filter consecutively.
+     * Cache only a slot index, never a pointer/scope result. Re-read its
+     * packed atomic entry on every lookup, preserving deletion, replacement,
+     * pointer reuse and full top-byte tag checks from the ordinary scan. */
+    static __thread unsigned recent = LD_GLASS_FILTER_SCOPE_SLOTS;
     if (!filter || (filter & LD_FILTER_SCOPE_MASK)) return LD_GLASS_SCOPE_GLOBAL;
     if (__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == 0u) return LD_GLASS_SCOPE_GLOBAL;
-    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {
-        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[i], __ATOMIC_ACQUIRE);
+    if (recent < LD_GLASS_FILTER_SCOPE_SLOTS) {
+        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[recent], __ATOMIC_ACQUIRE);
         if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) return (int)(entry & LD_FILTER_SCOPE_MASK);
     }
+    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {
+        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[i], __ATOMIC_ACQUIRE);
+        if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) {
+            recent = i;
+            return (int)(entry & LD_FILTER_SCOPE_MASK);
+        }
+    }
     return LD_GLASS_SCOPE_GLOBAL;
+}
+
+/* Verified shared() copies are tracked independently of original scopes.
+ * A direct-mapped bounded table can lose an exemption on collision, but
+ * cannot evict an original scope or attribute another filter's identity.
+ * No refs are retained; verified native destruction erases matching keys. */
+#define LD_GLASS_ICON_CLONE_SLOTS 512u
+static uintptr_t g_ld_glass_icon_clone[LD_GLASS_ICON_CLONE_SLOTS];
+
+static inline unsigned ld_glass_icon_clone_slot(uintptr_t ptr)
+{
+    uintptr_t key = ptr >> 3;
+    return (unsigned)((key ^ (key >> 9) ^ (key >> 18)) &
+                      (LD_GLASS_ICON_CLONE_SLOTS-1u));
+}
+
+static inline bool ld_glass_filter_icon_clone_lookup(uintptr_t ptr)
+{
+    if (!ptr || (ptr & LD_FILTER_SCOPE_MASK)) return false;
+    return __atomic_load_n(&g_ld_glass_icon_clone[ld_glass_icon_clone_slot(ptr)],
+                           __ATOMIC_ACQUIRE) == ptr;
+}
+
+static inline void ld_glass_filter_icon_clone_erase(uintptr_t ptr)
+{
+    if (!ptr || (ptr & LD_FILTER_SCOPE_MASK)) return;
+    uintptr_t expected = ptr;
+    __atomic_compare_exchange_n(&g_ld_glass_icon_clone[ld_glass_icon_clone_slot(ptr)],
+                                &expected, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+}
+
+static inline bool ld_glass_filter_is_icon(uintptr_t ptr, int raw_scope)
+{
+    return raw_scope == LD_GLASS_SCOPE_ICON ||
+        (raw_scope == LD_GLASS_SCOPE_GLOBAL && ld_glass_filter_icon_clone_lookup(ptr));
+}
+
+static inline void ld_glass_filter_scope_clone(uintptr_t source, uintptr_t copy)
+{
+    if (!copy || copy == source || (copy & LD_FILTER_SCOPE_MASK)) return;
+    if (ld_glass_filter_is_icon(source, ld_glass_filter_scope_lookup(source)))
+        __atomic_store_n(&g_ld_glass_icon_clone[ld_glass_icon_clone_slot(copy)],
+                         copy, __ATOMIC_RELEASE);
+    else
+        ld_glass_filter_icon_clone_erase(copy);
 }
 
 static inline void ld_glass_learn_emplace_offset(const void *ptr, const void *ctrl)

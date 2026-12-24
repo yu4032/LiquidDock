@@ -1,0 +1,62 @@
+#ifndef LD_GLASS_SAMPLING_POLICY_H
+#define LD_GLASS_SAMPLING_POLICY_H
+
+#include <stdint.h>
+#include <string.h>
+#include "native_glass_schema.h"
+
+/* One atomically published snapshot: the global override, the explicit
+ * 1x1-icon exemption and the Compose target resolution cannot tear. */
+#define LD_SAMPLING_OVERRIDE_ENABLED (UINT64_C(1) << 32)
+#define LD_SAMPLING_ICON_ENABLED (UINT64_C(1) << 33)
+static uint64_t g_ld_glass_sampling_policy; /* zero until first config publication */
+static __thread int g_tls_in_glass_acquire;
+static __thread uint64_t g_tls_glass_sampling_policy;
+
+static inline uint64_t ld_glass_sampling_pack(int enabled, int icon_downsample, double target)
+{
+    /* NaN and malformed settings fall back to the old 100% target. */
+    if (!(target >= 0.25 && target <= 1.0)) target = 1.0;
+    float scale = (float)target;
+    uint32_t bits;
+    memcpy(&bits, &scale, sizeof bits);
+    return bits |
+        (enabled ? LD_SAMPLING_OVERRIDE_ENABLED : 0u) |
+        (icon_downsample ? LD_SAMPLING_ICON_ENABLED : 0u);
+}
+
+static inline void ld_glass_sampling_publish(int enabled, int icon_downsample, double target)
+{
+    __atomic_store_n(&g_ld_glass_sampling_policy,
+                     ld_glass_sampling_pack(enabled, icon_downsample, target), __ATOMIC_RELEASE);
+}
+
+/* The installer can retry when libapp/engine loads. An already published
+ * live setting must never be replaced by those old startup options. */
+static inline void ld_glass_sampling_initialize(int enabled, int icon_downsample, double target)
+{
+    uint64_t expected = 0;
+    __atomic_compare_exchange_n(&g_ld_glass_sampling_policy, &expected,
+                ld_glass_sampling_pack(enabled, icon_downsample, target),
+                0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
+static inline uint64_t ld_glass_sampling_snapshot(void)
+{
+    uint64_t policy = __atomic_load_n(&g_ld_glass_sampling_policy, __ATOMIC_ACQUIRE);
+    return policy ? policy : (LD_SAMPLING_ICON_ENABLED | UINT64_C(0x3f800000));
+}
+
+static inline uint64_t ld_glass_sampling_current(void)
+{
+    return g_tls_in_glass_acquire ? g_tls_glass_sampling_policy : ld_glass_sampling_snapshot();
+}
+
+static inline float ld_glass_sampling_target(uint64_t policy)
+{
+    uint32_t bits = (uint32_t)policy;
+    float target;
+    memcpy(&target, &bits, sizeof target);
+    return target;
+}
+#endif

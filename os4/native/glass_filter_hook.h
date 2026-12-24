@@ -1,5 +1,6 @@
 #ifndef LIQUIDDOCK_GLASS_FILTER_HOOK_H
 #define LIQUIDDOCK_GLASS_FILTER_HOOK_H
+#include "glass_sampling_policy.h"
 /* Applies native_glass customization to every DlGlassImageFilter unwrapped by
  * MiGlassFilterHelper in Canvas::DrawHyperMaterial (icons, folders, dock, widgets). */
 static void *(*g_orig_unwrap_glass)(void *filter, int depth);
@@ -7,6 +8,10 @@ static bool (*g_orig_acquire_blur)(void *canvas, void *filter, void *a2, void *a
 static void (*g_orig_glass_emplace_destroy)(void *ctrl);
 static void (*g_orig_glass_dtor_d2)(void *self);
 static void (*g_orig_glass_dtor_d0)(void *self);
+#if defined(__aarch64__)
+static void *g_orig_glass_shared __attribute__((used));
+static int g_glass_shared_scope_ready;
+#endif
 static uintptr_t g_glass_vt_expect;
 static uintptr_t g_glass_eng_base;
 
@@ -26,7 +31,7 @@ static int ld_glass_fast_write(const uintptr_t *addrs, const float *vals, size_t
     return 1;
 }
 
-static enum ld_glass_acquire_mode ld_glass_apply_obj(void *obj, int from_unwrap)
+static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int from_unwrap, uint64_t sampling)
 {
     if ((uintptr_t)obj < 4096u) return LD_GLASS_ACQUIRE_NATIVE;
     uintptr_t vt = 0;
@@ -73,18 +78,21 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj(void *obj, int from_unwrap)
             ld_native_glass_apply((uintptr_t)obj, &g_home_options.scoped_glass[scope], ld_glass_fast_read, ld_glass_fast_write);
         }
     }
-    if (g_home_options.prismal.disable_stationary_downsample ||
-        __atomic_load_n(&g_prismal_no_downsample, __ATOMIC_RELAXED)) {
+    /* Geometry alone cannot distinguish 1x1 icons from a scaled folder or
+     * popup. Require the original filter scope as well as the small-icon
+     * geometry, then carry this decision through the whole Acquire call. */
+    int is_small_icon = 0;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+    is_small_icon = (g_ld_gse_tls_kind == LD_GLASS_KIND_SMALL_ICON);
+#endif
+    int downsample_icon = is_small_icon &&
+        (sampling & LD_SAMPLING_ICON_ENABLED) &&
+        ld_glass_filter_is_icon((uintptr_t)obj, raw_scope);
+    if (sampling & LD_SAMPLING_OVERRIDE_ENABLED) {
         /* Set pass_blur_rate = -1 in BOTH UnwrapGlassFilter and AcquireGlassBlurTextures
          * (matching abae314f) so DrawHyperMaterial sees rate = -1 before choosing
          * the shared pass_blur cache path. Only use shared cache (rate = 0) for 1x1
          * icons when the user explicitly enables icon_downsample == 1. */
-        int is_small_icon = 0;
-#ifdef LD_GLASS_SUPERELLIPSE_H
-        is_small_icon = (g_ld_gse_tls_kind == LD_GLASS_KIND_SMALL_ICON);
-#endif
-        int downsample_icon = is_small_icon &&
-            __atomic_load_n(&g_prismal_icon_downsample, __ATOMIC_RELAXED);
         int32_t rate_i = 0;
         uint8_t *rate_ptr = (uint8_t *)obj + 0x34u;
         memcpy(&rate_i, rate_ptr, sizeof(rate_i));
@@ -117,7 +125,14 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj(void *obj, int from_unwrap)
         return LD_GLASS_ACQUIRE_LIVE_POPUP;
     if (scope == LD_GLASS_SCOPE_LARGE_FOLDER)
         return LD_GLASS_ACQUIRE_FOLDER;
+    if (downsample_icon)
+        return LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON;
     return LD_GLASS_ACQUIRE_NATIVE;
+}
+
+static inline enum ld_glass_acquire_mode ld_glass_apply_obj(void *obj, int from_unwrap)
+{
+    return ld_glass_apply_obj_with_policy(obj, from_unwrap, ld_glass_sampling_current());
 }
 
 /* Canvas::AcquireGlassBlurTextures reads blur_refract/blur_background straight from the
@@ -125,14 +140,15 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj(void *obj, int from_unwrap)
 static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3, void *a4, void *a5, int w6, float s0)
 {
     enum ld_glass_acquire_mode mode = LD_GLASS_ACQUIRE_NATIVE;
+    uint64_t sampling = ld_glass_sampling_snapshot();
     if (filter && (g_home_options.soft_glass_enabled ||
                    __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) {
-        mode = ld_glass_apply_obj(filter, 0);
+        mode = ld_glass_apply_obj_with_policy(filter, 0, sampling);
         static unsigned calls;
         unsigned n = __atomic_fetch_add(&calls, 1u, __ATOMIC_RELAXED);
         float orig_s0 = s0;
-        if ((g_home_options.prismal.disable_stationary_downsample ||
-             __atomic_load_n(&g_prismal_no_downsample, __ATOMIC_ACQUIRE)) &&
+        if (mode != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+            (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
             s0 > 0.0f && s0 < 1.0f) {
             s0 = 1.0f;
         }
@@ -141,8 +157,11 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         }
     }
     int prev_acq = g_tls_in_glass_acquire;
+    uint64_t prev_sampling = g_tls_glass_sampling_policy;
     g_tls_in_glass_acquire = mode;
+    g_tls_glass_sampling_policy = sampling;
     bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
+    g_tls_glass_sampling_policy = prev_sampling;
     g_tls_in_glass_acquire = prev_acq;
     return ok;
 }
@@ -160,10 +179,111 @@ static void *ld_unwrap_glass_hook(void *filter, int depth)
     return res;
 }
 
+#if defined(__aarch64__)
+/* AArch64 nontrivial std::shared_ptr return uses x8 (not x0/x1).
+ * Call the verified original with its own return storage, then propagate
+ * only identity metadata; do not keep a borrowed pointer or retain a ref. */
+__attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
+        const void *src, struct ld_cpp_shared_ptr *out)
+{
+    register const void *x0_arg __asm__("x0") = src;
+    register void *x8_ret __asm__("x8") = out;
+    register uintptr_t x16_fn __asm__("x16") = (uintptr_t)g_orig_glass_shared;
+    __asm__ volatile(
+        "blr x16\n"
+        : "+r"(x0_arg), "+r"(x8_ret), "+r"(x16_fn)
+        :
+        : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11",
+          "x12", "x13", "x14", "x15", "x17", "x30",
+          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "cc", "memory");
+    if (!__atomic_load_n(&g_glass_shared_scope_ready, __ATOMIC_ACQUIRE) ||
+        !src || !out || !out->ptr || out->ptr==src) return;
+    uintptr_t srcvt=0, dstvt=0;
+    /* The verified shared() constructor embeds the filter at ctrl+24.
+     * A different lifetime layout must not leave a stale identity. */
+    if (!out->ctrl || (uintptr_t)out->ptr < (uintptr_t)out->ctrl ||
+        (uintptr_t)out->ptr - (uintptr_t)out->ctrl != 0x18u ||
+        ((uintptr_t)src & LD_FILTER_SCOPE_MASK) ||
+        ((uintptr_t)out->ptr & LD_FILTER_SCOPE_MASK)) {
+        ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
+        return;
+    }
+    /* Both objects are live during this verified native copy call; avoid
+     * process_vm_readv syscalls on the display-list construction path. */
+    memcpy(&srcvt,src,sizeof srcvt);
+    memcpy(&dstvt,out->ptr,sizeof dstvt);
+    if (!srcvt || srcvt!=dstvt) {
+        ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
+        return;
+    }
+    if ((ld_glass_sampling_current() & (LD_SAMPLING_OVERRIDE_ENABLED|LD_SAMPLING_ICON_ENABLED))
+            == (LD_SAMPLING_OVERRIDE_ENABLED|LD_SAMPLING_ICON_ENABLED))
+        ld_glass_filter_scope_clone((uintptr_t)src,(uintptr_t)out->ptr);
+    else
+        ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
+    if(g_home_options.debug_logging) {
+        static unsigned reports;
+        if(__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<16u)
+            ld_blog("glass shared scope: src=%p clone=%p icon=%d",src,out->ptr,
+                    ld_glass_filter_icon_clone_lookup((uintptr_t)out->ptr));
+    }
+}
+
+__attribute__((naked,used)) static void ld_glass_shared_scope_hook(void)
+{
+    __asm__ volatile(
+        "mov x1, x8\n"
+        "b ld_glass_shared_scope_impl\n");
+}
+
+#endif
+
+/* Pin the proven 1383 allocation and destruction ABI, not merely a
+ * symbol name: shared() saves the x8 output pointer, allocates 344 bytes,
+ * embeds the filter at +24 and writes the object/control pair to *out.
+ * The emplace destructor accesses the four owned vectors at +24 relative
+ * to D2, so cleanup can erase exactly the copied object's address. */
+static bool ld_glass_shared_lifetime_verified(const struct ld_hyper_engine_info *eng,
+        uintptr_t shared, uintptr_t emplace, uintptr_t d2, uintptr_t d0)
+{
+    if(!shared || !emplace || !d2 || !d0 || shared==emplace || shared==d2 ||
+       shared==d0 || emplace==d2 || emplace==d0 || d2==d0) return false;
+    if(shared<eng->text_start || shared>eng->text_end || eng->text_end-shared<0x200u ||
+       emplace<eng->text_start || emplace>eng->text_end || eng->text_end-emplace<84u ||
+       d2<eng->text_start || d2>eng->text_end || eng->text_end-d2<84u ||
+       d0<eng->text_start || d0>eng->text_end || eng->text_end-d0<84u) return false;
+    static const uint32_t pat[7]={0xa9bc67feu,0xa9015ff8u,0xa90257f6u,
+        0xa9034ff4u,0xaa0003f4u,0x52802b00u,0xaa0803f3u};
+    const uint32_t *sw=(const uint32_t *)shared;
+    if(memcmp(sw,pat,sizeof pat) ||
+       (sw[7]&0xfc000000u)!=0x94000000u ||
+       sw[20]!=0xf8018f08u || sw[101]!=0xa9005678u ||
+       sw[126]!=0xd65f03c0u) return false;
+    /* Check distinct destructor bodies and their ABI-specific member offsets. */
+    const uint32_t *ew=(const uint32_t *)emplace,*dw=(const uint32_t *)d2,*zw=(const uint32_t *)d0;
+    static const uint32_t di[]={2,6,10,14};
+    static const uint32_t member[]={200u,168u,120u,80u};
+    if(ew[0]!=0xa9bf4ffeu || dw[0]!=ew[0] || zw[0]!=ew[0] ||
+       ew[1]!=0xaa0003f3u || dw[1]!=ew[1] || zw[1]!=ew[1]) return false;
+    for(size_t i=0;i<4;i++) {
+        uint32_t reg=i?19u:0u;
+        uint32_t base=0xf9400000u|(reg<<5);
+        uint32_t direct=base|((member[i]/8u)<<10);
+        uint32_t embedded=base|(((member[i]+24u)/8u)<<10);
+        if(dw[di[i]]!=direct || zw[di[i]]!=direct || ew[di[i]]!=embedded) return false;
+    }
+    return true;
+}
+
 static void ld_glass_emplace_destroy_hook(void *ctrl)
 {
     if (ctrl) {
         ptrdiff_t off = __atomic_load_n(&g_ld_glass_emplace_offset, __ATOMIC_ACQUIRE);
+#if defined(__aarch64__)
+        if(__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE)) off=0x18;
+#endif
         ld_glass_filter_scope_erase((uintptr_t)ctrl + (uintptr_t)off);
     }
     g_orig_glass_emplace_destroy(ctrl);
@@ -241,6 +361,10 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             &eng, "_ZNSt3_fl20__shared_ptr_emplaceIN7flutter18DlGlassImageFilterENS_9allocatorIS2_EEE16__on_zero_sharedEv");
         uintptr_t d2_addr = ld_he_resolve_sym_prefix(&eng, "_ZN7flutter18DlGlassImageFilterD2Ev");
         uintptr_t d0_addr = ld_he_resolve_sym_prefix(&eng, "_ZN7flutter18DlGlassImageFilterD0Ev");
+#if defined(__aarch64__)
+        uintptr_t shared_addr=ld_he_resolve_sym_prefix(&eng,"_ZNK7flutter18DlGlassImageFilter6sharedEv");
+        bool clone_lifetime_ok=ld_glass_shared_lifetime_verified(&eng,shared_addr,emplace_addr,d2_addr,d0_addr);
+#endif
         if (emplace_addr) {
             void *bak = NULL;
             if (api->hook((void *)emplace_addr, (void *)ld_glass_emplace_destroy_hook, &bak) == 0 && bak) {
@@ -263,6 +387,17 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             }
         }
         ld_blog("glass destroy hooks installed: emplace=%d d2=%d d0=%d", e_rc, d2_rc, d0_rc);
+#if defined(__aarch64__)
+        if(clone_lifetime_ok && e_rc==0 && d2_rc==0 && d0_rc==0 && !g_orig_glass_shared) {
+            int rc=api->hook((void *)shared_addr,(void *)ld_glass_shared_scope_hook,&g_orig_glass_shared);
+            /* A returned trampoline is retained even on an uncertain result:
+             * forward stock behavior, never publish metadata on failure. */
+            __atomic_store_n(&g_glass_shared_scope_ready,rc==0 && g_orig_glass_shared,__ATOMIC_RELEASE);
+            ld_blog("glass shared scope hook result=%d ready=%d",rc,g_glass_shared_scope_ready);
+        } else {
+            ld_blog("glass shared scope disabled: clone/destruction ABI or cleanup unverified");
+        }
+#endif
     }
 }
 #endif

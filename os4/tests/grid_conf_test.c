@@ -168,7 +168,30 @@ int main(void)
         !glass.prismal_scopes[LD_GLASS_SCOPE_WIDGET].outer_shadow_enabled) {
         puts("FAIL: old icon switches are not migrated into icon scope"); return 1;
     }
+    const char *old_sampling = "glass_enabled=1\nprismal_disable_stationary_downsample=1\nend=1\n";
+    if (!ld_grid_conf_parse(old_sampling,strlen(old_sampling),&glass) ||
+        !glass.prismal.disable_stationary_downsample || glass.prismal.stationary_sampling_scale != 1.0) {
+        puts("FAIL: old override does not default to full resolution"); return 1;
+    }
+    const char *sampling = "soft_glass_enabled=1\nprismal_disable_stationary_downsample=1\n"
+        "prismal_stationary_sampling_scale=0.65\nprismal_icon_downsample=0\nend=1\n";
+    if (!ld_grid_conf_parse(sampling,strlen(sampling),&glass) ||
+        !glass.soft_glass_enabled || !glass.prismal.disable_stationary_downsample || glass.prismal.icon_downsample ||
+        fabs(glass.prismal.stationary_sampling_scale-0.65)>1e-6 ||
+        fabs(glass.prismal_scopes[LD_GLASS_SCOPE_ICON].stationary_sampling_scale-0.65)>1e-6) {
+        puts("FAIL: stationary sampling scale rejected or misparsed"); return 1;
+    }
+    const char *sampling_off = "prismal_disable_stationary_downsample=0\nprismal_stationary_sampling_scale=0.25\nend=1\n";
+    if (!ld_grid_conf_parse(sampling_off,strlen(sampling_off),&glass) ||
+        glass.prismal.disable_stationary_downsample || glass.prismal.stationary_sampling_scale != 0.25 ||
+        !glass.prismal.icon_downsample) {
+        puts("FAIL: sampling toggle and stored scale not independent"); return 1;
+    }
     const char *bad_prismal[] = {
+        "prismal_stationary_sampling_scale=0.24\nend=1\n",
+        "prismal_stationary_sampling_scale=1.01\nend=1\n",
+        "prismal_stationary_sampling_scale=nan\nend=1\n",
+        "prismal_stationary_sampling_scale=0.5\nprismal_stationary_sampling_scale=0.6\nend=1\n",
         "glass_enabled=1\nprismal_unknown=1.0\nend=1\n",
         "glass_enabled=1\nprismal_ior=2.5\nend=1\n",
         "glass_enabled=1\nprismal_blur=61.0\nend=1\n",

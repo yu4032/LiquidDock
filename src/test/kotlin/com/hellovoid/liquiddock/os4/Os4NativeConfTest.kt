@@ -9,6 +9,43 @@ import com.hellovoid.liquiddock.config.ConfigSchema
 
 class Os4NativeConfTest {
     @Test
+    fun `stationary scale publishes only with Prismal material`() {
+        val overrideKey = ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE.name()
+        val scaleKey = ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name()
+        assertTrue(Os4MainScreenOptions.watchedKeys.contains(scaleKey))
+        assertTrue(Os4MainScreenOptions.watchedKeys.contains(overrideKey))
+        for (liquid in listOf(true, false)) {
+            val base = mapOf<String, Any>(
+                ConfigSchema.Core.ENABLED.name() to true,
+                ConfigSchema.Glass.ENABLED.name() to liquid,
+                ConfigSchema.Glass.SOFT_GLASS_ENABLED.name() to !liquid,
+                overrideKey to true,
+            )
+            val legacy = Os4MainScreenOptions.fromPreferences(base)!!
+            if (!liquid) {
+                val soft = Os4MainScreenOptions.fromPreferences(base + (scaleKey to 65))!!
+                assertTrue(soft.contains("soft_glass_enabled=1\n"))
+                assertFalse(soft.contains("prismal_stationary_sampling_scale="))
+                assertFalse(soft.contains("prismal_disable_stationary_downsample="))
+                continue
+            }
+            assertTrue(legacy.contains("prismal_disable_stationary_downsample=1\n"))
+            assertFalse(legacy.contains("prismal_stationary_sampling_scale="))
+            for (percent in listOf(25, 65, 100)) {
+                val conf = Os4MainScreenOptions.fromPreferences(base + (scaleKey to percent))!!
+                assertTrue(conf.contains("prismal_disable_stationary_downsample=1\n"))
+                assertTrue(conf.contains("prismal_stationary_sampling_scale=${percent / 100.0}\n"))
+                assertFalse(conf.contains("prismal_scope_icon_stationary_sampling_scale="))
+            }
+            val disabled = Os4MainScreenOptions.fromPreferences(base + mapOf(overrideKey to false, scaleKey to 65))!!
+            assertTrue(disabled.contains("prismal_disable_stationary_downsample=0\n"))
+            assertTrue(disabled.contains("prismal_stationary_sampling_scale=0.65\n"))
+            assertNull(Os4MainScreenOptions.fromPreferences(base + (scaleKey to 24)))
+            assertNull(Os4MainScreenOptions.fromPreferences(base + (scaleKey to 101)))
+        }
+    }
+
+    @Test
     fun `7x4 snapshot is LF terminated and fail closed`() {
         assertEquals(
             "grid_cols=7\ngrid_rows=4\nend=1\n",
