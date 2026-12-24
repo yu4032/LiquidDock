@@ -14,6 +14,7 @@ static int g_glass_shared_scope_ready;
 #endif
 static uintptr_t g_glass_vt_expect;
 static uintptr_t g_glass_eng_base;
+static int g_ld_glass_sampling_path_ready __attribute__((used));
 
 static int ld_glass_fast_read(uintptr_t addr, void *buf, size_t n)
 {
@@ -354,6 +355,8 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             }
         }
     }
+    __atomic_store_n(&g_ld_glass_sampling_path_ready,
+                     unwrap_installed && acq_installed, __ATOMIC_RELEASE);
     if (!destroy_attempted) {
         destroy_attempted = true;
         int e_rc = -1, d2_rc = -1, d0_rc = -1;

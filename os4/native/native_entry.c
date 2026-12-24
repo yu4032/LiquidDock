@@ -1055,6 +1055,7 @@ static void on_library_loaded(const char *name, void *handle)
                                           (float)g_home_options.prismal.small_folder_corner);
             ld_glass_filter_hook_install(g_api);
             ld_he_release_debugdata_cache();
+            ld_write_hook_status(); /* engine may load after libapp; refresh capability */
             pthread_mutex_unlock(&g_install_lock);
         }
         else if(!strcmp(base,"librust_maml_sdk.so")) {

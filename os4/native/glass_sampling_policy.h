@@ -5,6 +5,23 @@
 #include <string.h>
 #include "native_glass_schema.h"
 
+/* Report the observed capability, not whether the user enabled the override.
+ * A resolved engine with no verified Compose layout needs adaptation; a
+ * verified layout with incomplete hook installation is a separate condition. */
+enum ld_prismal_sampling_capability {
+    LD_SAMPLING_NOT_CHECKED = 0,
+    LD_SAMPLING_UNSUPPORTED = 1,
+    LD_SAMPLING_MATCHED_NOT_READY = 2,
+    LD_SAMPLING_SUPPORTED = 3,
+};
+
+static inline int ld_sampling_capability(int checked, int verified, int ready)
+{
+    if (!checked) return LD_SAMPLING_NOT_CHECKED;
+    if (!verified) return LD_SAMPLING_UNSUPPORTED;
+    return ready ? LD_SAMPLING_SUPPORTED : LD_SAMPLING_MATCHED_NOT_READY;
+}
+
 /* One atomically published snapshot: the global override, the explicit
  * 1x1-icon exemption and the Compose target resolution cannot tear. */
 #define LD_SAMPLING_OVERRIDE_ENABLED (UINT64_C(1) << 32)

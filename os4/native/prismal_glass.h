@@ -1065,6 +1065,7 @@ static __thread ld_sp_t g_tls_cached_wp_tex;
 static __thread void *g_tls_cached_wp_ctx;
 
 static int g_ld_compose_scale_verified;
+static int g_ld_compose_sampling_capability __attribute__((used));
 
 static int ld_compose_should_upscale(void)
 {
@@ -2156,6 +2157,15 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         g_fn_devbuf_get_contents && g_fn_devbuf_flush) {
         __atomic_store_n(&g_prismal_glass_active, 1, __ATOMIC_RELEASE);
     }
+    /* Only publish after this engine was actually located and examined. */
+#if defined(__aarch64__)
+    __atomic_store_n(&g_ld_compose_sampling_capability,
+        ld_sampling_capability(api && api->hook,
+            __atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE),
+            c1 == 0 && g_orig_compose_textures != NULL &&
+            __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)),
+        __ATOMIC_RELEASE);
+#endif
     ld_blog("prismal v2.7.9 hooks: pipe=%d baseBlur=%d reflBlur=%d tint=%d render=%d mask=%d ubo=%d sc=%d compose=%d savelayer=%d spv=%zu",
             prc, b1, b2, t1, r1, m1, u1, s1, c1, sl1, sizeof g_prismal_os4_spv);
 }

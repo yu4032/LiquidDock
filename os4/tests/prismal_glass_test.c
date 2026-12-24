@@ -229,6 +229,10 @@ static void test_icon_sampling_quality(void) {
 int main(void) {
     test_popup_compose_isolation();
     test_icon_sampling_quality();
+    assert(ld_sampling_capability(0, 0, 0) == LD_SAMPLING_NOT_CHECKED);
+    assert(ld_sampling_capability(1, 0, 0) == LD_SAMPLING_UNSUPPORTED);
+    assert(ld_sampling_capability(1, 1, 0) == LD_SAMPLING_MATCHED_NOT_READY);
+    assert(ld_sampling_capability(1, 1, 1) == LD_SAMPLING_SUPPORTED);
     assert(sizeof(g_prismal_os4_spv) > 0);
     assert((sizeof(g_prismal_os4_spv) & 3u) == 0);
     assert(g_prismal_os4_spv[0] == 0x07230203u);
