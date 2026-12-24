@@ -1,5 +1,6 @@
 #include "preview_scene_tree.h"
 #include "preview_heap_read_cache.h"
+#include "preview_scene_path_cache.h"
 #include <assert.h>
 #include <stdio.h>
 static unsigned char mem[2u*1024u*1024u];
@@ -36,6 +37,15 @@ static int64_t match(void *opaque,uintptr_t el){
     if(ld_preview_source_ref(&t.heap,el,0x93)!=q->layer||ld_preview_source_ref(&t.heap,el,0x97)!=q->recipe)return 0;
     return t.heap.read(el+0x9b,&id,4)?id:0;
 }
+static int64_t index_match(void *opaque,uintptr_t el,const struct ld_preview_tree_path *path,int index_only){
+    struct query *q=opaque;struct ld_preview_tree t=tree();
+    uintptr_t layer=ld_preview_source_ref(&t.heap,el,0x93);
+    if(layer&&path)ld_preview_path_put(layer,path,0);
+    if(index_only)return 0;
+    int64_t id=match(q,el);
+    if(id&&path)ld_preview_path_put(layer,path,1);
+    return id;
+}
 struct workload {ld_preview_read_fn read;unsigned checks;};
 static int64_t workload_match(void *opaque,uintptr_t el){
     struct workload *w=opaque;struct ld_preview_heap h={.base=BASE,.null_obj=OBJ(32),.read=w->read};
@@ -66,6 +76,35 @@ static void check_full_walk(void){
     assert(ld_preview_tree_find(&t,start,workload_match,&w)==47&&t.visited==nodes);
     ld_preview_read_cache_end();full_dispatch=0;
 }
+static void check_indexed_scene(void){
+    /* A realistic broad tree: 60 branches / 99 levels, one native layer at
+     * each leaf. A cold full-index walk can serve subsequent distinct layers
+     * without traversing the 5,941-node scene again. */
+    const unsigned branches=60,depth=99;const uintptr_t root=OBJ(1024),arr=OBJ(2048),first=OBJ(16384);
+    const size_t stride=256;memset(mem,0,sizeof mem);full_dispatch=1;
+    cid(root,2);cid(arr,0x5a);ref(root+0x43,arr);w32(arr+0xb,branches*2);
+    for(unsigned branch=0;branch<branches;branch++){
+        uintptr_t start=first+branch*depth*stride;ref(arr+0xf+4*branch,start);ref(start+7,root);
+        for(unsigned i=0;i<depth;i++){
+            uintptr_t e=start+i*stride;cid(e,1);
+            if(i){ref(e+7,e-stride);ref(e-stride+0x3b,e);}
+            if(i==depth-1){ref(e+0x93,OBJ(4096+branch*16));ref(e+0x97,OBJ(8192));w32(e+0x9b,branch+1);}
+        }
+    }
+    struct query q={OBJ(4096+(branches-1)*16),OBJ(8192),NULL};struct ld_preview_tree t=tree();
+    assert(ld_preview_tree_walk_indexed(&t,root,index_match,&q,1)==branches&&t.visited==1+branches*depth);
+    unsigned hits=0,replayed=0;
+    for(unsigned branch=0;branch<branches;branch++){
+        struct ld_preview_tree_path path;q.layer=OBJ(4096+branch*16);
+        if(ld_preview_path_get(q.layer,&path)!=1)continue; /* collisions are misses */
+        t=tree();uintptr_t e=ld_preview_tree_replay_path(&t,root,&path);
+        assert(e&&match(&q,e)==branch+1&&t.visited==depth+1);
+        ++hits;replayed+=t.visited;
+    }
+    assert(hits>=55&&replayed==hits*(depth+1));
+    printf("owner indexed scene: %u distinct layers replayed in %u nodes (cold scan=%u)\n",hits,replayed,1+branches*depth);
+    full_dispatch=0;
+}
 int main(void){
     uintptr_t root=OBJ(256),multi=OBJ(512),arr=OBJ(768),a=OBJ(1024),b=OBJ(1280),splay=OBJ(1536),map=OBJ(1792),node=OBJ(2048),c=OBJ(2304),gone=OBJ(2560);
     uintptr_t layer1=OBJ(4096),layer2=OBJ(4224),recipe=OBJ(4352),other=OBJ(4480);
@@ -84,6 +123,55 @@ int main(void){
     q.layer=layer1;t=tree();assert(ld_preview_tree_find(&t,root,match,&q)==117);
     q.layer=layer2;q.recipe=other;t=tree();assert(ld_preview_tree_find(&t,root,match,&q)==8);
     q.layer=layer1;t=tree();assert(!ld_preview_tree_find(&t,root,match,&q));
+    /* A recorded path is a traversal hint only: it contains child indices,
+     * never an Element pointer or a cached positive/negative owner. */
+    struct ld_preview_tree_path path={0};t=tree();q.layer=layer2;q.recipe=recipe;
+    assert(ld_preview_tree_find_indexed(&t,root,index_match,&q)==1);
+    assert(ld_preview_path_get(layer2,&path)==1&&path.depth==2);
+    t=tree();uintptr_t replay=ld_preview_tree_replay_path(&t,root,&path);
+    assert(replay==b&&match(&q,replay)==1&&t.visited==3);
+    /* Reordering can send the old path to another valid Element; it must
+     * still pass exact current layer+recipe, or ordinary DFS resolves it. */
+    ref(arr+0xf,b);ref(arr+0x17,a);
+    t=tree();replay=ld_preview_tree_replay_path(&t,root,&path);
+    assert(replay==a&&!match(&q,replay));
+    t=tree();assert(ld_preview_tree_find_indexed(&t,root,index_match,&q)==1);
+    assert(ld_preview_path_get(layer2,&path)==1);
+    /* A relocated/rebuilt Element at the same verified live route remains
+     * discoverable without retaining any Dart object from the earlier walk. */
+    uintptr_t replacement=OBJ(2816);cid(replacement,4);ref(replacement+7,multi);
+    ref(replacement+0x93,layer2);ref(replacement+0x97,recipe);w32(replacement+0x9b,23);
+    ref(arr+0xf,replacement);ref(b+7,root);
+    t=tree();replay=ld_preview_tree_replay_path(&t,root,&path);
+    assert(replay==replacement&&match(&q,replay)==23);
+    ref(replacement+7,root);t=tree();replay=ld_preview_tree_replay_path(&t,root,&path);
+    assert(replay!=replacement&&(!replay||!match(&q,replay)));
+    ref(arr+0xf,a);ref(arr+0x17,b);ref(b+7,multi);
+    /* One cold traversal opportunistically indexes each verified route.
+     * Neither a cached path nor a layer hash asserts material ownership. */
+    q.layer=layer2;q.recipe=recipe;t=tree();
+    assert(ld_preview_tree_walk_indexed(&t,root,index_match,&q,1)==1);
+    assert(t.visited>=5); /* continue indexing past the first exact target */
+    assert(ld_preview_path_get(layer1,&path)==1); /* later sibling now indexed */
+    q.layer=OBJ(4992);q.recipe=recipe;t=tree();
+    assert(!ld_preview_tree_find_indexed(&t,root,index_match,&q));
+    q.layer=layer1;q.recipe=recipe;
+    assert(ld_preview_path_get(layer1,&path)==1);
+    t=tree();replay=ld_preview_tree_replay_path(&t,root,&path);
+    assert(replay==a&&match(&q,replay)==117);
+    /* New native recipe on the retained layer uses the same navigation
+     * route, but must be revalidated against the actual current recipe. */
+    ref(a+0x97,other);q.recipe=other;t=tree();
+    replay=ld_preview_tree_replay_path(&t,root,&path);
+    assert(match(&q,replay)==117);q.recipe=recipe;assert(!match(&q,replay));
+    ref(a+0x97,recipe);
+    /* Hash-table collisions may evict hints, never grant an owner. */
+    uintptr_t collision=layer1+8;
+    while((ld_preview_path_tag(collision)&(LD_PREVIEW_PATH_CACHE_SLOTS-1))!=
+          (ld_preview_path_tag(layer1)&(LD_PREVIEW_PATH_CACHE_SLOTS-1)))collision+=8;
+    ld_preview_path_put(collision,&path,1);assert(ld_preview_path_get(layer1,&path)==1);
+    q.layer=collision;q.recipe=recipe;t=tree();replay=ld_preview_tree_replay_path(&t,root,&path);
+    assert(!match(&q,replay));ld_preview_path_forget(collision);
     /* The cache exists for one synchronous search only. It may coalesce
      * read-only heap pages, but inaccessible page reads fall back to exact
      * field reads. A new observation must see changed objects. */
@@ -106,5 +194,6 @@ int main(void){
     /* Unknown dispatch cannot invent a child from a guessed layout. */
     cid(splay,8);q.layer=layer2;q.recipe=other;t=tree();assert(!ld_preview_tree_find(&t,root,match,&q)&&t.unsupported);
     check_full_walk();
+    check_indexed_scene();
     return 0;
 }
