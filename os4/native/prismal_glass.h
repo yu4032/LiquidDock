@@ -1211,7 +1211,11 @@ static inline int ld_prismal_icon_pad_fits(const void *entity, void *pass,
     for (int i = 0; i < 16; ++i) if (!isfinite(m[i])) return 0;
     if (fabsf(m[3]) > 1e-5f || fabsf(m[7]) > 1e-5f || fabsf(m[15] - 1.0f) > 1e-5f)
         return 0;
-    float sx = hypotf(m[0], m[1]), sy = hypotf(m[4], m[5]);
+    /* The standalone NDK backend is linked without libm. Use the same
+     * sqrtf form as the existing entity-scale path; reject overflow. */
+    float sx = sqrtf(m[0] * m[0] + m[1] * m[1]);
+    float sy = sqrtf(m[4] * m[4] + m[5] * m[5]);
+    if (!isfinite(sx) || !isfinite(sy)) return 0;
     float qs = gx / w;
     if (qs < 0.25f || qs > 8.0f || sx <= 0.0f || sy <= 0.0f ||
         fabsf(sx - qs) > qs * 0.10f || fabsf(sy * h - gy) > gy * 0.10f ||
