@@ -63,20 +63,23 @@ jobs:
           NATIVE_CACHE_HIT: ${{ steps.native-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
-          if [[ ! -d "$NDK" ]]; then
-            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)"
-            [[ -n "$SDKMANAGER" ]] || { echo 'Android SDK manager unavailable' >&2; exit 1; }
-            "$SDKMANAGER" --install "ndk;$NDK_VERSION" >/dev/null
-          fi
           if [[ "$NATIVE_CACHE_HIT" == true ]] && [[ -s os4/out/libliquiddock4.so ]] &&
               [[ -s os4/out/libliquiddock4.so.sha256 ]] && sha256sum -c os4/out/libliquiddock4.so.sha256; then
             echo "Verified exact native cache hit"
+            # GNU readelf is architecture-independent: no NDK installation
+            # is needed to verify the cached AArch64 ELF on this Linux runner.
+            READELF="$(command -v readelf)"
           else
+            NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+            if [[ ! -d "$NDK" ]]; then
+              SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)"
+              [[ -n "$SDKMANAGER" ]] || { echo 'Android SDK manager unavailable' >&2; exit 1; }
+              "$SDKMANAGER" --install "ndk;$NDK_VERSION" >/dev/null
+            fi
             ANDROID_NDK_HOME="$NDK" bash os4/native/build.sh
             sha256sum os4/out/libliquiddock4.so > os4/out/libliquiddock4.so.sha256
+            READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           fi
-          READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           "$READELF" -h os4/out/libliquiddock4.so | grep -E 'Machine: +AArch64'
           "$READELF" --dyn-syms --wide os4/out/libliquiddock4.so | grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +native_init$'
           echo "Native build/verify: ${SECONDS}s"
