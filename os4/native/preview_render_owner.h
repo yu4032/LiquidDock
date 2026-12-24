@@ -30,7 +30,8 @@ __attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context
     if(ld_preview_diag_cid(render)!=0x17fa || !ld_read_heap(c->x[29]-0x18,&arg,8) || arg!=render) return;
     ld_preview_owner_refresh(c,ctrl,element,id);
     unsigned status=0;
-    uintptr_t recipe=ld_preview_diag_ref(c,render,0x6f),native=0,carrier=0,field=0,holder=0,filter=0,vt=0;
+    uintptr_t recipe=ld_preview_diag_ref(c,render,0x6f),native=0,carrier=0,field=0,holder=0,filter=0,vt=0,shared=0;
+    uintptr_t exact_shared=__atomic_load_n(&g_preview_scene_shared_entry,__ATOMIC_ACQUIRE);
     if(ld_preview_diag_cid(recipe)==0x27bf) {
         native=ld_preview_diag_ref(c,recipe,0x143);
         if(ld_preview_diag_cid(native)!=0x2de2) status=1; /* not materialized */
@@ -39,7 +40,8 @@ __attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context
             ld_read_heap(field,&holder,8) && holder>=4096 && !(holder&7) &&
             ld_read_heap(holder+0x30,&filter,8) && filter>=4096 && !(filter&7) &&
             ld_read_heap(filter,&vt,8) && vt &&
-            vt==__atomic_load_n(&g_glass_vt_expect,__ATOMIC_ACQUIRE) &&
+            (vt==__atomic_load_n(&g_glass_vt_expect,__ATOMIC_ACQUIRE) ||
+             (exact_shared&&ld_read_heap(vt+0x10,&shared,8)&&shared==exact_shared)) &&
             __atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE)) {
             __atomic_store_n(&ld_preview_owner_active,1,__ATOMIC_RELEASE);
             ld_preview_owner_put(filter,id);
