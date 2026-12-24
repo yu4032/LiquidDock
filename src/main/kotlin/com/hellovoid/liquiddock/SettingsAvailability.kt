@@ -20,6 +20,7 @@ internal enum class PagePortState {
 
 internal class SettingsAvailability(private val os4Launcher: Boolean) {
     fun status(page: Page): PagePortState = when {
+        !os4Launcher && page == Page.PopupEdge -> PagePortState.UNAVAILABLE
         !os4Launcher -> PagePortState.READY
         page in OS4_READY_PAGES -> PagePortState.READY
         page in OS4_TESTING_PAGES -> PagePortState.TESTING
@@ -59,7 +60,7 @@ internal class SettingsAvailability(private val os4Launcher: Boolean) {
             Page.WidgetComponents,
             Page.GlassIcons, Page.GlassWidgets, Page.GlassFolders,
             Page.DockGlassAll, Page.IconGlassAll, Page.WidgetGlassAll, Page.LargeFolderGlassAll, Page.PopupGlassAll,
-            Page.IconEdge,
+            Page.DockEdge, Page.IconEdge, Page.WidgetEdge, Page.FolderEdge, Page.PopupEdge,
             Page.Recents,
             Page.WorkstationDock, Page.WorkstationDesktop, Page.WorkstationAppsLandscape, Page.WorkstationAppsPortrait,
         )
