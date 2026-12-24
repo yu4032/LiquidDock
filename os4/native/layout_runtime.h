@@ -226,8 +226,26 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     struct ld_layout_memory *memory=calloc(1,sizeof *memory);
     if(!memory) goto done;
     pthread_mutex_lock(&g_layout_io_lock);
-    if(!ld_layout_load(layout_file,memory) || memory->columns!=g_grid_cols || memory->rows!=g_grid_rows)
-        memset(memory,0,sizeof *memory);
+    if (ld_layout_startup_rejected_locked(slot)) {
+        pthread_mutex_unlock(&g_layout_io_lock);
+        ld_blog("layout restore skipped: startup batch incomplete slot=%d",slot);
+        free(memory);
+        goto done;
+    }
+    int known=ld_layout_load(layout_file,memory) &&
+              memory->columns==g_grid_cols && memory->rows==g_grid_rows;
+    if(known && !ld_layout_items_cover(memory,source,count)) {
+        pthread_mutex_unlock(&g_layout_io_lock);
+        ld_blog("layout restore skipped: runtime batch missing remembered IDs slot=%d",slot);
+        free(memory);
+        goto done;
+    }
+    if(known) {
+        int checkpoint=ld_layout_checkpoint_stock_repage_locked(slot,layout_file,memory,
+                source,count,memory->active_direction,g_grid_cols,g_grid_rows);
+        if(checkpoint) ld_blog("layout runtime stock repage candidate: checkpoint=%d slot=%d",checkpoint,slot);
+        if(checkpoint<0) { pthread_mutex_unlock(&g_layout_io_lock); free(memory); goto done; }
+    } else memset(memory,0,sizeof *memory);
     memory->columns=g_grid_cols; memory->rows=g_grid_rows;
     int other=1-direction;
     int other_cols=other?g_grid_rows:g_grid_cols;

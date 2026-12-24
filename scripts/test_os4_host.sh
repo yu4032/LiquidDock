@@ -7,8 +7,8 @@ trap 'rm -rf "$work"' EXIT
 tests=(
   process_gate elf_named_symbol maml_elf_symbol executable_range hook_page_pin sha256
   grid_conf folder_size_policy glass_light_sample hm_transition
-  screen_rotation_cal screen_rotation_math layout_memory layout_changes
-  layout_load layout_runtime frb_layout_isolation
+  screen_rotation_cal screen_rotation_math layout_memory layout_changes layout_recovery_checkpoint
+  layout_load layout_runtime layout_cold_reflow_checkpoint frb_layout_isolation
   glass_filter_lifetime prismal_glass prismal_folder_sampling
 )
 for test in "${tests[@]}"; do

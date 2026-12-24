@@ -78,6 +78,7 @@ static void mock_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr,
 
 int main(void) {
     unlink(LD_LAYOUT_FILE);
+    unlink(LD_LAYOUT_FILE LD_RECOVERY_CHECKPOINT_SUFFIX);
     unlink(LD_WS_LAYOUT_FILE);
     unlink(LD_WS_DESK_LAYOUT_FILE);
 
@@ -145,6 +146,12 @@ int main(void) {
     struct ld_layout_memory observed;
     assert(!g_load_prepared && !g_initial_restore && !g_initial_restore_mask);
     assert(ld_layout_load(LD_LAYOUT_FILE,&observed) && !memcmp(&observed,&normal_mem,sizeof observed));
+    assert(ld_layout_startup_rejected_locked(LD_SLOT_NORMAL_HOME));
+    assert(!ld_layout_startup_rejected_locked(LD_SLOT_WS_DESK));
+    assert(!ld_layout_startup_rejected_locked(LD_SLOT_WS_ALLAPPS));
+    /* start_load alone must not clear evidence from the rejected partial load. */
+    repl_frb_primary_adapter(g_frb_ids.start_load, 0, (uint8_t *)start_port, 16, 16);
+    assert(ld_layout_startup_rejected_locked(LD_SLOT_NORMAL_HOME));
     norm_items[1].x_tag=9; /* A malformed HOME record must not turn into a missing row. */
     ld_frb_plan_vec_items(norm_vec);
     assert(!g_load_prepared && ld_layout_load(LD_LAYOUT_FILE,&observed));
@@ -152,6 +159,7 @@ int main(void) {
     norm_items[1].x_tag=1;
     repl_frb_vec_item_encode(norm_vec, NULL);
     assert(g_mock_encode_calls == 1);
+    assert(!ld_layout_startup_rejected_locked(LD_SLOT_NORMAL_HOME));
     assert(__atomic_load_n(&g_load_prepared, __ATOMIC_ACQUIRE) == 1);
     assert(norm_items[0].scr == 1 && norm_items[0].x < 4 && norm_items[0].y < 8);
     assert(norm_items[1].scr == 2 && norm_items[1].x < 4 && norm_items[1].y < 8);
@@ -178,6 +186,8 @@ int main(void) {
     assert(ws_load_items[2].x==0 && ws_load_items[2].y==0);
     assert(ld_layout_load(LD_WS_DESK_LAYOUT_FILE,&observed));
     assert(!memcmp(&observed,&ws_desk_mem,sizeof observed));
+    assert(ld_layout_startup_rejected_locked(LD_SLOT_WS_DESK));
+    assert(!ld_layout_startup_rejected_locked(LD_SLOT_NORMAL_HOME));
     /* Sparse but in-bounds database coordinates still need packing. */
     ws_load_items[2].x=7; ws_load_items[2].y=2;
     ws_load_items[3].x=6; ws_load_items[3].y=3;
@@ -188,6 +198,8 @@ int main(void) {
     assert(__atomic_load_n(&g_loaded_ws_known, __ATOMIC_ACQUIRE) == 1);
     assert(__atomic_load_n(&g_loaded_is_ws, __ATOMIC_ACQUIRE) == 1);
     assert(__atomic_load_n(&g_initial_restore_mask, __ATOMIC_ACQUIRE) == 3);
+    assert(!ld_layout_startup_rejected_locked(LD_SLOT_WS_DESK));
+    assert(!ld_layout_startup_rejected_locked(LD_SLOT_WS_ALLAPPS));
     assert(ws_load_items[0].scr == 5 && ws_load_items[0].x < 8 && ws_load_items[0].y < 4);
     assert(ws_load_items[1].scr == 5 && ws_load_items[1].x < 8 && ws_load_items[1].y < 4);
     assert(ws_load_items[2].scr == 1 && ws_load_items[2].x < 8 && ws_load_items[2].y < 4);
@@ -259,6 +271,37 @@ int main(void) {
     assert(ld_layout_load(LD_WS_DESK_LAYOUT_FILE, &ws_desk_mem));
     assert(memcmp(&ws_desk_before, &ws_desk_mem, sizeof ws_desk_before) == 0);
 
+    /* Known normal-HOME stock fallback: preserve the last good geometry
+     * before forwarding the load, even if the native loader later drops IDs. */
+    unlink(LD_LAYOUT_FILE LD_RECOVERY_CHECKPOINT_SUFFIX);
+    g_grid_cols=8; g_grid_rows=4; g_runtime_columns=8; g_runtime_rows=4; g_runtime_direction=0;
+    struct ld_layout_memory full={.columns=8,.rows=4,.active_direction=0,.count={32,0}};
+    struct mock_frb_item stock_items[32];
+    for(int i=0;i<32;i++){
+        int x=i%8,y=i/8;
+        full.items[0][i]=(struct ld_layout_item){1000+i,10,x,y,1,1};
+        stock_items[i]=make_item(1000+i,-100,x>=6?20:10,x>=6?(y*2+x-6)%6:x,x>=6?(y*2+x-6)/6:y);
+    }
+    assert(ld_layout_save(LD_LAYOUT_FILE,&full));
+    g_layout_hooks_ready=0; g_ws_mode_hint_pending=1; g_ws_mode_hint_value=0;
+    int32_t stock_grid[4]={6,4,4,6};
+    repl_frb_primary_adapter(g_frb_ids.start_load,0,(uint8_t *)stock_grid,16,16);
+    assert(stock_grid[0]==6 && stock_grid[1]==4);
+    assert(ld_layout_load(LD_LAYOUT_FILE LD_RECOVERY_CHECKPOINT_SUFFIX,&observed) &&
+           !memcmp(&observed,&full,sizeof full));
+    /* A new healthy process may see the stock-repaged rows without a prior
+     * in-process fallback marker; still preserve the snapshot before saving. */
+    unlink(LD_LAYOUT_FILE LD_RECOVERY_CHECKPOINT_SUFFIX);
+    g_layout_hooks_ready=1; g_ws_mode_hint_pending=1; g_ws_mode_hint_value=0;
+    int32_t healthy_grid[4]={8,4,4,8};
+    repl_frb_primary_adapter(g_frb_ids.start_load,0,(uint8_t *)healthy_grid,16,16);
+    uint64_t stock_vec[3]={0,(uintptr_t)stock_items,32};
+    repl_frb_vec_item_encode(stock_vec,NULL);
+    assert(g_load_prepared);
+    assert(ld_layout_load(LD_LAYOUT_FILE LD_RECOVERY_CHECKPOINT_SUFFIX,&observed) &&
+           !memcmp(&observed,&full,sizeof full));
+    for(int i=0;i<32;i++) assert(stock_items[i].scr==(i%8>=6?20:10));
+
     (void)ld_resolve_launcher_symbol;
     (void)ld_rust_release_debugdata_cache;
     (void)ld_frb_adapter_ready;
@@ -268,6 +311,7 @@ int main(void) {
     (void)ld_resolve_lib;
     (void)ld_launcher_apk_substr;
     unlink(LD_LAYOUT_FILE);
+    unlink(LD_LAYOUT_FILE LD_RECOVERY_CHECKPOINT_SUFFIX);
     unlink(LD_WS_LAYOUT_FILE);
     unlink(LD_WS_DESK_LAYOUT_FILE);
     puts("PASS FRB layout reset, screen preservation, and dual-orientation cross-mode isolation");

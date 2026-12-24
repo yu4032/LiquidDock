@@ -30,6 +30,10 @@ object Os4DesktopLayoutBackup {
     private const val VERSION = 1
     private const val MAX_ARCHIVE_BYTES = 32L * 1024L * 1024L
 
+    // Capture-only diagnostic from native cross-page recovery. Never import it.
+    private const val RECOVERY_BIN_FILE = "liquiddock-layout-v3.bin.pre-stock-reflow"
+    private const val RECOVERY_ENTRY = "recovery/$RECOVERY_BIN_FILE"
+
     private val ALLOWED_BIN_FILES = setOf(
         "liquiddock-layout-v3.bin",
         "liquiddock-ws-desk-v3.bin",
@@ -80,6 +84,7 @@ object Os4DesktopLayoutBackup {
                 [ -f "${'$'}f" ] || continue
                 emit_file "databases/laptop/${'$'}(basename "${'$'}f")" "${'$'}f"
             done
+            emit_file "$RECOVERY_ENTRY" "${'$'}HOME_DE/files/$RECOVERY_BIN_FILE"
             printf 'END\n'
         """.trimIndent()
 
@@ -108,7 +113,7 @@ object Os4DesktopLayoutBackup {
                 }
                 val data = ByteArray(size.toInt())
                 dis.readFully(data)
-                if (isAllowedEntryName(rel)) {
+                if (isAllowedCaptureEntryName(rel)) {
                     entries[rel] = data
                     totalBytes += size
                 }
@@ -125,9 +130,7 @@ object Os4DesktopLayoutBackup {
             }
         }
 
-        if (entries.isEmpty()) {
-            throw IOException("未找到可备份的桌面布局数据库文件")
-        }
+        requireRestorableEntries(entries.keys)
         return entries
     }
 
@@ -166,6 +169,7 @@ object Os4DesktopLayoutBackup {
         reason: String? = null,
         contentHash: String? = null,
     ): Int {
+        val restorableCount = requireRestorableEntries(entries.keys)
         val manifest = buildManifest(prefs, entries.keys.toList(), reason, contentHash)
         ZipOutputStream(out).use { zos ->
             zos.putNextEntry(ZipEntry("manifest.json"))
@@ -178,7 +182,7 @@ object Os4DesktopLayoutBackup {
                 zos.closeEntry()
             }
         }
-        return entries.size
+        return restorableCount
     }
 
     internal fun readManifestFromZip(file: File): JSONObject? {
@@ -253,7 +257,7 @@ object Os4DesktopLayoutBackup {
                                     baos.write(buf, 0, n)
                                 }
                                 manifestJson = JSONObject(baos.toString(Charsets.UTF_8.name()))
-                            } else if (isAllowedEntryName(name)) {
+                            } else if (isAllowedRestoreEntryName(name)) {
                                 val target = File(stageDir, name)
                                 target.parentFile?.mkdirs()
                                 target.outputStream().use { fos ->
@@ -369,7 +373,7 @@ object Os4DesktopLayoutBackup {
     ): JSONObject {
         val grid = buildGridJson(prefs)
         val fileArr = JSONArray()
-        files.forEach { fileArr.put(it) }
+        files.filter(::isAllowedRestoreEntryName).forEach { fileArr.put(it) }
         return JSONObject().apply {
             put("_format", FORMAT)
             put("_version", VERSION)
@@ -378,6 +382,9 @@ object Os4DesktopLayoutBackup {
             if (!contentHash.isNullOrEmpty()) put("content_hash", contentHash)
             put("grid", grid)
             put("files", fileArr)
+            if (RECOVERY_ENTRY in files) {
+                put("recovery_files", JSONArray().put(RECOVERY_ENTRY))
+            }
         }
     }
 
@@ -423,7 +430,17 @@ object Os4DesktopLayoutBackup {
         return changed
     }
 
-    internal fun isAllowedEntryName(name: String): Boolean {
+    internal fun isAllowedCaptureEntryName(name: String): Boolean =
+        name == RECOVERY_ENTRY || isAllowedRestoreEntryName(name)
+
+    @Throws(IOException::class)
+    internal fun requireRestorableEntries(names: Iterable<String>): Int {
+        val count = names.count(::isAllowedRestoreEntryName)
+        if (count == 0) throw IOException("未找到可备份的桌面布局数据库文件")
+        return count
+    }
+
+    internal fun isAllowedRestoreEntryName(name: String): Boolean {
         if (name.contains("..") || name.startsWith("/")) return false
         return when {
             name.startsWith("files/") -> name.removePrefix("files/") in ALLOWED_BIN_FILES

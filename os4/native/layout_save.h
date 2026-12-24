@@ -16,6 +16,10 @@ static void ld_capture_saved_items_slot(int slot, const struct ld_layout_item *i
         !count || g_grid_cols <= 0 || g_grid_rows <= 0) return;
     const char *path = ld_layout_slot_path(slot);
     pthread_mutex_lock(&g_layout_io_lock);
+    if (ld_layout_startup_rejected_locked(slot)) {
+        pthread_mutex_unlock(&g_layout_io_lock);
+        return;
+    }
     if (!g_pending_layout_valid[slot] ||
         g_pending_layout_mem[slot].columns != g_grid_cols ||
         g_pending_layout_mem[slot].rows != g_grid_rows) {

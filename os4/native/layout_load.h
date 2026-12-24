@@ -130,12 +130,19 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     int have=ld_layout_load(layout_file,memory);
     /* processItems may run before HOME arrives. An empty callback cannot
      * establish an empty HOME; only resume an already-confirmed empty slot. */
-    if((!count && (n || !have || memory->count[0] || memory->count[1])) ||
-       (have && !ld_layout_batch_covers(memory,ids,(size_t)n))) {
+    int covered=ld_layout_startup_covers_locked(slot,memory,have,
+                                                g_grid_cols,g_grid_rows,ids,(size_t)n);
+    if((!count && (n || !have || memory->count[0] || memory->count[1])) || !covered) {
         pthread_mutex_unlock(&g_layout_io_lock);
         goto done;
     }
     int known=have && memory->columns==g_grid_cols && memory->rows==g_grid_rows;
+    if (known) {
+        int checkpoint=ld_layout_checkpoint_stock_repage_locked(slot,layout_file,memory,
+                source,count,direction,g_grid_cols,g_grid_rows);
+        if (checkpoint) ld_blog("layout startup stock repage candidate: checkpoint=%d slot=%d",checkpoint,slot);
+        if (checkpoint<0) { pthread_mutex_unlock(&g_layout_io_lock); goto done; }
+    }
     if(!known) { memset(memory,0,sizeof *memory); memory->active_direction=-1; }
     int source_direction=memory->active_direction;
     if(source_direction<0) {
@@ -162,7 +169,10 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     memcpy(memory->items[direction],target,count*sizeof *target); memory->count[direction]=(uint32_t)count;
     memory->active_direction=direction;
     int saved=ld_layout_save(layout_file,memory);
-    if(saved) ld_layout_invalidate_pending_locked(slot);
+    if(saved) {
+        ld_layout_invalidate_pending_locked(slot);
+        ld_layout_clear_quarantine_locked(slot);
+    }
     pthread_mutex_unlock(&g_layout_io_lock);
     if(!saved) {
         ld_blog("load-items bail save");

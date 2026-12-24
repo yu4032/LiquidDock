@@ -363,14 +363,20 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
         ptrs[count] = it;
         count++;
     }
-    if (count == 0) goto done;
-
     pthread_mutex_lock(&g_layout_io_lock);
     locked = 1;
 
     int have = ld_layout_load(layout_file, memory);
-    if (have && !ld_layout_batch_covers(memory, ids, nids)) goto done;
+    if (!ld_layout_startup_covers_locked(slot, memory, have, g_grid_cols,
+                                         g_grid_rows, ids, nids) || count == 0)
+        goto done;
     int known = have && memory->columns == g_grid_cols && memory->rows == g_grid_rows;
+    if (known) {
+        int checkpoint=ld_layout_checkpoint_stock_repage_locked(slot,layout_file,memory,
+                source,count,direction,g_grid_cols,g_grid_rows);
+        if (checkpoint) ld_blog("FRB load stock repage candidate: checkpoint=%d slot=%d",checkpoint,slot);
+        if (checkpoint<0) goto done;
+    }
     if (!known) {
         memset(memory, 0, sizeof *memory);
         memory->active_direction = -1;
@@ -419,6 +425,7 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
         goto done;
     }
     ld_layout_invalidate_pending_locked(slot);
+    ld_layout_clear_quarantine_locked(slot);
     pthread_mutex_unlock(&g_layout_io_lock);
     locked = 0;
 
@@ -624,7 +631,7 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
     if (func_id == g_frb_ids.start_load && ptr && data_len >= 16) {
         int32_t args[4] = {0};
         memcpy(args, ptr, 16);
-        int sc=0,sr=0,sd=-1;
+        int sc=0,sr=0,sd=-1,untrusted_stock_dir=-1;
         int hint=ld_configured_grid_direction(g_runtime_columns,g_runtime_rows,g_runtime_direction);
         if(hint<0) hint=g_load_direction;
         if(g_layout_hooks_ready && g_grid_cols>0 && g_grid_rows>0) {
@@ -648,6 +655,17 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
                 if(sd>=0) { sc=args[2]; sr=args[3]; }
             }
         }
+        if (!g_layout_hooks_ready && g_grid_cols > 0 && g_grid_rows > 0) {
+            int stock_dir = args[0] == 6 && args[1] == 4 ? 0 :
+                            args[0] == 4 && args[1] == 6 ? 1 : -1;
+            if (stock_dir >= 0 &&
+                (args[0] != (stock_dir ? g_grid_rows : g_grid_cols) ||
+                 args[1] != (stock_dir ? g_grid_cols : g_grid_rows))) {
+                untrusted_stock_dir=stock_dir;
+                ld_blog("FRB start_load untrusted stock grid %dx%d: layout hooks not ready",
+                        args[0], args[1]);
+            }
+        }
         __atomic_store_n(&g_frb_start_cols, sc, __ATOMIC_RELEASE);
         __atomic_store_n(&g_frb_start_rows, sr, __ATOMIC_RELEASE);
         __atomic_store_n(&g_frb_start_dir, sd, __ATOMIC_RELEASE);
@@ -660,6 +678,13 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
         if (__atomic_exchange_n(&g_ws_mode_hint_pending, 0, __ATOMIC_ACQ_REL))
             ws_hint = __atomic_load_n(&g_ws_mode_hint_value, __ATOMIC_ACQUIRE) ? 1 : 0;
         __atomic_store_n(&g_frb_start_ws_hint, ws_hint, __ATOMIC_RELEASE);
+        if (untrusted_stock_dir>=0 && ws_hint==0) {
+            pthread_mutex_lock(&g_layout_io_lock);
+            int checkpoint=ld_layout_checkpoint_before_stock_load_locked(untrusted_stock_dir,
+                         g_grid_cols,g_grid_rows,args[0],args[1]);
+            pthread_mutex_unlock(&g_layout_io_lock);
+            if(checkpoint) ld_blog("FRB untrusted normal home stock start: checkpoint=%d",checkpoint);
+        }
         ld_layout_invalidate_all_pending();
         ld_blog("FRB adapter start_load(id=%d): args=[%d,%d,%d,%d] mode_hint=%d reset load_prepared=0",
                 func_id, args[0], args[1], args[2], args[3], ws_hint);

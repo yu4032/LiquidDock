@@ -56,6 +56,22 @@ static inline int ld_layout_batch_covers(const struct ld_layout_memory *memory,
     return 1;
 }
 
+/* Runtime page lists do not carry evidence for items moved to another
+ * container. Require coverage before replacing either remembered direction;
+ * normal save/delete observers can establish actual removals separately. */
+static inline int ld_layout_items_cover(const struct ld_layout_memory *memory,
+                                       const struct ld_layout_item *items,size_t n) {
+    for(int d=0;d<2;d++) {
+        if(memory->active_direction>=0 && d!=memory->active_direction) continue;
+        for(size_t i=0;i<memory->count[d];i++) {
+            size_t j=0;
+            while(j<n && items[j].id!=memory->items[d][i].id) j++;
+            if(j==n) return 0;
+        }
+    }
+    return 1;
+}
+
 /* Precondition: rectangles are valid and disjoint. A page has no gaps
  * iff its occupied area is exactly the prefix ending at its last cell. */
 static inline int ld_layout_dense_pages(const struct ld_layout_item *a,size_t n,int cols) {
