@@ -2,60 +2,92 @@
 #define LD_PREVIEW_OWNER_TABLE_H
 #include <stdint.h>
 #include <pthread.h>
-/* Opt-in diagnostics, no Dart objects/engine references retained.
- * Buckets never evict another live key; a collision suppresses the new
- * observation until the occupied slot is freed.
- * Observers are not allowed to manufacture an owner from bounds or group. */
+/* Exact native filter ownership (no Dart objects/engine references retained).
+ * Preserve independent live sources and clones with the same allocator hash.
+ * Never evict or infer an owner from geometry/group. Each critical section
+ * is bounded POD work and holds no callback or lower-level engine lock. */
 #define LD_PREVIEW_OWNER_SLOTS 256u
+#define LD_PREVIEW_OWNER_WAYS 8u
 struct ld_preview_owner_slot { uintptr_t key; int64_t id; };
-static struct ld_preview_owner_slot ld_preview_owners[LD_PREVIEW_OWNER_SLOTS];
+static struct ld_preview_owner_slot ld_preview_owners[LD_PREVIEW_OWNER_SLOTS][LD_PREVIEW_OWNER_WAYS];
 static pthread_mutex_t ld_preview_owner_lock=PTHREAD_MUTEX_INITIALIZER;
 static int ld_preview_owner_active;
-/* Probe only once per live native filter on an otherwise eligible scene
- * submission; clear from the same verified destruction paths. */
-static uintptr_t ld_preview_probe_keys[LD_PREVIEW_OWNER_SLOTS];
+/* A transient incomplete element tree is not a permanent negative owner
+ * result. Allow at most three exact walks per live recipe, spaced 250ms;
+ * destructor clears both owner and probe. No heuristic identity fallback. */
+struct ld_preview_probe_slot {uintptr_t key;uint64_t last_ms;unsigned attempts;};
+static struct ld_preview_probe_slot ld_preview_probe_keys[LD_PREVIEW_OWNER_SLOTS][LD_PREVIEW_OWNER_WAYS];
 static unsigned ld_preview_owner_bucket(uintptr_t p) {
     uintptr_t x=p>>3;
     return (unsigned)(x^(x>>12)^(x>>24))&(LD_PREVIEW_OWNER_SLOTS-1);
 }
-static inline int ld_preview_probe_once(uintptr_t p) {
+static inline int ld_preview_probe_due(uintptr_t p,uint64_t now){
     if(!p||(p&7u))return 0;
-    uintptr_t empty=0;
-    return __atomic_compare_exchange_n(&ld_preview_probe_keys[ld_preview_owner_bucket(p)],&empty,p,0,
-                                       __ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+    pthread_mutex_lock(&ld_preview_owner_lock);
+    struct ld_preview_probe_slot *bucket=ld_preview_probe_keys[ld_preview_owner_bucket(p)],*vacant=NULL;
+    for(unsigned i=0;i<LD_PREVIEW_OWNER_WAYS;i++){
+        struct ld_preview_probe_slot *v=&bucket[i];
+        if(v->key==p){
+            int due=now&&v->last_ms&&now>=v->last_ms&&now-v->last_ms>=250u&&v->attempts<3u;
+            if(due){++v->attempts;v->last_ms=now;}
+            pthread_mutex_unlock(&ld_preview_owner_lock);return due;
+        }
+        if(!v->key&&!vacant)vacant=v;
+    }
+    if(vacant)*vacant=(struct ld_preview_probe_slot){p,now,1};
+    pthread_mutex_unlock(&ld_preview_owner_lock);
+    return vacant!=NULL;
+}
+static inline int ld_preview_probe_once(uintptr_t p){return ld_preview_probe_due(p,0);}
+static inline void ld_preview_probe_erase_locked(uintptr_t p){
+    struct ld_preview_probe_slot *bucket=ld_preview_probe_keys[ld_preview_owner_bucket(p)];
+    for(unsigned i=0;i<LD_PREVIEW_OWNER_WAYS;i++)if(bucket[i].key==p){bucket[i]=(struct ld_preview_probe_slot){0};return;}
 }
 static inline void ld_preview_probe_erase(uintptr_t p) {
-    uintptr_t expected=p;
-    if(p)__atomic_compare_exchange_n(&ld_preview_probe_keys[ld_preview_owner_bucket(p)],&expected,0,0,
-                                      __ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+    if(!p||(p&7u))return;
+    pthread_mutex_lock(&ld_preview_owner_lock);
+    ld_preview_probe_erase_locked(p);
+    pthread_mutex_unlock(&ld_preview_owner_lock);
+}
+static inline struct ld_preview_owner_slot *ld_preview_owner_find_locked(uintptr_t p,int allow_empty){
+    struct ld_preview_owner_slot *bucket=ld_preview_owners[ld_preview_owner_bucket(p)],*vacant=NULL;
+    for(unsigned i=0;i<LD_PREVIEW_OWNER_WAYS;i++){
+        if(bucket[i].key==p)return &bucket[i];
+        if(!bucket[i].key&&!vacant)vacant=&bucket[i];
+    }
+    return allow_empty?vacant:NULL;
 }
 static inline int64_t ld_preview_owner_get(uintptr_t p) {
-    if (!p || !__atomic_load_n(&ld_preview_owner_active,__ATOMIC_ACQUIRE)) return 0;
-    struct ld_preview_owner_slot *s=&ld_preview_owners[ld_preview_owner_bucket(p)];
-    if (__atomic_load_n(&s->key,__ATOMIC_ACQUIRE)!=p) return 0;
+    if(!p||(p&7u)||!__atomic_load_n(&ld_preview_owner_active,__ATOMIC_ACQUIRE))return 0;
     pthread_mutex_lock(&ld_preview_owner_lock);
-    int64_t id=__atomic_load_n(&s->key,__ATOMIC_RELAXED)==p ? s->id:0;
+    const struct ld_preview_owner_slot *s=ld_preview_owner_find_locked(p,0);
+    int64_t id=s?s->id:0;
     pthread_mutex_unlock(&ld_preview_owner_lock);
     return id;
 }
+static inline void ld_preview_owner_write_locked(uintptr_t p,int64_t id,int fresh){
+    struct ld_preview_owner_slot *s=ld_preview_owner_find_locked(p,id!=0);
+    if(!s)return; /* bucket full or erase of unknown key */
+    if(!id){s->key=0;s->id=0;}
+    else if(!s->key||fresh){s->key=p;s->id=id;}
+    else if(s->id!=id)s->id=-1; /* sticky until destructor/new verified clone */
+}
 static inline void ld_preview_owner_put(uintptr_t p,int64_t id) {
-    if (!p || (p&7u) || !__atomic_load_n(&ld_preview_owner_active,__ATOMIC_ACQUIRE)) return;
-    struct ld_preview_owner_slot *s=&ld_preview_owners[ld_preview_owner_bucket(p)];
-    if (!id && __atomic_load_n(&s->key,__ATOMIC_ACQUIRE)!=p) return;
+    if(!p||(p&7u)||!__atomic_load_n(&ld_preview_owner_active,__ATOMIC_ACQUIRE))return;
     pthread_mutex_lock(&ld_preview_owner_lock);
-    uintptr_t old=__atomic_load_n(&s->key,__ATOMIC_RELAXED);
-    if (id!=0) {
-        if (!old) { s->id=id; __atomic_store_n(&s->key,p,__ATOMIC_RELEASE); }
-        else if (old==p && s->id!=id) s->id=-1; /* sticky until dtor */
-    } else if (old==p) {
-        __atomic_store_n(&s->key,0,__ATOMIC_RELEASE); s->id=0;
-    }
+    ld_preview_owner_write_locked(p,id,0);
     pthread_mutex_unlock(&ld_preview_owner_lock);
 }
 static inline void ld_preview_owner_copy(uintptr_t src,uintptr_t dst) {
-    /* Both live for this operation. An unknown source must clear the target. */
-    if (src!=dst && __atomic_load_n(&ld_preview_owner_active,__ATOMIC_ACQUIRE))
-        ld_preview_owner_put(dst,ld_preview_owner_get(src));
+    if(!dst||(dst&7u)||src==dst||!__atomic_load_n(&ld_preview_owner_active,__ATOMIC_ACQUIRE))return;
+    /* Both filters live during the verified shared() copy. Atomically link
+     * the exact fresh lifetime, including unknown/negative source state. */
+    pthread_mutex_lock(&ld_preview_owner_lock);
+    const struct ld_preview_owner_slot *s=src&&!(src&7u)?ld_preview_owner_find_locked(src,0):NULL;
+    int64_t id=s?s->id:0;
+    ld_preview_probe_erase_locked(dst);
+    ld_preview_owner_write_locked(dst,id,1);
+    pthread_mutex_unlock(&ld_preview_owner_lock);
 }
 /* Independent background-only native filter witness. Never infer from raw
  * material scope or shape. Eight ways preserve independent live keys which

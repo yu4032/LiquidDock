@@ -30,6 +30,7 @@
 #include "bootlog.h"
 #include "executable_range.h"
 #include "folder_preview_inset.h"
+#include "folder_preview_rebuild.h"
 #include "home_margins.h"
 #include "workstation.h"
 
@@ -461,51 +462,8 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
      * mini-icons cumulatively on every drag. */
 
     struct ld_folder_preview_rect adj[LD_FLS_MAX_PREVIEW_ITEMS];
-    for (unsigned i = 0; i < len; i++) {
-        adj[i] = slot->orig[i];
-        if (is_ten_icon && inset != 0.0 && slot->pad0 > 1.0 && slot->big_w >= 30.0) {
-            struct ld_folder_preview_rect tmp;
-            if (ld_inset_folder_preview(fw, fh, slot->pad0, slot->big_w, inset,
-                                        &slot->orig[i], &tmp)) {
-                adj[i] = tmp;
-            }
-        }
-    }
-
-    if (pct != 100) {
-        double scale = (double)pct / 100.0;
-        double ref_big_w = adj[0].width;
-        double mini_min_x = 1e9, mini_min_y = 1e9, mini_max_x = -1e9, mini_max_y = -1e9;
-        int has_mini = 0;
-        for (unsigned i = 0; i < len; i++) {
-            if (adj[i].width < ref_big_w * 0.7) {
-                has_mini = 1;
-                if (adj[i].x < mini_min_x) mini_min_x = adj[i].x;
-                if (adj[i].y < mini_min_y) mini_min_y = adj[i].y;
-                if (adj[i].x + adj[i].width > mini_max_x) mini_max_x = adj[i].x + adj[i].width;
-                if (adj[i].y + adj[i].height > mini_max_y) mini_max_y = adj[i].y + adj[i].height;
-            }
-        }
-        double mini_cx = has_mini ? (mini_min_x + mini_max_x) * 0.5 : 0.0;
-        double mini_cy = has_mini ? (mini_min_y + mini_max_y) * 0.5 : 0.0;
-        for (unsigned i = 0; i < len; i++) {
-            double nw = adj[i].width * scale;
-            double nh = adj[i].height * scale;
-            if (has_mini && adj[i].width < ref_big_w * 0.7) {
-                double cx = adj[i].x + adj[i].width * 0.5;
-                double cy = adj[i].y + adj[i].height * 0.5;
-                double ncx = mini_cx + (cx - mini_cx) * scale;
-                double ncy = mini_cy + (cy - mini_cy) * scale;
-                adj[i].x = ncx - nw * 0.5;
-                adj[i].y = ncy - nh * 0.5;
-            } else {
-                adj[i].x -= (nw - adj[i].width) * 0.5;
-                adj[i].y -= (nh - adj[i].height) * 0.5;
-            }
-            adj[i].width = nw;
-            adj[i].height = nh;
-        }
-    }
+    ld_fls_adjust_preview_rects(slot->orig,len,fw,fh,slot->pad0,slot->big_w,
+                               is_ten_icon,inset,pct,adj);
 
     if (!from_cal_item_size && fabs(inset - slot->applied_inset) < 0.01 &&
         pct == slot->applied_pct) {
@@ -541,6 +499,92 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
     slot->written_valid = 1;
     slot->applied_inset = inset;
     slot->applied_pct = pct;
+}
+
+/* Caller attests 1383 resetPositions, its owner/caller frame and offsets.
+ * Read an entire real current preview list; do not retain heap pointers. */
+static unsigned ld_fls_reset_read(uintptr_t strat,uintptr_t x28,uint32_t null_low,
+        double ph,double pv,uintptr_t *items,struct ld_folder_preview_rect *cur)
+{
+    uint32_t lw=0,hdr=0,ls=0,aw=0,cap=0;
+    uintptr_t base=x28<<32;
+    if(!ld_read_heap(strat+g_fls_list_off,&lw,4)||!(lw&1u)||lw==null_low)return 0;
+    uintptr_t list=base+lw;
+    if(!ld_read_heap(list-1,&hdr,4)||((hdr>>12)&0xfffff)!=0x5cu||
+       !ld_read_heap(list+0xb,&ls,4)||(ls&1u)||!ls||ls/2>LD_FLS_MAX_PREVIEW_ITEMS||
+       !ld_read_heap(list+0xf,&aw,4)||!(aw&1u)||aw==null_low)return 0;
+    uintptr_t arr=base+aw;
+    if(!ld_read_heap(arr-1,&hdr,4)||((hdr>>12)&0xfffff)!=0x5au||
+       !ld_read_heap(arr+0xb,&cap,4)||(cap&1u)||cap<ls)return 0;
+    for(unsigned i=0;i<ls/2;i++){
+        uint32_t ew=0;double raw[4];
+        if(!ld_read_heap(arr+0xf+4*i,&ew,4)||!(ew&1u)||ew==null_low)return 0;
+        uintptr_t item=base+ew;
+        if(ld_ws_is_const_ro(item)||!ld_read_heap(item-1,&hdr,4)||((hdr>>12)&0xfffff)!=0xa99u||
+           !ld_read_heap(item+7,raw,sizeof raw)||!isfinite(raw[0])||!isfinite(raw[1])||
+           !isfinite(raw[2])||!isfinite(raw[3])||raw[0]<2||raw[1]<2||raw[0]>500||raw[1]>500)return 0;
+        items[i]=item;cur[i]=(struct ld_folder_preview_rect){raw[2]-ph,raw[3]-pv,raw[0],raw[1]};
+    }
+    return ls/2;
+}
+static int ld_fls_reset_geometry(uintptr_t strat,double *fw,double *fh,double *ph,double *pv)
+{
+    return !ld_ws_is_const_ro(strat)&&ld_read_heap(strat+g_fls_fw_off,fw,8)&&
+        ld_read_heap(strat+g_fls_fh_off,fh,8)&&ld_read_heap(strat+g_fls_ph_off,ph,8)&&
+        ld_read_heap(strat+g_fls_pv_off,pv,8)&&isfinite(*fw)&&isfinite(*fh)&&
+        isfinite(*ph)&&isfinite(*pv)&&*fw>=10&&*fw<=1500&&*fh>=10&&*fh<=1500;
+}
+/* resetPositions rebuilds slot pitches from previewIconWidth/Height. Restore
+ * those two scalars only when the entire current list matches our cached
+ * decorated geometry (or already matches the original). A partial match
+ * is insufficient, especially when a CID is shared by mini/full modes. */
+static int ld_fls_reset_restore_native(uintptr_t strat,uintptr_t x28,uint32_t null_low,uint32_t cid)
+{
+    double fw,fh,ph,pv,w,h;
+    if(!g_fls_piw_off||!g_fls_pih_off||!ld_fls_reset_geometry(strat,&fw,&fh,&ph,&pv)||
+       !ld_read_heap(strat+g_fls_piw_off,&w,8)||!ld_read_heap(strat+g_fls_pih_off,&h,8))return 0;
+    uintptr_t items[LD_FLS_MAX_PREVIEW_ITEMS];struct ld_folder_preview_rect cur[LD_FLS_MAX_PREVIEW_ITEMS];
+    unsigned len=ld_fls_reset_read(strat,x28,null_low,ph,pv,items,cur);
+    if(!len)return 0;
+    int modified=0;
+    for(unsigned i=0;i<LD_FLS_PREVIEW_SLOTS;i++){
+        struct ld_fls_preview_slot *s=&g_fls_preview_slots[i];
+        if(!s->valid||s->cid!=cid)continue;
+        modified|=s->applied_pct!=100||s->applied_inset!=0;
+        if(s->len!=len||fabs(s->fw-fw)>.5||fabs(s->fh-fh)>.5)continue;
+        if(s->written_valid&&fabs(w-s->written[0].width)<.05&&fabs(h-s->written[0].height)<.05&&
+           ld_fls_preview_rects_match(cur,s->written,len)){
+            memcpy((void*)(strat+g_fls_piw_off),&s->orig[0].width,8);
+            memcpy((void*)(strat+g_fls_pih_off),&s->orig[0].height,8);return 1;
+        }
+        if(fabs(w-s->orig[0].width)<.05&&fabs(h-s->orig[0].height)<.05&&
+           ld_fls_preview_rects_match(cur,s->orig,len))return 1;
+    }
+    /* No decorated cache for this class: let the freshly generated native
+     * list provide the original geometry, not a synthetic baseline. */
+    return !modified;
+}
+/* Temporary target strategies are created solely for the threshold animation
+ * ratio; never publish their geometry into the live strategy cache. */
+static int ld_fls_reset_apply_target(uintptr_t strat,uintptr_t x28,uint32_t null_low,int sx,int sy)
+{
+    double fw,fh,ph,pv;
+    if(!g_fls_piw_off||!g_fls_pih_off||!ld_fls_reset_geometry(strat,&fw,&fh,&ph,&pv))return 0;
+    uintptr_t items[LD_FLS_MAX_PREVIEW_ITEMS];struct ld_folder_preview_rect cur[LD_FLS_MAX_PREVIEW_ITEMS],adj[LD_FLS_MAX_PREVIEW_ITEMS];
+    unsigned len=ld_fls_reset_read(strat,x28,null_low,ph,pv,items,cur);
+    if(!len)return 0;
+    int pct=ld_fls_folder_icon_pct_for_span(sx,sy,len);
+    int ten=sx==4&&sy==2&&fw>fh*1.5&&len==LD_FLS_TEN_ICON_COUNT;
+    double inset=ten?(double)__atomic_load_n(&g_home_options.folder_preview_inset,__ATOMIC_ACQUIRE):0;
+    if(pct==100&&inset==0)return 0;
+    ld_fls_adjust_preview_rects(cur,len,fw,fh,fmin(cur[0].x,cur[0].y),cur[0].width,ten,inset,pct,adj);
+    for(unsigned i=0;i<len;i++){
+        double x=adj[i].x+ph,y=adj[i].y+pv;
+        memcpy((void*)(items[i]+7),&adj[i].width,8);memcpy((void*)(items[i]+15),&adj[i].height,8);
+        memcpy((void*)(items[i]+23),&x,8);memcpy((void*)(items[i]+31),&y,8);
+    }
+    memcpy((void*)(strat+g_fls_piw_off),&adj[0].width,8);memcpy((void*)(strat+g_fls_pih_off),&adj[0].height,8);
+    return 1;
 }
 
 static struct ld_fls_cid_entry *ld_fls_find_cid(uint32_t cid)

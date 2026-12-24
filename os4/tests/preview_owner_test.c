@@ -44,17 +44,68 @@ static void test_icon_associative_collision(void){
     }
 }
 
+
+struct folder_probe_job {uintptr_t key;int64_t id;int got;};
+static void *folder_probe_worker(void *opaque){
+    struct folder_probe_job *job=opaque;
+    job->got=ld_preview_probe_once(job->key);
+    for(unsigned i=0;i<2048;i++) ld_preview_owner_put(job->key,job->id);
+    return NULL;
+}
+static void test_folder_associative_collision(void){
+    /* CI269 51580.048: same-bucket source/clone are simultaneously live
+     * within verified native shared(). The source was not yet owner-logged;
+     * this fixture supplies its exact model identity. */
+    uintptr_t a=UINT64_C(0xb4000073848aeca8),b=UINT64_C(0xb4000073848e94e8);
+    assert(ld_preview_owner_bucket(a)==ld_preview_owner_bucket(b));
+    assert(ld_preview_probe_once(a)&&ld_preview_probe_once(b));
+    ld_preview_owner_put(a,1);ld_preview_owner_copy(a,b);
+    assert(ld_preview_owner_get(a)==1&&ld_preview_owner_get(b)==1);
+    ld_preview_owner_put(a,117);ld_preview_owner_put(a,1);
+    assert(ld_preview_owner_get(a)==-1&&ld_preview_owner_get(b)==1);
+    ld_preview_owner_copy(a,b);assert(ld_preview_owner_get(b)==-1);
+    ld_preview_owner_put(a,0);ld_preview_owner_copy(a,b);
+    assert(!ld_preview_owner_get(b));
+    ld_preview_probe_erase(a);ld_preview_probe_erase(b);
+    uintptr_t keys[9];keys[0]=a;keys[1]=b;
+    for(unsigned i=2;i<9;i++){keys[i]=keys[i-1]+8;while(ld_preview_owner_bucket(keys[i])!=ld_preview_owner_bucket(keys[0]))keys[i]+=8;}
+    for(unsigned i=0;i<8;i++){assert(ld_preview_probe_once(keys[i]));ld_preview_owner_put(keys[i],i+1);}
+    assert(!ld_preview_probe_once(keys[8]));ld_preview_owner_put(keys[8],9);assert(!ld_preview_owner_get(keys[8]));
+    for(unsigned i=0;i<8;i++)assert(ld_preview_owner_get(keys[i])==i+1);
+    ld_preview_owner_put(keys[4],0);ld_preview_probe_erase(keys[4]);
+    assert(ld_preview_probe_once(keys[8]));ld_preview_owner_put(keys[8],9);
+    assert(!ld_preview_owner_get(keys[4])&&ld_preview_owner_get(keys[8])==9);
+    for(unsigned i=0;i<9;i++){ld_preview_owner_put(keys[i],0);ld_preview_probe_erase(keys[i]);}
+    pthread_t threads[8];struct folder_probe_job jobs[8];
+    for(unsigned i=0;i<8;i++){jobs[i]=(struct folder_probe_job){.key=keys[i/2],.id=i/2+1};assert(!pthread_create(&threads[i],NULL,folder_probe_worker,&jobs[i]));}
+    for(unsigned i=0;i<8;i++)assert(!pthread_join(threads[i],NULL));
+    for(unsigned i=0;i<4;i++){
+        assert(jobs[2*i].got+jobs[2*i+1].got==1);
+        assert(ld_preview_owner_get(keys[i])==i+1);
+        ld_preview_owner_put(keys[i],0);ld_preview_probe_erase(keys[i]);
+        assert(!ld_preview_owner_get(keys[i])&&ld_preview_probe_once(keys[i]));ld_preview_probe_erase(keys[i]);
+    }
+}
+
 int main(void) {
     uintptr_t a=0x1000,b=0x2128,c=a+8u;
     while(ld_preview_owner_bucket(c)!=ld_preview_owner_bucket(a))c+=8u;
     assert(ld_preview_probe_once(a));
     assert(!ld_preview_probe_once(a));
-    assert(!ld_preview_probe_once(c));
+    assert(ld_preview_probe_once(c));
     ld_preview_probe_erase(c);
     assert(!ld_preview_probe_once(a));
     ld_preview_probe_erase(a);
     assert(ld_preview_probe_once(c));
     ld_preview_probe_erase(c);
+    /* Inconclusive exact scene walk gets two bounded retries, never a
+     * permanently poisoned owner or repeated every-frame tree scan. */
+    assert(ld_preview_probe_due(a,1000));
+    assert(!ld_preview_probe_due(a,1100));
+    assert(ld_preview_probe_due(a,1250));
+    assert(ld_preview_probe_due(a,1500));
+    assert(!ld_preview_probe_due(a,4000));
+    ld_preview_probe_erase(a);assert(ld_preview_probe_due(a,4000));ld_preview_probe_erase(a);
     ld_preview_owner_put(a,42);
     assert(!ld_preview_owner_get(a));
     __atomic_store_n(&ld_preview_owner_active,1,__ATOMIC_RELEASE);
@@ -62,7 +113,7 @@ int main(void) {
     ld_preview_owner_copy(a,b);
     assert(ld_preview_owner_get(a)==42 && ld_preview_owner_get(b)==42);
     ld_preview_owner_put(c,7);
-    assert(ld_preview_owner_get(a)==42 && !ld_preview_owner_get(c));
+    assert(ld_preview_owner_get(a)==42 && ld_preview_owner_get(c)==7);
     ld_preview_owner_put(a,0);
     ld_preview_owner_put(c,7);
     assert(ld_preview_owner_get(c)==7);
@@ -86,6 +137,7 @@ int main(void) {
     ld_icon_bg_owner_erase(a);assert(ld_icon_bg_probe_once(a));
     ld_icon_bg_owner_erase(a);
     test_icon_associative_collision();
+    test_folder_associative_collision();
     puts("PASS exact owner collision/no-eviction lifetime and concurrent probe");
     return 0;
 }

@@ -109,9 +109,21 @@ int main(void){
     g_fsp_clip_until_ms=0;
     for(unsigned i=0;i<2;i++){wd(OBJ(5376+i*128)+7,0);wd(OBJ(4864+i*128)+0xf,1);w64(fp-0x10,OBJ(4352+i*128));c.x[0]=OBJ(4864+i*128);ld_preview_motion_child(&c);}
     struct ld_ws_ctx w={0};memcpy(w.x,c.x,sizeof w.x);w.x[30]=g_preview_motion_render_return=0xcafe;
-    ld_preview_motion_render_pre(&w);assert(!g_preview_motion_ui);ld_preview_motion_render_post(&w);
+    /* A scene submitted before the arm must own its static lattice too.
+     * Publishing a new global arm cannot remove it from a queued old scene. */
+    ld_preview_motion_render_pre(&w);
+    assert(g_preview_motion_ui&&g_preview_motion_ui->count==1&&g_preview_motion_ui->item[0].valid);
+    assert((g_preview_motion_ui->item[0].lattice.dims>>16)==65535u);
+    struct ld_preview_scene_packet old_scene=*g_preview_motion_ui;old_scene.generation=1;
+    assert(ld_preview_scene_store(0x5000,0x6000,&old_scene));
+    g_preview_motion_ui=NULL;ld_preview_motion_render_post(&w);
     g_fsp_clip_until_ms=now+1200;g_fsp_gest.state=LD_FSP_GEST_LOCKED;g_fsp_gest.folder_id=117;
     ld_preview_motion_track(117,now);assert(ld_preview_motion_is_tracked(117));
+    struct ld_preview_motion_item old_static;struct ld_preview_scene_packet retrieved;
+    assert(ld_preview_scene_lookup(0x5000,0x6000,&retrieved));
+    assert(ld_preview_scene_item(&retrieved,117,&old_static)==LD_PREVIEW_MOTION_VALID&&
+        old_static.layout_generation==old_scene.item[0].layout_generation);
+    ld_preview_scene_erase(0x5000);
     ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->count==1&&g_preview_motion_ui->item[0].valid);
     assert((g_preview_motion_ui->item[0].lattice.dims>>16)==65535u);
     g_preview_motion_ui=NULL;ld_preview_motion_render_post(&w);assert(ld_preview_motion_is_tracked(117));

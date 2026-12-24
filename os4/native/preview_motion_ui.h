@@ -3,6 +3,7 @@
 /* Actual UI-built motion, not target-animation values. Include after the
  * early native scene interface and exact folder/lattice source readers. */
 #include "preview_motion.h"
+#include "preview_static_scene.h"
 #include "preview_motion_ui_sig.h"
 static void *g_orig_preview_motion_child __attribute__((used));
 static void *g_orig_preview_motion_render __attribute__((used));
@@ -212,7 +213,12 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
     memset(&g_preview_ui_packet,0,sizeof g_preview_ui_packet);
     for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++){g_preview_ui_arm_states[i].rx_pending=0;g_preview_ui_arm_states[i].settle_pending=0;}
     if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;
-    int any=0;for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)any|=g_preview_arms[i].id>0;if(!any)return;
+    int any=0;for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)any|=g_preview_arms[i].id>0;
+    if(!any){
+        ld_preview_scene_append_static(&g_preview_ui_packet);
+        if(g_preview_ui_packet.count)g_preview_motion_ui=&g_preview_ui_packet;
+        return;
+    }
     struct ld_dart_context c={0};memcpy(c.x,w->x,sizeof c.x);
     uint64_t now=ld_fsp_now_ms();
     int locked=g_fsp_gest.state==LD_FSP_GEST_LOCKED;
@@ -276,6 +282,7 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
             }
         }
     }
+    if(!editing)ld_preview_scene_append_static(&g_preview_ui_packet);
     if(g_preview_ui_packet.count)g_preview_motion_ui=&g_preview_ui_packet;
 }
 __attribute__((used)) static void ld_preview_motion_render_pre(struct ld_ws_ctx *w){

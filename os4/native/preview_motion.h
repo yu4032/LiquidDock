@@ -1,11 +1,12 @@
 #ifndef LD_PREVIEW_MOTION_H
 #define LD_PREVIEW_MOTION_H
 #include "preview_lattice.h"
-#define LD_PREVIEW_MOTION_ITEMS 4u
+#define LD_PREVIEW_MOTION_ITEMS (LD_PREVIEW_LATTICE_SLOTS + LD_PREVIEW_ARM_SLOTS)
 static int g_preview_motion_enabled __attribute__((unused));
 #define LD_PREVIEW_MOTION_POSES 64u
 #define LD_PREVIEW_SCENES 32u
 #define LD_PREVIEW_CLONES 256u
+#define LD_PREVIEW_CLONE_WAYS 8u
 #define LD_PREVIEW_POSE_POS_EPS .125
 #define LD_PREVIEW_POSE_ALPHA_EPS (1.0/255.0)
 #define LD_PREVIEW_POSE_SCALE_EPS (1.0/4096.0)
@@ -62,7 +63,9 @@ static inline enum ld_preview_motion_status ld_preview_motion_build(const struct
     out->fw=(float)v->fw;out->fh=(float)v->fh;out->reference_dp=isfinite(ref_dp)&&ref_dp>=5&&ref_dp<=256?ref_dp:0;
     struct ld_preview_lattice l;uint32_t mask=ld_preview_motion_normal_slots(v),mini_slots=0;
     struct ld_preview_mini mini;ld_preview_encode_mini(v,&mini,&mini_slots);
-    if(!mask||!ld_preview_encode(v,(int)v->direction,out->fw,out->fh,&l)||pthread_mutex_trylock(&ld_preview_motion_lock)!=0)return LD_PREVIEW_MOTION_INVALID;
+    if(!mask||!ld_preview_encode(v,(int)v->direction,out->fw,out->fh,&l))return LD_PREVIEW_MOTION_INVALID;
+    /* A busy bounded POD writer is not invalid motion evidence. */
+    pthread_mutex_lock(&ld_preview_motion_lock);
     const struct ld_preview_pose *p=&ld_preview_motion_poses[ld_preview_motion_pose_index(v->id)];
     int ok=p->id==v->id&&p->generation==gen&&(p->seen&mask)==mask&&!(p->bad&mask);
     double min_dx=INFINITY,max_dx=-INFINITY,min_a=INFINITY,max_a=-INFINITY;
@@ -110,7 +113,8 @@ static inline int ld_preview_scene_store(uintptr_t tree,uintptr_t root,const str
 }
 static inline void ld_preview_scene_erase(uintptr_t tree){(void)ld_preview_scene_store(tree,0,NULL);}
 static inline int ld_preview_scene_lookup(uintptr_t tree,uintptr_t root,struct ld_preview_scene_packet *out){
-    if(!tree||!root||!out||pthread_mutex_trylock(&ld_preview_scene_lock)!=0)return 0;
+    if(!tree||!root||!out)return 0;
+    pthread_mutex_lock(&ld_preview_scene_lock);
     int ok=0;for(unsigned i=0;i<LD_PREVIEW_SCENES;i++)if(ld_preview_scenes[i].tree==tree&&ld_preview_scenes[i].root==root){*out=ld_preview_scenes[i];ok=1;break;}
     pthread_mutex_unlock(&ld_preview_scene_lock);return ok;
 }
@@ -120,34 +124,44 @@ static inline enum ld_preview_motion_status ld_preview_scene_item(const struct l
     return LD_PREVIEW_MOTION_UNKNOWN;
 }
 struct ld_preview_clone_record { uintptr_t key;struct ld_preview_motion_item item; };
-static struct ld_preview_clone_record ld_preview_clones[LD_PREVIEW_CLONES];
+/* Keep exact snapshots for independent simultaneously live clones, including
+ * clones hashing to their own source bucket. No displacement or global
+ * previous-page fallback. Reads wait for bounded POD writes rather than
+ * treating transient mutex contention as missing motion. */
+static struct ld_preview_clone_record ld_preview_clones[LD_PREVIEW_CLONES][LD_PREVIEW_CLONE_WAYS];
 static pthread_mutex_t ld_preview_clone_lock=PTHREAD_MUTEX_INITIALIZER;
-static inline struct ld_preview_clone_record *ld_preview_clone_slot(uintptr_t k){return &ld_preview_clones[ld_preview_motion_address_hash(k,LD_PREVIEW_CLONES)];}
+static inline struct ld_preview_clone_record *ld_preview_clone_find_locked(uintptr_t key,int allow_empty){
+    struct ld_preview_clone_record *bucket=ld_preview_clones[ld_preview_motion_address_hash(key,LD_PREVIEW_CLONES)],*vacant=NULL;
+    for(unsigned i=0;i<LD_PREVIEW_CLONE_WAYS;i++){
+        if(bucket[i].key==key)return &bucket[i];
+        if(!bucket[i].key&&!vacant)vacant=&bucket[i];
+    }
+    return allow_empty?vacant:NULL;
+}
 static inline int ld_preview_clone_write_locked(uintptr_t key,const struct ld_preview_motion_item *item){
     if(!key||(key&7u))return 0;
-    struct ld_preview_clone_record *p=ld_preview_clone_slot(key);
-    uintptr_t old=__atomic_load_n(&p->key,__ATOMIC_RELAXED);
-    if(old==key){__atomic_store_n(&p->key,0,__ATOMIC_RELEASE);memset(&p->item,0,sizeof p->item);old=0;}
-    if(old||!item||item->id<=0||!item->layout_generation||item->valid>1)return 0;
-    p->item=*item;__atomic_store_n(&p->key,key,__ATOMIC_RELEASE);return 1;
+    int valid=item&&item->id>0&&item->layout_generation&&item->valid<=1;
+    struct ld_preview_clone_record *p=ld_preview_clone_find_locked(key,valid);
+    if(!p)return 0;
+    if(!valid){p->key=0;memset(&p->item,0,sizeof p->item);return 0;}
+    p->item=*item;p->key=key;return 1;
 }
 static inline int ld_preview_clone_store(uintptr_t key,const struct ld_preview_motion_item *item){pthread_mutex_lock(&ld_preview_clone_lock);int ok=ld_preview_clone_write_locked(key,item);pthread_mutex_unlock(&ld_preview_clone_lock);return ok;}
-static inline void ld_preview_clone_erase(uintptr_t key){
-    if(key&&__atomic_load_n(&ld_preview_clone_slot(key)->key,__ATOMIC_ACQUIRE)==key)
-        (void)ld_preview_clone_store(key,NULL);
-}
+static inline void ld_preview_clone_erase(uintptr_t key){if(key)(void)ld_preview_clone_store(key,NULL);}
 static inline enum ld_preview_motion_status ld_preview_clone_lookup(uintptr_t key,int64_t id,struct ld_preview_motion_item *out){
-    if(!key||id<=0||!out)return LD_PREVIEW_MOTION_UNKNOWN;
-    const struct ld_preview_clone_record *p=ld_preview_clone_slot(key);
-    if(__atomic_load_n(&p->key,__ATOMIC_ACQUIRE)!=key||pthread_mutex_trylock(&ld_preview_clone_lock)!=0)return LD_PREVIEW_MOTION_UNKNOWN;
+    if(!key||(key&7u)||id<=0||!out)return LD_PREVIEW_MOTION_UNKNOWN;
+    pthread_mutex_lock(&ld_preview_clone_lock);
+    const struct ld_preview_clone_record *p=ld_preview_clone_find_locked(key,0);
     enum ld_preview_motion_status s=LD_PREVIEW_MOTION_UNKNOWN;
-    if(__atomic_load_n(&p->key,__ATOMIC_RELAXED)==key&&p->item.id==id){*out=p->item;s=out->valid?LD_PREVIEW_MOTION_VALID:LD_PREVIEW_MOTION_INVALID;}
+    if(p&&p->item.id==id){*out=p->item;s=out->valid?LD_PREVIEW_MOTION_VALID:LD_PREVIEW_MOTION_INVALID;}
     pthread_mutex_unlock(&ld_preview_clone_lock);return s;
 }
 static inline int ld_preview_clone_copy(uintptr_t src,uintptr_t dst){
     if(!dst||src==dst)return 0;
     if(!src){ld_preview_clone_erase(dst);return 0;}
-    pthread_mutex_lock(&ld_preview_clone_lock);const struct ld_preview_clone_record *p=ld_preview_clone_slot(src);struct ld_preview_motion_item item;int known=__atomic_load_n(&p->key,__ATOMIC_RELAXED)==src;if(known)item=p->item;
+    pthread_mutex_lock(&ld_preview_clone_lock);
+    const struct ld_preview_clone_record *p=ld_preview_clone_find_locked(src,0);
+    struct ld_preview_motion_item item;int known=p!=NULL;if(known)item=p->item;
     int ok=ld_preview_clone_write_locked(dst,known?&item:NULL);pthread_mutex_unlock(&ld_preview_clone_lock);return ok;
 }
 #endif

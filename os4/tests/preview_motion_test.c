@@ -1,6 +1,8 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <time.h>
+#include <sched.h>
 #include "../native/preview_motion.h"
 static struct ld_preview_view fixture(int64_t id){
     struct ld_preview_view v={.id=id,.fw=100,.fh=100,.count=3,.direction=1,.seen=7,.normal=7,
@@ -12,6 +14,54 @@ static struct ld_preview_motion_item make_item(struct ld_preview_view *v,uint64_
     assert(ld_preview_motion_observe(v->id,gen,1,1,dx,0,1,1,alpha));
     assert(ld_preview_motion_build(v,gen,48,&x)==LD_PREVIEW_MOTION_VALID);return x;
 }
+
+struct contention_job {
+    unsigned path,started,done; const struct ld_preview_view *view;
+    uintptr_t key,root;
+    uint64_t generation; int result;
+};
+static void *read_contended(void *opaque){
+    struct contention_job *j=opaque;struct ld_preview_motion_item x;struct ld_preview_scene_packet p;
+    __atomic_store_n(&j->started,1u,__ATOMIC_RELEASE);
+    if(j->path==0)j->result=ld_preview_clone_lookup(j->key,j->view->id,&x);
+    else if(j->path==1)j->result=ld_preview_scene_lookup(j->key,j->root,&p);
+    else j->result=ld_preview_motion_build(j->view,j->generation,48,&x);
+    __atomic_store_n(&j->done,1u,__ATOMIC_RELEASE);return NULL;
+}
+static void test_wait_for_bounded_snapshot(pthread_mutex_t *lock,struct contention_job *j,int expected){
+    pthread_t reader;pthread_mutex_lock(lock);
+    assert(!pthread_create(&reader,NULL,read_contended,j));
+    while(!__atomic_load_n(&j->started,__ATOMIC_ACQUIRE))sched_yield();
+    /* Give the reader a scheduling opportunity while the POD writer holds
+     * the mutex. Old trylock would immediately report UNKNOWN/INVALID. */
+    const struct timespec t={0,20000000};nanosleep(&t,NULL);
+    assert(!__atomic_load_n(&j->done,__ATOMIC_ACQUIRE));
+    pthread_mutex_unlock(lock);assert(!pthread_join(reader,NULL));assert(j->result==expected);
+}
+static void test_clone_collision_and_contention(struct ld_preview_view *v){
+    struct ld_preview_motion_item a=make_item(v,21,-8,.25),b=make_item(v,22,8,.75),x;
+    uintptr_t keys[9]={UINT64_C(0xb4000073848aeca8),UINT64_C(0xb4000073848e94e8)};
+    assert(ld_preview_motion_address_hash(keys[0],LD_PREVIEW_CLONES)==ld_preview_motion_address_hash(keys[1],LD_PREVIEW_CLONES));
+    for(unsigned i=2;i<9;i++){keys[i]=keys[i-1]+8;while(ld_preview_motion_address_hash(keys[i],LD_PREVIEW_CLONES)!=ld_preview_motion_address_hash(keys[0],LD_PREVIEW_CLONES))keys[i]+=8;}
+    assert(ld_preview_clone_store(keys[0],&a)&&ld_preview_clone_copy(keys[0],keys[1]));
+    for(unsigned i=2;i<8;i++)assert(ld_preview_clone_store(keys[i],&b));
+    assert(!ld_preview_clone_store(keys[8],&b));
+    for(unsigned i=0;i<8;i++)assert(ld_preview_clone_lookup(keys[i],v->id,&x)==LD_PREVIEW_MOTION_VALID&&x.layout_generation==(i<2?21:22));
+    ld_preview_clone_erase(keys[4]);assert(ld_preview_clone_store(keys[8],&b));
+    assert(!ld_preview_clone_lookup(keys[4],v->id,&x));
+    assert(ld_preview_clone_lookup(keys[8],v->id,&x)==LD_PREVIEW_MOTION_VALID&&x.layout_generation==22);
+    struct contention_job c={.path=0,.view=v,.key=keys[1]};
+    test_wait_for_bounded_snapshot(&ld_preview_clone_lock,&c,LD_PREVIEW_MOTION_VALID);
+    struct ld_preview_scene_packet p={.generation=41,.count=1,.item={b}};
+    assert(ld_preview_scene_store(0x9500,0x9600,&p));
+    c=(struct contention_job){.path=1,.view=v,.key=0x9500,.root=0x9600};
+    test_wait_for_bounded_snapshot(&ld_preview_scene_lock,&c,1);
+    c=(struct contention_job){.path=2,.view=v,.generation=22};
+    test_wait_for_bounded_snapshot(&ld_preview_motion_lock,&c,LD_PREVIEW_MOTION_VALID);
+    ld_preview_scene_erase(0x9500);
+    for(unsigned i=0;i<9;i++)ld_preview_clone_erase(keys[i]);
+}
+
 int main(void){
     struct ld_preview_view v=fixture(11);
     assert(ld_preview_motion_normal_slots(&v)==3);
@@ -92,5 +142,6 @@ int main(void){
     assert(ld_preview_scene_lookup(0x10008,root,&r)&&r.generation==1001&&r.item[0].layout_generation==1);
     assert(ld_preview_scene_lookup(0x10000+8*LD_PREVIEW_SCENES,root,&r)&&r.generation==1000+LD_PREVIEW_SCENES);
     for(unsigned i=0;i<LD_PREVIEW_SCENES+1;i++)ld_preview_scene_erase(0x10000+8*i);
+    test_clone_collision_and_contention(&v);
     puts("preview motion tests passed");return 0;
 }

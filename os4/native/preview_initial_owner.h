@@ -95,7 +95,7 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
         /* Stock trace creator (if already populated) provides the exact
          * current RenderObjectElement without traversing the root. Never
          * enable tracing or trust its pointer without layer+recipe checks. */
-        if(icon_candidate&&g_icon_bg_creator_ready){
+        if((icon_candidate||folder_candidate)&&g_icon_bg_creator_ready){
             uintptr_t creator=ld_preview_diag_ref(c,layer,0x3f);
             if(ld_preview_diag_cid(creator)==0x15e0u){
                 uintptr_t element=ld_preview_diag_ref(c,creator,7);
@@ -108,7 +108,11 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
             if(ld_read_heap(c->x[26]+0x78,&ft,8)&&ld_read_heap(ft+0xe58,&binding,8)&&
                (root=ld_preview_diag_ref(c,binding,0x123))&&!ld_preview_diag_ref(c,root,7)){
                 icon_candidate=icon_candidate&&ld_icon_bg_probe_once(filter);
-                folder_candidate=folder_candidate&&ld_preview_probe_once(filter);
+                if(folder_candidate){
+                    struct timespec now={0};(void)clock_gettime(CLOCK_MONOTONIC,&now);
+                    uint64_t ms=(uint64_t)now.tv_sec*1000u+(uint64_t)now.tv_nsec/1000000u;
+                    folder_candidate=ld_preview_probe_due(filter,ms);
+                }
                 match.icon_candidate=icon_candidate;match.folder_candidate=folder_candidate;
                 if(icon_candidate||folder_candidate){
                     struct ld_preview_tree tree={.heap={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap},

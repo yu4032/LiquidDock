@@ -11,6 +11,7 @@ static unsigned g_ld_conf_inotify_active, g_ld_conf_inotify_gen, g_dock_size_dir
 static int g_icon_glass_radius_installed;
 #include "preview_lattice.h"
 #include "preview_motion.h"
+#include "preview_static_scene.h"
 #include "glass_superellipse.h"
 #define LD_FOLDER_SWIPE_PAGE_H
 static uint64_t g_fsp_clip_until_ms;
@@ -349,6 +350,7 @@ static void test_preview_grid_ubo(void) {
     struct ld_preview_lattice l={{.15f,.30f},{.3f,.4f},{.1f,.2f},3u|(2u<<8),0x25u};
     g_preview_views[slot].direction=1;
     g_preview_views[slot].id=17;g_preview_views[slot].fw=393.0;g_preview_views[slot].fh=170.0;
+    g_preview_views[slot].generation=7;g_preview_views[slot].actual_build=1;
 #ifdef LD_PREVIEW_REFERENCE_DP
     g_preview_views[slot].reference_icon_dp=60;
 #endif
@@ -386,6 +388,7 @@ static void test_preview_grid_ubo(void) {
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
     memcpy(&flags,ubo+0x94,4); assert((flags&160u)==160u);
     assert(!memcmp(ubo+0x140,&mi.lattice,32));
+    assert(!memcmp(ubo+0x164,&child_style,sizeof child_style)); /* identical style, only actual pose alpha/origin changes */
     mi.valid=0;assert(ld_preview_clone_store(draw.folder.filter,&mi));
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
     memcpy(&flags,ubo+0x94,4); assert(!(flags&160u));
@@ -396,7 +399,22 @@ static void test_preview_grid_ubo(void) {
     g_fsp_clip_folder_id=17;g_fsp_clip_until_ms=1300;
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
     memcpy(&flags,ubo+0x94,4);assert((flags&160u)==32u);
+    /* Old actual static scene owns its immutable page. New global tracking
+     * and a newer page cannot blank or resize its old clone's glass. */
+    struct ld_preview_scene_packet prearm={.generation=11},live;
+    ld_preview_scene_append_static(&prearm);
+    assert(ld_preview_scene_store(0x2000,0x3000,&prearm));
     ld_preview_motion_track(17,100);
+    g_preview_encoded[slot][0].mask=1;g_preview_encoded[slot][0].size[0]=.08f;
+    assert(ld_preview_scene_lookup(0x2000,0x3000,&live));
+    struct ld_preview_motion_item frozen;
+    assert(ld_preview_scene_item(&live,17,&frozen)==LD_PREVIEW_MOTION_VALID);
+    assert(frozen.lattice.mask==l.mask&&frozen.lattice.size[0]==l.size[0]);
+    assert(ld_preview_clone_store(draw.folder.filter,&frozen));
+    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4);assert((flags&160u)==160u);
+    assert(!memcmp(ubo+0x140,&frozen.lattice,32)&&!memcmp(ubo+0x164,&child_style,sizeof child_style));
+    ld_preview_clone_erase(draw.folder.filter);ld_preview_scene_erase(0x2000);
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
     memcpy(&flags,ubo+0x94,4);assert(!(flags&32u)); /* unknown active scene still fails closed */
     for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)if(g_preview_arms[i].id==17)ld_preview_motion_untrack(i);

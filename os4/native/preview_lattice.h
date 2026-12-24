@@ -266,7 +266,7 @@ static inline int ld_preview_lattice_publish(const struct ld_preview_view *v) {
 static inline int ld_preview_lattice_capture(int64_t id,struct ld_preview_view *view,
                                                struct ld_preview_lattice *lattice,float *reference_dp){
     memset(view,0,sizeof *view);memset(lattice,0,sizeof *lattice);if(reference_dp)*reference_dp=0.f;
-    if(id<=0||!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)||pthread_mutex_trylock(&g_preview_views_lock)!=0)return 0;
+    if(id<=0||!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)||pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
     unsigned s=ld_preview_slot(id);const struct ld_preview_view *v=&g_preview_views[s];int fit=0;
     if(v->id==id&&v->generation){
         *view=*v;if(reference_dp)*reference_dp=v->reference_icon_dp;
@@ -276,7 +276,7 @@ static inline int ld_preview_lattice_capture(int64_t id,struct ld_preview_view *
     pthread_mutex_unlock(&g_preview_views_lock);return fit;
 }
 static inline int ld_preview_lattice_has_snapshot(int64_t id) {
-    if(pthread_mutex_trylock(&g_preview_views_lock)!=0)return 1;
+    if(pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
     unsigned slot=ld_preview_slot(id);
     const struct ld_preview_view *v=&g_preview_views[slot];
     int has=v->id==id&&v->direction>=1&&v->direction<=2&&g_preview_encoded_ok[slot][v->direction-1];
@@ -285,7 +285,7 @@ static inline int ld_preview_lattice_has_snapshot(int64_t id) {
 }
 static inline int ld_preview_lattice_size_candidate(double width,double height) {
     if(!isfinite(width)||!isfinite(height)||width<=0||height<=0||
-       pthread_mutex_trylock(&g_preview_views_lock)!=0)return 0;
+       pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
     int found=0;
     for(unsigned i=0;i<LD_PREVIEW_LATTICE_SLOTS;i++){
         const struct ld_preview_view *v=&g_preview_views[i];
@@ -300,8 +300,9 @@ static inline int ld_preview_lattice_get_full(int64_t id,float rw,float rh,struc
     if(mini)memset(mini,0,sizeof *mini);
     if(reference_dp)*reference_dp=0.f;
     if(id<=0||!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))return 0;
-    /* Rendering never blocks the UI/update thread for geometry. */
-    if(pthread_mutex_trylock(&g_preview_views_lock)!=0)return 0;
+    /* The writer precomputes encoding outside the mutex. Only a bounded
+     * POD snapshot is copied inside; contention is not missing geometry. */
+    if(pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
     unsigned slot=ld_preview_slot(id);
     const struct ld_preview_view *v=&g_preview_views[slot];
     int dir=(int)v->direction;
