@@ -40,7 +40,7 @@ internal const val stationarySamplingOverrideTitle = "自定义桌面玻璃静�
 internal const val stationarySamplingOverrideSummary = "原取消下采样开关。开启后按下方倍率采样，关闭则沿用系统默认。"
 internal val stationarySamplingScaleSpec = IntSpec(
     ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE, "静止下采样倍率", "%",
-    summary = "控制玻璃合成目标的采样倍率：100% 全尺寸合成，25% 为原厂常用倍率，不改变原始壁纸纹理分辨率。图标下采样选项独立。仅已验证的引擎支持自定义倍率，未知引擎保留旧策略。新采集时生效；若仍显示旧清晰度，可重启桌面。",
+    summary = "控制玻璃合成目标的采样倍率：100% 全尺寸合成，25% 为原厂常用倍率，不改变原始壁纸纹理分辨率。「图标共享背景优化」开启时，已识别的 1×1 图标不跟随此倍率。仅已验证的引擎支持自定义倍率，未知引擎保留旧策略。新采集时生效；若仍显示旧清晰度，可重启桌面。",
 )
 
 internal data class HighlightToggleSpec(

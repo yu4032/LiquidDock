@@ -379,8 +379,8 @@ internal fun GlassIconsPage(
                     BooleanSetting(
                         prefs,
                         ConfigSchema.Glass.OS4_ICON_GLASS_DOWNSAMPLE,
-                        "图标玻璃下采样",
-                        "开启后 1×1 图标复用共享下采样背景以降低 GPU 与显存开销；关闭后全分辨率采样更清晰但更耗性能；实时生效。",
+                        "图标共享背景优化",
+                        "开启后，已识别的普通 1×1 图标使用原厂共享下采样背景，降低 GPU 与显存开销，不跟随全局倍率；关闭后跟随全局采样设置。新采集时生效，必要时重启桌面。",
                         masterEnabled && liquidEnabled && iconGlass,
                     )
                     ModernListDivider()
