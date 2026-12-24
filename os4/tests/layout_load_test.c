@@ -144,10 +144,38 @@ int main(void) {
  c.x[1]=ws_a_dto; c.x[2]=0; ld_save_single(&c);
  assert(ld_layout_load(LD_LAYOUT_FILE,&normal_check) && !memcmp(&normal_baseline,&normal_check,sizeof normal_baseline));
 
- c.x[2]=200*2; ld_delete_item(&c);
+ c.x[2]=ws_d_dto; ld_delete_item(&c);
  assert(ld_layout_load(LD_WS_DESK_LAYOUT_FILE,&ws_desk) && ws_desk.count[0]==0);
  assert(ld_layout_load(LD_LAYOUT_FILE,&normal_check) && !memcmp(&normal_baseline,&normal_check,sizeof normal_baseline));
 
+ /* CI276: native widget removal forwards a copied ItemInfo DTO, not an
+  * integer. A later replacement at columns 3–6 must not collide with a
+  * ghost of the removed widget, in either orientation. */
+ g_grid_cols=8;g_grid_rows=4;g_runtime_columns=8;g_runtime_rows=4;g_runtime_direction=0;
+ g_loaded_ws_known=1;g_loaded_is_ws=0;g_ws_is_laptop_mode=0;
+ g_load_prepared=1;ld_layout_clear_quarantine_locked(LD_SLOT_NORMAL_HOME);
+ struct ld_layout_memory wide={.columns=8,.rows=4,.active_direction=0,.count={2,2},
+     .items={{{126,1,2,0,4,2},{27,1,7,3,1,1}},{{126,1,0,0,4,2},{27,1,3,7,1,1}}}};
+ assert(ld_layout_save(LD_LAYOUT_FILE,&wide));
+ a=obj(2,0xfe7);number(a,7,126);number(a,0x2b,-100);number(a,0x17,4);number(a,0x1b,2);
+ number(a,0x1f,1);number(a,0x23,2);number(a,0x27,0);number(a,0x2f,0);
+ c.x[2]=126*2;ld_delete_item(&c); /* scalar is not a DTO */
+ assert(ld_layout_load(LD_LAYOUT_FILE,&wide)&&wide.count[0]==2);
+ c.x[2]=mint;ld_delete_item(&c); /* Mint is not a DTO either */
+ assert(ld_layout_load(LD_LAYOUT_FILE,&wide)&&wide.count[0]==2);
+ number(a,0x2b,-104);c.x[2]=a;ld_delete_item(&c);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&wide)&&wide.count[0]==2); /* unrelated slot */
+ number(a,0x2b,-100);word(a,0x17,(uint32_t)null); /* deletion requires identity, not geometry */
+ c.x[2]=a;ld_delete_item(&c);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&wide)&&wide.count[0]==1&&wide.count[1]==1);
+ assert(wide.items[0][0].id==27&&wide.items[1][0].id==27);
+ number(a,7,127);number(a,0x17,4);c.x[1]=0;c.x[2]=a;ld_save_single(&c);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&wide)&&wide.count[0]==2&&wide.count[1]==2);
+ for(int d=0;d<2;d++) {
+  assert(ld_layout_valid(wide.items[d],wide.count[d],d?4:8,d?8:4));
+  assert(wide.items[d][0].id==27&&wide.items[d][1].id==127);
+ }
+ assert(!g_pending_layout_valid[LD_SLOT_NORMAL_HOME]);
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  free(fixture);
  puts("PASS full DTO batch restore, unboxed/Smi separation, dock isolation and native-save request");

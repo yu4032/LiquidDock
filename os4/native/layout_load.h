@@ -92,14 +92,24 @@ static int64_t ld_dto_number(struct ld_dart_context *c,uintptr_t object,size_t o
     int64_t result=INT64_MIN;
     return ld_dto_number_checked(c,object,offset,0,&result)?result:INT64_MIN;
 }
-static int ld_read_dto_item_ex(struct ld_dart_context *c,uintptr_t dto,struct ld_layout_item *item,int64_t *out_container) {
-    if(!(dto&1)) return 0;
-    uint32_t header=ld_heap_u32(dto,(size_t)-1);
+/* The attested LauncherModel save/delete entry points and ItemInfo SSE
+ * serializer receive the same DTO. Read only its identity for deletion:
+ * a copied record may have stale geometry, which is irrelevant to removal. */
+static int ld_read_dto_identity(struct ld_dart_context *c,uintptr_t dto,
+                                int64_t *id,int64_t *container) {
+    uint32_t header=0;
+    if(!(dto&1) || (uint32_t)dto==(uint32_t)c->x[22] ||
+       !ld_read_heap(dto-1,&header,sizeof header)) return 0;
     uint32_t cid=(header>>12)&0xfffff;
-    /* [LEGACY-COMPAT] ItemInfoDto CID：旧版 8.01.02.8604 为 0xf26，新版按有效 CID (>0x100) 放行。 */
-    if(cid!=0xf26 && cid<0x100) return 0;
-    int64_t id=ld_dto_number(c,dto,7),container=ld_dto_number(c,dto,0x2b);
-    if(id<0 || container==INT64_MIN) return 0;
+    /* ItemInfoDto CID relocates with AOT builds (8604=0xf26, 1383=0xfe7).
+     * The matching observer/serializer supplies the record type. */
+    if(cid<0x100) return 0;
+    return ld_dto_number_checked(c,dto,7,0,id) && *id>=0 &&
+           ld_dto_number_checked(c,dto,0x2b,0,container);
+}
+static int ld_read_dto_item_ex(struct ld_dart_context *c,uintptr_t dto,struct ld_layout_item *item,int64_t *out_container) {
+    int64_t id=0,container=0;
+    if(!ld_read_dto_identity(c,dto,&id,&container)) return 0;
     if(out_container) *out_container=container;
     if(container!=-100 && container!=-104) {
         *item=(struct ld_layout_item){.id=id,.screen=-1}; return 1;
