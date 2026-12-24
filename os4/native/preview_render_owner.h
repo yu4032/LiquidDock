@@ -5,16 +5,58 @@
  * actual RenderObject update observe the current filter after its setter,
  * including the old material retained when equal; never force construction. */
 #include "preview_owner_sig.h"
+#include "icon_background_owner.h"
+#include "icon_background_owner_sig.h"
 static void *g_orig_preview_render_owner __attribute__((used));
 static uintptr_t g_owner_return;
 static int g_owner_attempted;
+static inline int ld_icon_bg_enabled(void){return g_icon_bg_entry&&g_home_options.glass_enabled&&g_home_options.glass_icons;}
+static void ld_icon_bg_attest(const ld_lib_info *lib){
+    static int attempted;
+    if(attempted||!g_home_options.glass_enabled||!g_home_options.glass_icons)return;
+    attempted=1;
+    for(size_t i=0;i<sizeof(ld_icon_bg_sig)/sizeof(ld_icon_bg_sig[0]);i++)
+        if(!ld_preview_diag_body(lib,ld_icon_bg_sig[i].va,ld_icon_bg_sig[i].n,ld_icon_bg_sig[i].sha,NULL)){
+            ld_blog("icon exterior owner disabled: mismatch +%lx",(unsigned long)ld_icon_bg_sig[i].va);return;
+        }
+    if(ld_vaddr_to_runtime(lib,0x17edb08u,&g_icon_bg_entry))ld_blog("icon exterior background owner witness ready");
+}
+static int ld_icon_bg_element(const struct ld_dart_context *c,uintptr_t glass_el){
+    if(!ld_icon_bg_enabled())return 0;
+    const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
+    return ld_icon_bg_witness(&h,glass_el,g_icon_bg_entry);
+}
+/* Current retained render element, not a retained Dart pointer. Native filter
+ * may not yet exist on first build; lazy addToScene observer covers that case. */
+static void ld_icon_bg_retained(const struct ld_dart_context *c,uintptr_t element,uintptr_t glass_el){
+    if(!ld_icon_bg_enabled()||!__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE))return;
+    uintptr_t render=ld_preview_diag_ref(c,element,0x3b),arg=0;
+    if(ld_preview_diag_cid(render)!=0x17fau||!ld_read_heap(c->x[29]-0x18,&arg,8)||arg!=render)return;
+    uintptr_t recipe=ld_preview_diag_ref(c,render,0x6f),native=ld_preview_diag_ref(c,recipe,0x143),carrier,field,holder,filter,vt,shared=0;
+    uintptr_t exact_shared=__atomic_load_n(&g_preview_scene_shared_entry,__ATOMIC_ACQUIRE);
+    if(ld_preview_diag_cid(recipe)!=0x27bfu||ld_preview_diag_cid(native)!=0x2de2u||
+       ld_preview_diag_ref(c,native,0xb)!=recipe||!(carrier=ld_preview_diag_ref(c,native,7))||
+       !ld_read_heap(carrier+7,&field,8)||field<4096||(field&7u)||
+       !ld_read_heap(field,&holder,8)||holder<4096||(holder&7u)||
+       !ld_read_heap(holder+0x30,&filter,8)||filter<4096||(filter&7u)||
+       !ld_read_heap(filter,&vt,8)||!vt||!exact_shared||
+       !ld_read_heap(vt+0x10,&shared,8)||shared!=exact_shared)return;
+    int match=ld_icon_bg_element(c,glass_el);
+    int before=ld_icon_bg_owner_get(filter);
+    ld_icon_bg_owner_mark(filter,match);
+    if(match&&before==0&&ld_icon_bg_owner_get(filter)==1&&__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)){
+        static unsigned reports;if(ld_preview_diag_claim(&reports,1,12))ld_blog("icon exterior owner retained verified");
+    }
+}
 __attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context *c) {
     if(c->x[30]!=g_owner_return ||
-        (!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
+        (!ld_icon_bg_enabled()&&!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
          !__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))) return;
     const uintptr_t element=c->x[2], widget=c->x[1];
     if (ld_preview_diag_ref(c,element,0x17)!=widget) return;
     uintptr_t glass_el=ld_preview_diag_ref(c,element,7);
+    ld_icon_bg_retained(c,element,glass_el);
+    if(!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED))return;
     uintptr_t glass_widget=ld_preview_diag_ref(c,glass_el,0x17);
     if (ld_preview_diag_cid(glass_widget)!=0x2486) return;
     uintptr_t parent_el=ld_preview_diag_ref(c,glass_el,7);
@@ -59,7 +101,8 @@ __attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context
 }
 LD_DART_OBSERVER(repl_preview_render_owner,ld_preview_render_owner,g_orig_preview_render_owner)
 static void ld_preview_owner_install(const struct native_api *api, const ld_lib_info *lib) {
-    if (g_owner_attempted || (!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
+    ld_icon_bg_attest(lib);
+    if (g_owner_attempted || (!ld_icon_bg_enabled()&&!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
          !__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))) return;
     g_owner_attempted=1;
     uintptr_t site=0,caller=0;

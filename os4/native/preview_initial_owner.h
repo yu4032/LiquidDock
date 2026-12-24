@@ -19,9 +19,10 @@ static struct ld_preview_visit_method g_preview_visit_methods[]={
 struct ld_preview_scene_match {
     const struct ld_dart_context *ctx;
     uintptr_t target_layer,target_recipe;
+    int icon_candidate,icon_match;
 };
 static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
-    const struct ld_preview_scene_match *m=opaque;
+    struct ld_preview_scene_match *m=opaque;
     const struct ld_dart_context *c=m->ctx;
     uintptr_t widget=ld_preview_diag_ref(c,element,0x17);
     if(ld_preview_diag_cid(widget)!=0x21ddu)return 0;
@@ -32,6 +33,8 @@ static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     /* Exact parent ownership already demonstrated in retained-update logs.
      * Here no inference from rectangle, group, draw order or matching text. */
     uintptr_t glass_el=ld_preview_diag_ref(c,element,7);
+    if(m->icon_candidate&&ld_icon_bg_element(c,glass_el)){m->icon_match=1;return 1;}
+    if(!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))return 0;
     if(ld_preview_diag_cid(ld_preview_diag_ref(c,glass_el,0x17))!=0x2486u)return 0;
     uintptr_t parent_el=ld_preview_diag_ref(c,glass_el,7);
     uintptr_t state=ld_preview_diag_ref(c,parent_el,0x3f);
@@ -45,7 +48,7 @@ static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     return id;
 }
 static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect) {
-    if(!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)||
+    if((!ld_icon_bg_enabled()&&!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))||
        !__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE))return;
     uintptr_t fp=c->x[29],caller=0,pc=0,layer=0,recipe=0,rect=0;
     if(!ld_read_heap(fp,&caller,8)||!ld_read_heap(fp+8,&pc,8)||pc!=g_scene_owner_return||
@@ -71,16 +74,29 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
     }else if(norect&&__atomic_load_n(&g_preview_scene_native_size_ready,__ATOMIC_ACQUIRE)){
         float wh[2];if(ld_read_heap(filter+0x10,wh,sizeof wh)){width=wh[0];height=wh[1];}
     }
-    if(!ld_preview_owner_get(filter)&&ld_preview_lattice_size_candidate(width,height)){
+    int icon_candidate=ld_icon_bg_enabled()&&!ld_icon_bg_owner_get(filter)&&
+        isfinite(width)&&isfinite(height)&&width>=12&&height>=12&&width<=512&&height<=512&&
+        fabs(width-height)<=fmin(width,height)*.2;
+    int folder_candidate=__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)&&
+        !ld_preview_owner_get(filter)&&ld_preview_lattice_size_candidate(width,height);
+    if(icon_candidate||folder_candidate){
         uintptr_t ft=0,binding=0,root=0;
         if(ld_read_heap(c->x[26]+0x78,&ft,8)&&ld_read_heap(ft+0xe58,&binding,8)&&
            (root=ld_preview_diag_ref(c,binding,0x123))&&
-           !ld_preview_diag_ref(c,root,7)&&ld_preview_probe_once(filter)){
+           !ld_preview_diag_ref(c,root,7)&&
+           ((icon_candidate=icon_candidate&&ld_icon_bg_probe_once(filter))|
+            (folder_candidate=folder_candidate&&ld_preview_probe_once(filter)))){
             struct ld_preview_tree tree={.heap={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap},
                 .dispatch=c->x[21],.method=g_preview_visit_methods,.methods=sizeof(g_preview_visit_methods)/sizeof(g_preview_visit_methods[0])};
-            struct ld_preview_scene_match match={c,layer,recipe};
+            struct ld_preview_scene_match match={.ctx=c,.target_layer=layer,.target_recipe=recipe,.icon_candidate=icon_candidate};
             int64_t id=ld_preview_tree_find(&tree,root,ld_preview_scene_match_element,&match);
-            if(id>0){
+            if(match.icon_match){
+                ld_icon_bg_owner_mark(filter,1);
+                if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)){
+                    static unsigned reports;if(ld_preview_diag_claim(&reports,1,12))ld_blog("icon exterior owner first material verified nodes=%u",tree.visited);
+                }
+                id=0; /* independent background owner is not a folder model ID */
+            }else if(id>0&&folder_candidate){
                 __atomic_store_n(&ld_preview_owner_active,1,__ATOMIC_RELEASE);
                 ld_preview_owner_put(filter,id);
                 if(ld_preview_owner_get(filter)!=id)id=0;
@@ -103,7 +119,7 @@ __attribute__((used)) static void ld_preview_initial_owner_norect(struct ld_dart
 LD_DART_OBSERVER(repl_preview_initial_owner,ld_preview_initial_owner,g_orig_preview_scene_owner)
 LD_DART_OBSERVER(repl_preview_initial_owner_norect,ld_preview_initial_owner_norect,g_orig_preview_scene_owner_norect)
 static void ld_preview_initial_owner_install(const struct native_api *api,const ld_lib_info *lib){
-    if(g_scene_owner_attempted||!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))return;
+    if(g_scene_owner_attempted||(!ld_icon_bg_enabled()&&!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)))return;
     g_scene_owner_attempted=1;
     for(size_t i=0;i<sizeof(ld_preview_scene_sig)/sizeof(ld_preview_scene_sig[0]);i++)
         if(!ld_preview_diag_body(lib,ld_preview_scene_sig[i].va,ld_preview_scene_sig[i].n,ld_preview_scene_sig[i].sha,NULL)){

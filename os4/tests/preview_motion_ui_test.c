@@ -104,9 +104,19 @@ int main(void){
     }
     __atomic_store_n(&g_preview_lattice_enabled,1,__ATOMIC_RELEASE);__atomic_store_n(&g_preview_motion_enabled,1,__ATOMIC_RELEASE);
     assert(ld_preview_lattice_publish(&v));
-    ld_preview_motion_track(117,now);assert(ld_preview_motion_is_tracked(117));
-    for(unsigned i=0;i<2;i++){w64(fp-0x10,OBJ(4352+i*128));c.x[0]=OBJ(4864+i*128);ld_preview_motion_child(&c);}
+    /* Real retained initial icons were built before the swipe was armed.
+     * First locked frame may submit without any child rebuild. */
+    g_fsp_clip_until_ms=0;
+    for(unsigned i=0;i<2;i++){wd(OBJ(5376+i*128)+7,0);wd(OBJ(4864+i*128)+0xf,1);w64(fp-0x10,OBJ(4352+i*128));c.x[0]=OBJ(4864+i*128);ld_preview_motion_child(&c);}
     struct ld_ws_ctx w={0};memcpy(w.x,c.x,sizeof w.x);w.x[30]=g_preview_motion_render_return=0xcafe;
+    ld_preview_motion_render_pre(&w);assert(!g_preview_motion_ui);ld_preview_motion_render_post(&w);
+    g_fsp_clip_until_ms=now+1200;g_fsp_gest.state=LD_FSP_GEST_LOCKED;g_fsp_gest.folder_id=117;
+    ld_preview_motion_track(117,now);assert(ld_preview_motion_is_tracked(117));
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->count==1&&g_preview_motion_ui->item[0].valid);
+    assert((g_preview_motion_ui->item[0].lattice.dims>>16)==65535u);
+    g_preview_motion_ui=NULL;ld_preview_motion_render_post(&w);assert(ld_preview_motion_is_tracked(117));
+    g_fsp_gest.state=0;
+    for(unsigned i=0;i<2;i++){wd(OBJ(5376+i*128)+7,-16);wd(OBJ(4864+i*128)+0xf,.5);w64(fp-0x10,OBJ(4352+i*128));c.x[0]=OBJ(4864+i*128);ld_preview_motion_child(&c);}
     ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->count==1&&g_preview_motion_ui->item[0].valid);
     assert(fabs(g_preview_motion_ui->item[0].lattice.origin[0]-19.0/170)<.00001);
     assert(g_preview_motion_ui->item[0].lattice.dims>>16==32768);
@@ -126,8 +136,21 @@ int main(void){
     /* A real fresh settled pose after release retires only this model. */
     ref(data+0x13,OBJ(3328));
     for(unsigned i=0;i<2;i++){wd(OBJ(5376+i*128)+7,0);wd(OBJ(4864+i*128)+0xf,1);w64(fp-0x10,OBJ(4352+i*128));c.x[0]=OBJ(4864+i*128);ld_preview_motion_child(&c);}
-    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->item[0].valid);ld_preview_motion_render_post(&w);
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->item[0].valid);
+    assert(ld_preview_motion_is_tracked(117)); /* pre alone is not submission */
+    ld_preview_motion_render_post(&w);assert(ld_preview_motion_is_tracked(117));
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->item[0].valid);
+    g_preview_motion_ui=NULL;ld_preview_motion_render_post(&w);
     assert(!ld_preview_motion_is_tracked(117)&&ld_preview_motion_is_tracked(1));
+    /* A rapid following arm can reuse the actual settled built pose; no
+     * clear-and-rebuild gap. It still cannot reuse an older semantic gen. */
+    ++now;ld_preview_motion_track(117,now);g_fsp_gest.state=LD_FSP_GEST_LOCKED;g_fsp_gest.folder_id=117;
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&g_preview_motion_ui->item[0].valid);
+    g_preview_motion_ui=NULL;ld_preview_motion_render_post(&w);
+    ld_preview_lattice_reset(117);assert(ld_preview_lattice_publish(&v));
+    ld_preview_motion_render_pre(&w);assert(g_preview_motion_ui&&!g_preview_motion_ui->item[0].valid);
+    ld_preview_motion_render_post(&w);g_fsp_gest.state=0;
+    for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)if(g_preview_arms[i].id==117)ld_preview_motion_untrack(i);
     w.x[30]=0xdead;ld_preview_motion_render_pre(&w);assert(!g_preview_motion_ui);ld_preview_motion_render_post(&w);
     /* Fresh live registry and full source page, now no constructed-child
      * witness for this new semantic generation. Include an occupied mini

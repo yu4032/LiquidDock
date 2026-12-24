@@ -13,7 +13,8 @@ static __thread uint64_t g_preview_ui_epoch=1;
 struct ld_preview_ui_arm_state {
     uint64_t serial,version,retire_epoch,last_log_ms,logged_gen;
     uint64_t rx_gen,rx_last_probe_ms,rx_submit_epoch,rx_pending_epoch,rx_arm_serial;
-    unsigned logged_status,rx_confirmed,rx_pending;
+    uint64_t settle_gen;
+    unsigned logged_status,rx_confirmed,rx_pending,settle_pending;
 };
 static __thread struct ld_preview_ui_arm_state g_preview_ui_arm_states[LD_PREVIEW_ARM_SLOTS];
 static void ld_preview_ui_forget(int64_t id){
@@ -29,8 +30,11 @@ static unsigned ld_preview_ui_find(int64_t id){
 }
 static void ld_preview_ui_sync_arm(unsigned i){
     const struct ld_preview_arm *a=&g_preview_arms[i];struct ld_preview_ui_arm_state *s=&g_preview_ui_arm_states[i];
-    if(s->serial!=a->serial){memset(s,0,sizeof *s);s->serial=a->serial;ld_preview_ui_forget(a->id);}
-    if(s->version!=a->version){s->version=a->version;s->rx_confirmed=0;s->rx_pending=0;s->rx_last_probe_ms=0;if(!++g_preview_ui_epoch)++g_preview_ui_epoch;s->retire_epoch=g_preview_ui_epoch;}
+    /* A new gesture does not invalidate previously built widgets. Their
+     * poses are keyed by exact semantic page generation, and current list
+     * authority is checked in each actual build. */
+    if(s->serial!=a->serial){memset(s,0,sizeof *s);s->serial=a->serial;}
+    if(s->version!=a->version){s->version=a->version;s->rx_confirmed=0;s->rx_pending=0;s->settle_pending=0;s->rx_last_probe_ms=0;if(!++g_preview_ui_epoch)++g_preview_ui_epoch;s->retire_epoch=g_preview_ui_epoch;}
 }
 /* Settlement requires a complete current coherent pose, including at least
  * one actual witness after the most recent FSP arm (release/flip), and no
@@ -144,8 +148,10 @@ static int ld_preview_ui_settled_rx(const struct ld_dart_context *c,const struct
     return seen==want;
 }
 static void ld_preview_motion_child_inner(struct ld_dart_context *c){
-    if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE)||!__atomic_load_n(&g_fsp_clip_until_ms,__ATOMIC_ACQUIRE))return;
-    int any=0;for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)any|=g_preview_arms[i].id>0;if(!any)return;
+    /* Stationary retained widgets may not rebuild at the first FSP lock.
+     * Prime their actual constructed poses too, not target animation values.
+     * This callback runs only for real widget builds, never per raster frame. */
+    if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;
     uintptr_t context=0,constructed=c->x[0];
     if(ld_preview_diag_cid(constructed)!=0x216du||!ld_read_heap(c->x[29]-0x10,&context,8))return;
     uintptr_t original=ld_preview_diag_ref(c,context,0xf),anim=ld_preview_diag_ref(c,context,0x13);
@@ -157,11 +163,19 @@ static void ld_preview_motion_child_inner(struct ld_dart_context *c){
     int64_t id=-1,sx=-1,sy=-1,index=-1,ai=-1;
     if(!ld_preview_diag_model(c->x[28]<<32,c->x[22],ctrl,&id,&sx,&sy)||sx<2||sy<2||
        !ld_read_heap(original+0x13,&index,8)||index<0||index>=32||!ld_read_heap(anim+0xb,&ai,8)||index!=ai)return;
-    unsigned arm=ld_preview_ui_find(id);if(arm>=LD_PREVIEW_ARM_SLOTS)return;ld_preview_ui_sync_arm(arm);
+    unsigned arm=ld_preview_ui_find(id);if(arm<LD_PREVIEW_ARM_SLOTS)ld_preview_ui_sync_arm(arm);
     unsigned dir=ld_preview_direction_result(c->x[22],ld_preview_diag_ref(c,original,0x1b));
     struct ld_preview_view v;struct ld_preview_lattice l;float ref;
     if(!ld_preview_lattice_capture(id,&v,&l,&ref)||!v.actual_build||
        !(ld_preview_motion_witness_slots(&v)&(1u<<(unsigned)index)))return;
+    /* An unrelated stationary folder sharing this bounded pose-table bucket
+     * must not evict a currently tracked folder's live witness. */
+    if(arm>=LD_PREVIEW_ARM_SLOTS){
+        pthread_mutex_lock(&ld_preview_motion_lock);
+        int64_t resident=ld_preview_motion_poses[ld_preview_motion_pose_index(id)].id;
+        pthread_mutex_unlock(&ld_preview_motion_lock);
+        if(resident!=id&&ld_preview_motion_is_tracked(resident))return;
+    }
     ld_preview_motion_begin(id,v.generation);
     if(!dir||v.direction!=dir||!ld_preview_ui_anim_current(c,ctrl,anim,(unsigned)index)||
        !ld_preview_ui_slot_current(c,ctrl,&v,(unsigned)index)){
@@ -196,7 +210,7 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
      * caller can expose the packet to synchronous native Engine::Render. */
     g_preview_motion_ui=NULL;
     memset(&g_preview_ui_packet,0,sizeof g_preview_ui_packet);
-    for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)g_preview_ui_arm_states[i].rx_pending=0;
+    for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++){g_preview_ui_arm_states[i].rx_pending=0;g_preview_ui_arm_states[i].settle_pending=0;}
     if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;
     int any=0;for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)any|=g_preview_arms[i].id>0;if(!any)return;
     struct ld_dart_context c={0};memcpy(c.x,w->x,sizeof c.x);
@@ -224,9 +238,11 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
             settled=settled&&item->mini.mask==stationary_mini.mask&&
                 fabs((item->mini.origin[0]-stationary_mini.origin[0])*v.fw)<=LD_PREVIEW_POSE_POS_EPS;
         if(settled&&fresh&&locked_id!=arm->id){
-            ld_preview_ui_forget(arm->id);ld_preview_motion_untrack(i);
+            /* Keep this exact terminal packet alive until Engine::Render has
+             * consumed it. Merely composing a Dart frame is not retirement. */
+            state->settle_pending=1;state->settle_gen=v.generation;state->rx_confirmed=0;
         }else if(locked_id!=arm->id&&now>arm->last_ms&&now-arm->last_ms>3000u){
-            item->valid=0; /* uncertain, never render a stale displaced lens */
+            if(!settled)item->valid=0; /* uncertain, never render a stale displaced lens */
             /* Two actual submitted scenes with the same generation, no new
              * gesture/arm, and every live occupied slot's settled Rx. A failed
              * first poll is rate-limited; its consecutive confirmation is not. */
@@ -287,6 +303,14 @@ __attribute__((used)) static void ld_preview_motion_render_post(struct ld_ws_ctx
     for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++){
         struct ld_preview_ui_arm_state *s=&g_preview_ui_arm_states[i];
         struct ld_preview_arm *a=&g_preview_arms[i];
+        if(s->settle_pending){
+            struct ld_preview_view v;struct ld_preview_lattice l;float ref=0;
+            int same=submitted&&a->id>0&&s->serial==a->serial&&s->version==a->version&&
+                !(g_fsp_gest.state==LD_FSP_GEST_LOCKED&&g_fsp_gest.folder_id==a->id)&&
+                ld_preview_lattice_capture(a->id,&v,&l,&ref)&&v.generation==s->settle_gen;
+            if(same)ld_preview_motion_untrack(i); /* preserve actual settled built pose for next arm */
+            s->settle_pending=0;
+        }
         if(s->rx_pending){
             struct ld_preview_view v;struct ld_preview_lattice l;float ref=0;
             int same=submitted&&a->id>0&&s->serial==a->serial&&s->version==a->version&&

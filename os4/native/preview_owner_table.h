@@ -57,4 +57,43 @@ static inline void ld_preview_owner_copy(uintptr_t src,uintptr_t dst) {
     if (src!=dst && __atomic_load_n(&ld_preview_owner_active,__ATOMIC_ACQUIRE))
         ld_preview_owner_put(dst,ld_preview_owner_get(src));
 }
+/* Independent background-only native filter witness. Never infer from raw
+ * material scope or shape. Conflicting current owners invalidate a live key
+ * until its exact destructor; unknown/colliding keys fail closed. */
+#define LD_ICON_BG_SLOTS 1024u
+static uintptr_t ld_icon_bg_keys[LD_ICON_BG_SLOTS],ld_icon_bg_probes[LD_ICON_BG_SLOTS];
+static inline unsigned ld_icon_bg_bucket(uintptr_t p){uintptr_t x=p>>3;return (unsigned)(x^(x>>9)^(x>>19))&(LD_ICON_BG_SLOTS-1u);}
+static inline int ld_icon_bg_owner_get(uintptr_t p){
+    if(!p||(p&7u))return 0;
+    uintptr_t v=__atomic_load_n(&ld_icon_bg_keys[ld_icon_bg_bucket(p)],__ATOMIC_ACQUIRE);
+    return (v&~(uintptr_t)7u)==p?((v&7u)==1u?1:-1):0;
+}
+static inline void ld_icon_bg_owner_mark(uintptr_t p,int matched){
+    if(!p||(p&7u))return;
+    uintptr_t *slot=&ld_icon_bg_keys[ld_icon_bg_bucket(p)];
+    uintptr_t old=__atomic_load_n(slot,__ATOMIC_ACQUIRE);
+    for(;;){
+        uintptr_t next=old;
+        if(!old&&matched>0)next=p|1u;
+        else if((old&~(uintptr_t)7u)==p&&matched<=0)next=p|2u;
+        else return;
+        if(__atomic_compare_exchange_n(slot,&old,next,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+    }
+}
+static inline void ld_icon_bg_owner_erase(uintptr_t p){
+    if(!p||(p&7u))return;
+    uintptr_t *s=&ld_icon_bg_keys[ld_icon_bg_bucket(p)],old=__atomic_load_n(s,__ATOMIC_ACQUIRE);
+    while((old&~(uintptr_t)7u)==p&&!__atomic_compare_exchange_n(s,&old,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){}
+    uintptr_t expected=p;__atomic_compare_exchange_n(&ld_icon_bg_probes[ld_icon_bg_bucket(p)],&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+}
+static inline void ld_icon_bg_owner_copy(uintptr_t src,uintptr_t dst){
+    if(!dst||src==dst)return;
+    int state=ld_icon_bg_owner_get(src);
+    ld_icon_bg_owner_erase(dst);
+    if(state){ld_icon_bg_owner_mark(dst,1);if(state<0)ld_icon_bg_owner_mark(dst,0);}
+}
+static inline int ld_icon_bg_probe_once(uintptr_t p){
+    if(!p||(p&7u))return 0;
+    uintptr_t zero=0;return __atomic_compare_exchange_n(&ld_icon_bg_probes[ld_icon_bg_bucket(p)],&zero,p,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+}
 #endif

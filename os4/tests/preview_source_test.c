@@ -1,4 +1,5 @@
 #include "preview_source.h"
+#include "icon_background_owner.h"
 #include <assert.h>
 static unsigned char mem[16384];
 #define BASE UINT64_C(0x100000000)
@@ -55,7 +56,32 @@ static void test_shape(unsigned large,unsigned cols,double width,double height){
     assert(probe.copy.cid==0x5a&&probe.copy.backing_cid==0);
 }
 
+static void test_icon_background_owner(void){
+    memset(mem,0,sizeof mem);
+    struct ld_preview_heap h={BASE,OBJ(32),rd,7,0xf,0x1f,0x27};
+    uintptr_t glass=OBJ(100),state=OBJ(200),glass_w=OBJ(300),obx=OBJ(400),obx_w=OBJ(500),closure=OBJ(600),
+        clip=OBJ(700),clip_w=OBJ(800),clip_render=OBJ(900),outer=OBJ(1000),outer_w=OBJ(1100),
+        sized=OBJ(1200),sized_w=OBJ(1300),branch=OBJ(1400),branch_w=OBJ(1500),stack=OBJ(1600),stack_w=OBJ(1700),
+        list=OBJ(1800),arr=OBJ(1900),sibling=OBJ(2000);
+    uintptr_t entry=0x7123456780;
+    cid(glass_w,0x2486);ref(glass+0x17,glass_w);ref(glass+0x3f,state);ref(state+0xb,glass_w);ref(state+0xf,glass);
+    ref(glass+7,obx);ref(obx+0x17,obx_w);cid(obx_w,0x25cb);ref(obx_w+0xb,closure);cid(closure,0x39);w64(closure+0x1f,entry);
+    ref(obx+7,clip);ref(clip+0x17,clip_w);cid(clip_w,0x21d9);ref(clip_w+0xb,obx_w);ref(clip+0x3b,clip_render);cid(clip_render,0x17f8);
+    ref(clip+7,outer);ref(outer+0x17,outer_w);cid(outer_w,0x2485);
+    ref(outer+7,sized);ref(sized+0x17,sized_w);cid(sized_w,0x21c9);ref(sized_w+0xb,outer_w);
+    ref(sized+7,branch);ref(branch+0x17,branch_w);cid(branch_w,0x25cb);
+    ref(branch+7,stack);ref(stack+0x17,stack_w);cid(stack_w,0x2135);ref(stack_w+0xb,list);
+    cid(list,0x5c);ref(list+0xf,arr);w32(list+0xb,4);cid(arr,0x5a);w32(arr+0xb,4);ref(arr+0xf,branch_w);ref(arr+0x13,sibling);
+    assert(ld_icon_bg_witness(&h,glass,entry));
+    assert(!ld_icon_bg_witness(&h,glass,entry+4));
+    ref(clip_w+0xb,sibling);assert(!ld_icon_bg_witness(&h,glass,entry));ref(clip_w+0xb,obx_w);
+    ref(arr+0xf,sibling);ref(arr+0x13,branch_w);assert(!ld_icon_bg_witness(&h,glass,entry));
+    ref(arr+0xf,branch_w);ref(arr+0x13,sibling);assert(ld_icon_bg_witness(&h,glass,entry));
+    ref(state+0xf,outer);assert(!ld_icon_bg_witness(&h,glass,entry));
+}
+
 int main(void){
+    test_icon_background_owner();
     const struct ld_preview_heap h={BASE,OBJ(32),rd,7,0xf,0x1f,0x27};
     uintptr_t ctrl=OBJ(256),model=OBJ(768),strat=OBJ(1024),rx=OBJ(1536),list=OBJ(1792),geo=OBJ(2048),copy=OBJ(2304);
     ref(ctrl+0x83,model);w64(model+7,12);w64(model+0x1f,4);w64(model+0x27,2);

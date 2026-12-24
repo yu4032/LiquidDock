@@ -94,6 +94,7 @@ static inline void ld_glass_filter_scope_erase(uintptr_t filter)
 {
     if (!filter || (filter & LD_FILTER_SCOPE_MASK)) return;
     ld_glass_filter_icon_clone_erase(filter);
+    ld_icon_bg_owner_erase(filter);
     ld_preview_probe_erase(filter);
     ld_preview_owner_put(filter,0);
 #ifdef LD_PREVIEW_MOTION_NATIVE_H

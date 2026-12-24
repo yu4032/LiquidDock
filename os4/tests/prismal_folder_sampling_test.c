@@ -12,6 +12,10 @@ static int g_icon_glass_radius_installed;
 #include "preview_lattice.h"
 #include "preview_motion.h"
 #include "glass_superellipse.h"
+#define LD_FOLDER_SWIPE_PAGE_H
+static uint64_t g_fsp_clip_until_ms;
+static int64_t g_fsp_clip_folder_id;
+static uint64_t ld_fsp_now_ms(void){return 100;}
 #include "prismal_glass.h"
 
 static int elide_square(float size) {
@@ -31,6 +35,7 @@ static int elide_square(float size) {
  * renderer supplies its current geometry to the UBO and records what was drawn. */
 static uint8_t icon_ubo[0x180];
 static int icon_scissor_calls;
+static uint64_t icon_last_lt,icon_last_rb;
 static float icon_render_w, icon_render_h;
 static float icon_f32(size_t off) {
     float v;
@@ -40,7 +45,7 @@ static float icon_f32(size_t off) {
 static uint8_t *map_icon_ubo(void *buffer) { return buffer; }
 static uint8_t icon_bind_ok(void *binder, void *view) { (void)binder; (void)view; return 1; }
 static void icon_set_scissor(void *pass, uint64_t lt, uint64_t rb) {
-    (void)pass; (void)lt; (void)rb;
+    (void)pass;icon_last_lt=lt;icon_last_rb=rb;
     icon_scissor_calls++;
 }
 static uint8_t render_icon_test(void *self, const void *ctx, const void *entity, void *pass) {
@@ -146,6 +151,38 @@ static void test_icon_edge_render(void) {
     assert(icon_f32(0x114)==0 && icon_f32(0x13c)==0);
     g_ld_gse_tls_kind = LD_GLASS_KIND_NONE;
     g_ld_gse_tls_kind_known = 0;
+}
+
+/* Exact 1383 render bridge fixture: physical draw uses identity but the
+ * local leaf ClipRRect was authored in dp. Only its glass draw may widen. */
+static void icon_wr64(void*p,unsigned off,uint64_t v){memcpy((uint8_t*)p+off,&v,8);}
+static void icon_vec(void*p,unsigned off,void*data,unsigned bytes){uintptr_t b=(uintptr_t)data;icon_wr64(p,off,b);icon_wr64(p,off+8,b+bytes);icon_wr64(p,off+16,b+bytes);}
+static void test_icon_local_clip_render(void){
+    struct ld_prismal_options o;ld_prismal_options_defaults(&o);
+    o.icon_outer_shadow_enabled=1;o.outer_shadow_radius=4;o.outer_shadow_a=120;o.outer_shadow_offset_y=2;
+    ld_prismal_publish_scoped_opts(&o,NULL);
+    g_orig_glass_contents_render=render_icon_test;g_fn_devbuf_get_contents=map_icon_ubo;g_orig_bind_ubo=icon_bind_ok;g_orig_set_scissor=icon_set_scissor;
+    g_prismal_glass_active=1;g_ld_gse_tls_kind=LD_GLASS_KIND_SMALL_ICON;g_ld_gse_tls_kind_known=1;
+    _Alignas(8) uint8_t canvas[0x190]={0},sub[0x30]={0},cov[0x40]={0},replay[0x120]={0},rec[0x260]={0},contents[0x200]={0},pass[0x1980]={0},ctx[0x28]={0};
+    uintptr_t pages[]={(uintptr_t)rec},contexts[]={(uintptr_t)ctx},vt[12]={0};
+    g_icon_clip_engine_base=(uintptr_t)vt-0x119e938u;vt[0x58/8]=g_icon_clip_engine_base+0xe01148u;icon_wr64(pass,0,(uintptr_t)vt);icon_wr64(pass,0x20,1000);icon_wr64(pass,0x28,1000);icon_wr64(pass,0x2d0,0x123456);
+    float vp[6]={0,1000,1000,0,0,1},P[16]={.002f,0,0,0,0,-.002f,0,0,0,0,1,0,-1,1,0,1};memcpy(pass+0x1958,vp,24);memcpy(pass+0x178,P,64);
+    icon_wr64(ctx,0x20,(uintptr_t)pass);icon_vec(canvas,0x160,contexts,sizeof contexts);
+    icon_vec(canvas,0xf8,sub,sizeof sub);icon_vec(sub,0x18,cov,sizeof cov);icon_vec(sub,0,replay,sizeof replay);icon_wr64(canvas,0x120,(uintptr_t)pages);icon_wr64(canvas,0x128,(uintptr_t)(pages+1));icon_wr64(canvas,0x140,1);
+    float base[4]={0,0,1000,1000},leaf[4]={100,100,260,260},matrix[16]={160.f/60,0,0,0,0,160.f/60,0,0,0,0,1,0,100,100,0,1},entity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    memcpy(cov,base,16);cov[0x10]=1;memcpy(cov+0x20,leaf,16);cov[0x30]=1;icon_wr64(cov+0x20,0x18,1);memcpy(replay+0x108,leaf,16);replay[0x118]=1;ld_write_u32(replay,0xc4,1);ld_write_u32(replay,0x11c,7);ld_write_u32(rec,0x40,7);icon_wr64(rec,0x48,1);rec[0x63]=1;ld_write_vec2(rec,0x64,12,12);ld_write_vec4(rec,0x7c,0,0,60,60);memcpy(rec,matrix,64);memcpy(rec+0x8c,matrix,64);
+    ld_write_vec4(contents,0x1d8,100,100,160,160);ld_write_vec2(contents,0x1c8,160,160);uint8_t orig[sizeof contents];memcpy(orig,contents,sizeof contents);
+    struct ld_gse_draw_kind draw={.kind=LD_GLASS_KIND_SMALL_ICON,.known=1,.canvas=canvas,.icon_identity=1};g_ld_gse_draw_kind=&draw;
+    uint64_t lt=ld_icon_scissor_xy(100,100),rb=ld_icon_scissor_xy(260,260);
+    repl_set_scissor(pass,lt,rb);icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));
+    assert(icon_render_w>160&&icon_f32(0x12c)>0&&icon_scissor_calls==2&&icon_last_lt==lt&&icon_last_rb==rb);
+    assert(!memcmp(contents,orig,sizeof orig));
+    draw.icon_identity=0;icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_f32(0x12c)==0&&icon_scissor_calls==0);
+    draw.icon_identity=1;icon_wr64(pass,0x2d0,0x987654);icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_scissor_calls==0);
+    g_icon_clip_engine_base=0;g_ld_gse_draw_kind=NULL;g_ld_gse_tls_kind=LD_GLASS_KIND_NONE;g_ld_gse_tls_kind_known=0;
 }
 
 /* These controls existed in the native schema while their OS4 UI routes
@@ -280,7 +317,21 @@ static void test_preview_grid_ubo(void) {
     mi.valid=0;assert(ld_preview_clone_store(draw.folder.filter,&mi));
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
     memcpy(&flags,ubo+0x94,4); assert(!(flags&160u));
-    ld_preview_clone_erase(draw.folder.filter);g_preview_motion_enabled=0;
+    ld_preview_clone_erase(draw.folder.filter);
+    /* Native settled scene already consumed: tracker stopped, but legacy
+     * stock icon clipping may still be active for 1200ms. It must not hide
+     * the following stationary child draw when verified motion is enabled. */
+    g_fsp_clip_folder_id=17;g_fsp_clip_until_ms=1300;
+    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4);assert((flags&160u)==32u);
+    ld_preview_motion_track(17,100);
+    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4);assert(!(flags&32u)); /* unknown active scene still fails closed */
+    for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)if(g_preview_arms[i].id==17)ld_preview_motion_untrack(i);
+    g_preview_motion_enabled=0;
+    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
+    memcpy(&flags,ubo+0x94,4);assert(!(flags&32u)); /* old fallback only when unavailable */
+    g_fsp_clip_until_ms=0;
     /* A different geometry/model or another component must not reuse a grid. */
     draw.folder.model=18;
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
@@ -334,6 +385,7 @@ int main(void) {
     (void)ld_soft_glass_se_install;
     (void)ld_prismal_inotify_reload_cb;
     test_icon_edge_render();
+    test_icon_local_clip_render();
     test_component_edge_render();
     g_prismal_glass_active = 1;
     ld_gse_record_large_folder_dim(2, 2, 0, 183.f);

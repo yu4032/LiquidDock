@@ -1,0 +1,49 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "icon_exterior_clip.h"
+static uint64_t xy(int x,int y){return (uint32_t)x|((uint64_t)(uint32_t)y<<32);}
+static void wr64(void *p,unsigned off,uint64_t v){memcpy((uint8_t*)p+off,&v,8);}
+static void wr32(void *p,unsigned off,uint32_t v){memcpy((uint8_t*)p+off,&v,4);}
+static void vector(void *p,unsigned off,void *begin,unsigned bytes){uintptr_t b=(uintptr_t)begin;wr64(p,off,b);wr64(p,off+8,b+bytes);wr64(p,off+16,b+bytes);}
+static void coverage(uint8_t *p,struct ld_icon_clip_rect r,uint64_t height){memcpy(p,&r,16);p[0x10]=1;wr64(p,0x18,height);}
+static void replay_rec(uint8_t *p,struct ld_icon_clip_rect r,uint32_t depth){memcpy(p+0x108,&r,16);p[0x118]=1;wr32(p,0x11c,depth);wr32(p,0xc4,1);}
+static void test_stack(void){
+    _Alignas(8) uint8_t canvas[0x190]={0},sub[0x30]={0},cov[0x60]={0},replay[0x240]={0},rec[0x260]={0};
+    _Alignas(8) uintptr_t pages[]={ (uintptr_t)rec };
+    vector(canvas,0xf8,sub,sizeof sub);vector(sub,0x18,cov,sizeof cov);vector(sub,0,replay,sizeof replay);
+    wr64(canvas,0x120,(uintptr_t)pages);wr64(canvas,0x128,(uintptr_t)(pages+1));wr64(canvas,0x138,0);wr64(canvas,0x140,1);
+    const struct ld_icon_clip_rect base={0,0,800,600},parent={25,25,775,575},leaf={100,100,267,267};
+    coverage(cov,base,0);coverage(cov+0x20,parent,1);coverage(cov+0x40,leaf,2);
+    replay_rec(replay,parent,11);replay_rec(replay+0x120,leaf,12);
+    const float m[16]={1,0,0,0,0,1,0,0,0,0,1,0,100,100,0,1},rect[4]={0,0,167,167};
+    memcpy(rec,m,64);memcpy(rec+0x8c,m,64);memcpy(rec+0x7c,rect,16);rec[0x63]=1;float radii[2]={12,12};memcpy(rec+0x64,radii,8);wr32(rec,0x40,12);wr64(rec,0x48,2);
+    struct ld_icon_clip_proof p;
+    assert(ld_icon_clip_snapshot(canvas,&p));assert(p.parent.l==25&&p.leaf.r==267);
+    wr64(replay,8,1);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(replay,8,0);
+    wr32(replay,0xc4,2);assert(!ld_icon_clip_snapshot(canvas,&p));wr32(replay,0xc4,1);
+    wr32(replay+0x120,0x11c,11);assert(!ld_icon_clip_snapshot(canvas,&p));wr32(replay+0x120,0x11c,12);
+    cov[0x30]=0;assert(!ld_icon_clip_snapshot(canvas,&p));cov[0x30]=1;
+    wr64(cov+0x40,0x18,3);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(cov+0x40,0x18,2);
+    coverage(cov+0x40,parent,2);assert(!ld_icon_clip_snapshot(canvas,&p));coverage(cov+0x40,leaf,2);
+    wr64(canvas,0x128,(uintptr_t)pages);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(canvas,0x128,(uintptr_t)(pages+1));
+    assert(ld_icon_clip_snapshot(canvas,&p));
+}
+int main(void){
+    struct ld_icon_clip_proof p={.base={100,200,900,800},.parent={100,200,900,800},.leaf={200,300,366.6f,466.6f},.ox=100,.oy=200,.clip={0,0,61,61},.matrix={166.6f/61,0,0,0,0,166.6f/61,0,0,0,0,1,0,200,300,0,1}};
+    float m[16];memcpy(m,p.matrix,sizeof m);m[12]-=p.ox;m[13]-=p.oy;
+    uint64_t lt=0,rb=0;
+    assert(ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
+    assert(lt==xy(70,70)&&rb==xy(297,297));
+    assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(99,100),xy(267,267),&lt,&rb));
+    p.parent.l=180;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));p.parent.l=100;
+    m[12]+=5;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));m[12]-=5;
+    m[3]=.03;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));m[3]=0;
+    assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,200,800,600,xy(100,100),xy(267,267),&lt,&rb));
+    const float physical[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    assert(ld_icon_clip_scissor(&p,physical,100,100,166.6f,166.6f,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
+    assert(lt==xy(70,70)&&rb==xy(297,297));
+    m[1]=.5;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
+    test_stack();
+    puts("PASS icon exact local clip admission and scoped padded bounds");
+}

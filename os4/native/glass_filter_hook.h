@@ -58,6 +58,14 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     if (vt != expect) return LD_GLASS_ACQUIRE_NATIVE;
     int prismal_active = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
     int raw_scope = ld_glass_filter_scope_lookup((uintptr_t)obj);
+#ifdef LD_GSE_ICON_IDENTITY
+    if(g_ld_gse_draw_kind&&g_ld_gse_draw_kind->known&&g_ld_gse_draw_kind->kind==LD_GLASS_KIND_SMALL_ICON){
+        int bg=ld_icon_bg_owner_get((uintptr_t)obj);
+        if(bg!=1||raw_scope==LD_GLASS_SCOPE_POPUP||raw_scope==LD_GLASS_SCOPE_LARGE_FOLDER||raw_scope==LD_GLASS_SCOPE_DOCK||raw_scope==LD_GLASS_SCOPE_RECENTS)
+            g_ld_gse_draw_kind->icon_identity=-1;
+        else if(g_ld_gse_draw_kind->icon_identity==0)g_ld_gse_draw_kind->icon_identity=1;
+    }
+#endif
 #ifdef LD_ICON_SF_RENDERER_H
     if (g_ld_gse_draw_kind && g_ld_gse_draw_kind->rf_match) {
         /* Scope 0 by geometry alone is never an ordinary-icon identity.
@@ -247,6 +255,7 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
         ((uintptr_t)src & LD_FILTER_SCOPE_MASK) ||
         ((uintptr_t)out->ptr & LD_FILTER_SCOPE_MASK)) {
         ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
+        ld_icon_bg_owner_erase((uintptr_t)out->ptr);
         ld_preview_owner_put((uintptr_t)out->ptr,0);
 #ifdef LD_PREVIEW_MOTION_NATIVE_H
         ld_preview_clone_erase((uintptr_t)out->ptr);
@@ -259,6 +268,7 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
     memcpy(&dstvt,out->ptr,sizeof dstvt);
     if (!srcvt || srcvt!=dstvt) {
         ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
+        ld_icon_bg_owner_erase((uintptr_t)out->ptr);
         ld_preview_owner_put((uintptr_t)out->ptr,0);
 #ifdef LD_PREVIEW_MOTION_NATIVE_H
         ld_preview_clone_erase((uintptr_t)out->ptr);
@@ -266,6 +276,8 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
         return;
     }
     ld_preview_owner_copy((uintptr_t)src,(uintptr_t)out->ptr);
+    if(g_home_options.glass_enabled&&g_home_options.glass_icons)ld_icon_bg_owner_copy((uintptr_t)src,(uintptr_t)out->ptr);
+    else ld_icon_bg_owner_erase((uintptr_t)out->ptr);
 #ifdef LD_PREVIEW_MOTION_NATIVE_H
     ld_preview_motion_clone_bind((uintptr_t)src,(uintptr_t)out->ptr,caller_lr,ld_preview_owner_get((uintptr_t)out->ptr));
 #else

@@ -30,5 +30,16 @@ int main(void) {
     assert(ld_preview_owner_get(b)==-1);
     ld_preview_owner_put(c,0);
     assert(!ld_preview_owner_get(c));
+    assert(ld_icon_bg_owner_get(a)==0);
+    ld_icon_bg_owner_mark(a,1);assert(ld_icon_bg_owner_get(a)==1);
+    ld_icon_bg_owner_copy(a,b);assert(ld_icon_bg_owner_get(b)==1);
+    ld_icon_bg_owner_mark(a,0);assert(ld_icon_bg_owner_get(a)==-1);
+    ld_icon_bg_owner_mark(a,1);assert(ld_icon_bg_owner_get(a)==-1);
+    ld_icon_bg_owner_copy(a,b);assert(ld_icon_bg_owner_get(b)==-1);
+    ld_icon_bg_owner_erase(a);assert(ld_icon_bg_owner_get(a)==0);
+    ld_icon_bg_owner_copy(a,b);assert(ld_icon_bg_owner_get(b)==0);
+    assert(ld_icon_bg_probe_once(a));assert(!ld_icon_bg_probe_once(a));
+    ld_icon_bg_owner_erase(a);assert(ld_icon_bg_probe_once(a));
+    ld_icon_bg_owner_erase(a);
     return 0;
 }

@@ -133,9 +133,12 @@ struct ld_gse_folder_trace {
     unsigned window_blur, snap, wp;
     float observed_rect[4];
 };
+#define LD_GSE_ICON_IDENTITY 1
 struct ld_gse_draw_kind {
     enum ld_glass_kind kind;
     int known;
+    void *canvas; /* synchronous native draw only; never retained */
+    int icon_identity;
 #ifdef LD_ICON_SF_RENDERER_H
     int rf_match, rf_identity, rf_decided;
     float rf_alpha;
@@ -599,7 +602,7 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
             memcpy(observed_rect, rect, sizeof observed_rect);
     }
 
-    struct ld_gse_draw_kind draw_kind = {.kind = glass_kind, .known = kind_known};
+    struct ld_gse_draw_kind draw_kind = {.kind = glass_kind, .known = kind_known, .canvas=self};
 #ifdef LD_ICON_SF_RENDERER_H
     draw_kind.rf_match=rf_match;
 #endif
@@ -628,7 +631,8 @@ static void ld_glass_superellipse_install(const struct native_api *api, int enab
     g_ld_gse_widget_corner = widget_corner;
     g_ld_gse_small_folder_corner = small_folder_corner;
     int need_hook = enabled || track_popup || large_folder_corner > 0.0f || large_folder_2x1_corner > 0.0f ||
-                    widget_corner > 0.0f || small_folder_corner > 0.0f;
+                    widget_corner > 0.0f || small_folder_corner > 0.0f ||
+                    (g_home_options.glass_enabled && g_home_options.glass_icons);
 #ifdef LD_ICON_SF_RENDERER_H
     need_hook |= ld_rf_root_hooks_ready();
 #endif
