@@ -106,6 +106,17 @@ int main(void) {
     assert(ld_preview_probe_due(a,1500));
     assert(!ld_preview_probe_due(a,4000));
     ld_preview_probe_erase(a);assert(ld_preview_probe_due(a,4000));ld_preview_probe_erase(a);
+    /* Exact native recipe survives an opening/closing transition. Its three
+     * inconclusive attempts must not permanently consume the closed scene. */
+    assert(ld_preview_probe_due_epoch(a,5000,3));
+    assert(ld_preview_probe_due_epoch(a,5250,3));
+    assert(ld_preview_probe_due_epoch(a,5500,3));
+    assert(!ld_preview_probe_due_epoch(a,6000,3));
+    assert(ld_preview_probe_due_epoch(a,6001,2));
+    assert(!ld_preview_probe_due_epoch(a,6100,2));
+    assert(ld_preview_probe_due_epoch(a,6251,2));
+    assert(!ld_preview_owner_get(a));
+    ld_preview_probe_erase(a);
     ld_preview_owner_put(a,42);
     assert(!ld_preview_owner_get(a));
     /* Probe state exists before owner activation and must be erased in

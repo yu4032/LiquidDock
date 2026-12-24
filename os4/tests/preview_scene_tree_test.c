@@ -10,7 +10,7 @@ static unsigned char mem[2u*1024u*1024u];
 static const struct ld_preview_visit_method methods[]={
     {0x1100,LD_PV_CHILD_3B},{0x2200,LD_PV_CHILD_ARRAY_43},
     {0x3300,LD_PV_CHILD_SPLAY_47},{0x4400,LD_PV_CHILD_43}};
-static unsigned reads;
+static unsigned reads,batch_limit=LD_PREVIEW_PREFETCH_BATCH;
 static int full_dispatch;
 static int rd(uintptr_t p,void *out,size_t n){
     ++reads;
@@ -24,6 +24,16 @@ static int rd(uintptr_t p,void *out,size_t n){
     }
     if(p<BASE||p-BASE>sizeof mem||n>sizeof mem-(p-BASE))return 0;
     memcpy(out,mem+p-BASE,n);return 1;
+}
+/* Simulate one process_vm_readv scatter syscall. A short result only
+ * reports the completed prefix; unfilled staging bytes must not be used. */
+static unsigned rd_batch(const uintptr_t *pages,unsigned count,unsigned char *out){
+    unsigned before=reads,complete=0;
+    for(unsigned i=0;i<count&&i<batch_limit;i++){
+        if(!rd(pages[i],out+(size_t)i*LD_PREVIEW_READ_BLOCK,LD_PREVIEW_READ_BLOCK))break;
+        ++complete;
+    }
+    reads=before+1;return complete;
 }
 static void w32(uintptr_t p,uint32_t x){memcpy(mem+p-BASE,&x,4);}
 static void ref(uintptr_t p,uintptr_t q){w32(p,(uint32_t)q);}
@@ -69,11 +79,69 @@ static void check_full_walk(void){
     struct ld_preview_read_stats stats=ld_preview_read_stats;ld_preview_read_cache_end();
     assert(reads==stats.raw_reads&&reads<vanilla/8u);
     printf("owner 6000-node miss: checked reads %u -> %u; cache hits %u\n",vanilla,reads,stats.block_hits);
+    /* Record only a capped full walk, then use fresh scatter prediction. */
+    w=(struct workload){ld_preview_read_cache_read,0};t=tree();reads=0;
+    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
+    ld_preview_read_cache_full_walk(rd_batch);
+    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
+    unsigned cold=ld_preview_read_stats.raw_reads;
+    assert(cold==reads&&!ld_preview_read_stats.batch_reads);
+    ld_preview_read_cache_end_walk(1);
+    w.checks=0;t=tree();reads=0;
+    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
+    ld_preview_read_cache_full_walk(rd_batch);
+    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
+    unsigned warm=ld_preview_read_stats.raw_reads;
+    assert(warm==reads&&warm<cold/3&&ld_preview_read_stats.prefetch_hits>100);
+    ld_preview_read_cache_end_walk(1);
+    printf("fresh scatter: full walk checked syscalls %u -> %u\n",cold,warm);
+    /* Cheap path-only calls must not overwrite the last capped full trace. */
+    assert(ld_preview_read_cache_begin(rd));
+    uint32_t path_value=0;assert(ld_preview_read_cache_read(BASE+4096,&path_value,4));
+    ld_preview_read_cache_end_walk(0);
+    w.checks=0;t=tree();reads=0;
+    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
+    ld_preview_read_cache_full_walk(rd_batch);
+    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
+    assert(ld_preview_read_stats.batch_reads&&ld_preview_read_stats.prefetch_hits>100);
+    ld_preview_read_cache_end_walk(1);
+    /* A partial batch cannot authorize any missing suffix. */
+    batch_limit=2;w.checks=0;t=tree();reads=0;
+    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
+    ld_preview_read_cache_full_walk(rd_batch);
+    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
+    assert(ld_preview_read_stats.raw_reads==reads&&reads>warm);
+    ld_preview_read_cache_end_walk(1);
+    batch_limit=0;w.checks=0;t=tree();reads=0;
+    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
+    ld_preview_read_cache_full_walk(rd_batch);
+    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
+    assert(!ld_preview_read_stats.prefetch_hits&&ld_preview_read_stats.batch_reads&&reads>cold);
+    ld_preview_read_cache_end_walk(1);batch_limit=LD_PREVIEW_PREFETCH_BATCH;
+    /* Divergence abandons prediction and still checks the actual bytes. */
+    assert(ld_preview_read_cache_begin(rd));ld_preview_read_cache_full_walk(rd_batch);
+    uint32_t changed=0;assert(ld_preview_read_cache_read(BASE+4096,&changed,4));
+    assert(!ld_preview_read_stats.batch_reads);ld_preview_read_cache_end_walk(0);
     /* Next walk must see a newly built target, not a cached negative result. */
     cid(start+(nodes-1)*stride+128,0x21dd);
     w=(struct workload){ld_preview_read_cache_read,0};t=tree();
     assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
+    ld_preview_read_cache_full_walk(rd_batch);
     assert(ld_preview_tree_find(&t,start,workload_match,&w)==47&&t.visited==nodes);
+    ld_preview_read_cache_end();
+    /* Overflowing a bounded demand trace must disable its next prediction,
+     * not silently publish a truncated sequence. Force identical cache
+     * bucket pages to alternate past capacity. */
+    uintptr_t page_a=BASE+0x1000,page_b=page_a+4096;
+    uintptr_t hash=page_a/LD_PREVIEW_READ_BLOCK;
+    hash=(hash^(hash>>7)^(hash>>16))&(LD_PREVIEW_READ_SLOTS-1u);
+    for(;;page_b+=4096){uintptr_t k=page_b/LD_PREVIEW_READ_BLOCK;if(((k^(k>>7)^(k>>16))&(LD_PREVIEW_READ_SLOTS-1u))==hash)break;}
+    assert(page_b<BASE+sizeof mem);
+    assert(ld_preview_read_cache_begin(rd));ld_preview_read_cache_full_walk(NULL);
+    for(unsigned i=0;i<LD_PREVIEW_PREFETCH_TRACE+1u;i++)assert(ld_preview_read_cache_read(i&1?page_a:page_b,&path_value,4));
+    ld_preview_read_cache_end_walk(1);
+    assert(ld_preview_read_cache_begin(rd));ld_preview_read_cache_full_walk(rd_batch);
+    assert(ld_preview_read_cache_read(page_b,&path_value,4)&&!ld_preview_read_stats.batch_reads);
     ld_preview_read_cache_end();full_dispatch=0;
 }
 static void check_indexed_scene(void){

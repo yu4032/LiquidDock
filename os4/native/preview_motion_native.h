@@ -21,7 +21,7 @@ static void ld_preview_engine_render(void *engine,int64_t view,uintptr_t *unique
             memcpy(&root,(const void*)tree,sizeof root);
             uintptr_t lr=(uintptr_t)__builtin_return_address(0);
             const struct ld_preview_scene_packet *ui=lr==g_preview_motion_engine_base+0xf338c4u?g_preview_motion_ui:NULL;
-            if(ui&&(ui->count||ui->hidden_folder_id>0)) {
+            if(ui&&ui->count) {
                 struct ld_preview_scene_packet frozen=*ui;
                 frozen.generation=__atomic_add_fetch(&g_preview_motion_scene_serial,1,__ATOMIC_RELAXED);
                 if(!frozen.generation)frozen.generation=__atomic_add_fetch(&g_preview_motion_scene_serial,1,__ATOMIC_RELAXED);

@@ -207,11 +207,10 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
     memset(&g_preview_ui_packet,0,sizeof g_preview_ui_packet);
     for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++){g_preview_ui_arm_states[i].rx_pending=0;g_preview_ui_arm_states[i].settle_pending=0;}
     if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;
-    g_preview_ui_packet.hidden_folder_id=ld_preview_opening_id();
     int any=0;for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)any|=g_preview_arms[i].id>0;
     if(!any){
         ld_preview_scene_append_static(&g_preview_ui_packet);
-        if(g_preview_ui_packet.count||g_preview_ui_packet.hidden_folder_id>0)g_preview_motion_ui=&g_preview_ui_packet;
+        if(g_preview_ui_packet.count)g_preview_motion_ui=&g_preview_ui_packet;
         return;
     }
     struct ld_dart_context c={0};memcpy(c.x,w->x,sizeof c.x);
@@ -278,7 +277,7 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
         }
     }
     if(!editing)ld_preview_scene_append_static(&g_preview_ui_packet);
-    if(g_preview_ui_packet.count||g_preview_ui_packet.hidden_folder_id>0)g_preview_motion_ui=&g_preview_ui_packet;
+    if(g_preview_ui_packet.count)g_preview_motion_ui=&g_preview_ui_packet;
 }
 __attribute__((used)) static void ld_preview_motion_render_pre(struct ld_ws_ctx *w){
     /* Clear any stale token first, even if a prior Dart render threw before
@@ -300,7 +299,7 @@ __attribute__((used)) static void ld_preview_motion_render_pre(struct ld_ws_ctx 
 __attribute__((used)) static void ld_preview_motion_render_post(struct ld_ws_ctx *w){
     /* Native exact Engine::Render consumes the token (sets pointer NULL).
      * A merely built or exceptional/unsubmitted Dart scene does not count. */
-    int submitted=w->x[30]==g_preview_motion_render_return&&(g_preview_ui_packet.count||g_preview_ui_packet.hidden_folder_id>0)&&!g_preview_motion_ui;
+    int submitted=w->x[30]==g_preview_motion_render_return&&g_preview_ui_packet.count&&!g_preview_motion_ui;
     g_preview_motion_ui=NULL;
     for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++){
         struct ld_preview_ui_arm_state *s=&g_preview_ui_arm_states[i];

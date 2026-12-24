@@ -77,11 +77,6 @@ int main(void) {
     assert(ld_preview_lattice_publish(&v));
     float dp=0;
     assert(ld_preview_lattice_size_candidate(400,180));
-    assert(!ld_preview_lattice_size_candidate_except(400,180,v.id));
-    struct ld_preview_view neighbour=v;neighbour.id=900;
-    assert(ld_preview_lattice_publish(&neighbour));
-    assert(ld_preview_lattice_size_candidate_except(400,180,v.id));
-    ld_preview_lattice_reset(neighbour.id);
     assert(!ld_preview_lattice_size_candidate(200,180));
     assert(ld_preview_lattice_get_with_reference(v.id,400,180,&l,&dp)&&dp==72.f);
     test_busy_lock_is_not_missing();

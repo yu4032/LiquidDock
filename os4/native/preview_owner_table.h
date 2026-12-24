@@ -13,32 +13,39 @@ static struct ld_preview_owner_slot ld_preview_owners[LD_PREVIEW_OWNER_SLOTS][LD
 static pthread_mutex_t ld_preview_owner_lock=PTHREAD_MUTEX_INITIALIZER;
 static int ld_preview_owner_active;
 /* A transient incomplete element tree is not a permanent negative owner
- * result. Allow at most three exact walks per live recipe, spaced 250ms;
- * destructor clears both owner and probe. No heuristic identity fallback. */
-struct ld_preview_probe_slot {uintptr_t key;uint64_t last_ms;unsigned attempts;};
+ * result. Allow at most three exact walks per live recipe per observed
+ * folder open/close transition, spaced 250ms; the native destructor clears
+ * owner and probe. A transition only re-arms an unknown query, never marks
+ * any identity or changes a known/conflicting owner. */
+struct ld_preview_probe_slot {uintptr_t key;uint64_t last_ms,epoch;unsigned attempts;};
 static struct ld_preview_probe_slot ld_preview_probe_keys[LD_PREVIEW_OWNER_SLOTS][LD_PREVIEW_OWNER_WAYS];
 static unsigned ld_preview_owner_bucket(uintptr_t p) {
     uintptr_t x=p>>3;
     return (unsigned)(x^(x>>12)^(x>>24))&(LD_PREVIEW_OWNER_SLOTS-1);
 }
-static inline int ld_preview_probe_due(uintptr_t p,uint64_t now){
+static inline int ld_preview_probe_due_epoch(uintptr_t p,uint64_t now,uint64_t epoch){
     if(!p||(p&7u))return 0;
     pthread_mutex_lock(&ld_preview_owner_lock);
     struct ld_preview_probe_slot *bucket=ld_preview_probe_keys[ld_preview_owner_bucket(p)],*vacant=NULL;
     for(unsigned i=0;i<LD_PREVIEW_OWNER_WAYS;i++){
         struct ld_preview_probe_slot *v=&bucket[i];
         if(v->key==p){
+            if(now&&epoch&&v->epoch!=epoch){
+                v->epoch=epoch;v->last_ms=now;v->attempts=1;
+                pthread_mutex_unlock(&ld_preview_owner_lock);return 1;
+            }
             int due=now&&v->last_ms&&now>=v->last_ms&&now-v->last_ms>=250u&&v->attempts<3u;
             if(due){++v->attempts;v->last_ms=now;}
             pthread_mutex_unlock(&ld_preview_owner_lock);return due;
         }
         if(!v->key&&!vacant)vacant=v;
     }
-    if(vacant)*vacant=(struct ld_preview_probe_slot){p,now,1};
+    if(vacant)*vacant=(struct ld_preview_probe_slot){.key=p,.last_ms=now,.epoch=epoch,.attempts=1};
     pthread_mutex_unlock(&ld_preview_owner_lock);
     return vacant!=NULL;
 }
-static inline int ld_preview_probe_once(uintptr_t p){return ld_preview_probe_due(p,0);}
+static inline int ld_preview_probe_due(uintptr_t p,uint64_t now){return ld_preview_probe_due_epoch(p,now,0);}
+static inline int ld_preview_probe_once(uintptr_t p){return ld_preview_probe_due(p,0); }
 static inline void ld_preview_probe_erase_locked(uintptr_t p){
     struct ld_preview_probe_slot *bucket=ld_preview_probe_keys[ld_preview_owner_bucket(p)];
     for(unsigned i=0;i<LD_PREVIEW_OWNER_WAYS;i++)if(bucket[i].key==p){bucket[i]=(struct ld_preview_probe_slot){0};return;}

@@ -389,21 +389,6 @@ static void test_preview_grid_ubo(void) {
     memcpy(&flags,ubo+0x94,4); assert((flags&160u)==160u);
     assert(!memcmp(ubo+0x140,&mi.lattice,32));
     assert(!memcmp(ubo+0x164,&child_style,sizeof child_style)); /* identical style, only actual pose alpha/origin changes */
-    /* Opening suppression is frozen into this exact scene/clone and leaves
-     * the parent material untouched. A different model's handoff cannot
-     * suppress the current folder, and a newer scene restores the effect. */
-    uint8_t parent_before[0x94];memcpy(parent_before,ubo,sizeof parent_before);
-    struct ld_preview_scene_packet opening={.generation=43,.hidden_folder_id=17,.count=1,.item={mi}};
-    struct ld_preview_motion_item handoff;
-    assert(ld_preview_scene_item(&opening,17,&handoff)==LD_PREVIEW_MOTION_INVALID);
-    assert(ld_preview_clone_store(draw.folder.filter,&handoff));
-    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
-    memcpy(&flags,ubo+0x94,4);assert(!(flags&480u));assert(!memcmp(ubo,parent_before,sizeof parent_before));
-    opening.hidden_folder_id=18;opening.generation=44;
-    assert(ld_preview_scene_item(&opening,17,&handoff)==LD_PREVIEW_MOTION_VALID);
-    assert(ld_preview_clone_store(draw.folder.filter,&handoff));
-    ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
-    memcpy(&flags,ubo+0x94,4);assert((flags&160u)==160u);
     mi.valid=0;assert(ld_preview_clone_store(draw.folder.filter,&mi));
     ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER,1,0);
     memcpy(&flags,ubo+0x94,4); assert(!(flags&160u));
