@@ -36,6 +36,7 @@
 #include "dart_observer.h"
 #include "executable_range.h"
 #include "folder_layout_sync.h"
+#include "sha256_region.h"
 #include "home_margins.h"
 #include "workstation.h"
 
@@ -330,6 +331,9 @@ static void ld_fsp_enter_load(struct ld_ws_ctx *c)
             if (mcid && !g_fsp_model_cid) g_fsp_model_cid = mcid;
 
             int64_t fid = ld_heap_i64(model, g_ld_off.item_id);
+#ifdef LD_PREVIEW_LATTICE_H
+            ld_preview_lattice_reset(fid);
+#endif
             int64_t sx = ld_heap_i64(model, g_ld_off.item_span_x);
             int64_t sy = ld_heap_i64(model, g_ld_off.item_span_y);
             int64_t cx = ld_heap_i64(model, g_ld_off.item_cell_x);
@@ -454,6 +458,136 @@ __attribute__((used)) static void ld_fsp_post_update_items_count(struct ld_ws_ct
                         cap, f->total_count, f->page_count);
             }
         }
+    }
+}
+
+/* CI269: runLoadAction changes real count before updateFolderItemsCount.
+ * The latter may clear/rebuild previewItemInfos through resetPositions. Use
+ * one exact hook on that actual producer, including the fresh strategy used
+ * by _startLayoutThresholdAnim, before either list is consumed. */
+static void *g_orig_fsp_size_reset __attribute__((used));
+static uintptr_t g_fsp_size_update_ret,g_fsp_size_ctor_ret,g_fsp_size_wrap_ret,
+                 g_fsp_size_factory_direct_ret,g_fsp_size_factory_lo,g_fsp_size_factory_hi,
+                 g_fsp_size_threshold_ret,g_fsp_size_run_ret;
+struct ld_fsp_size_reset_frame { int64_t id;unsigned mode,cid;int sx,sy; };
+static __thread struct ld_fsp_size_reset_frame g_fsp_size_frames[LD_WS_SHADOW_MAX];
+/* LR and rooted Dart frame slots (not saved receiver addresses) are exact
+ * for two callers in 1383. For the fresh temporary target, require its entire
+ * factory→constructor→reset ancestry from the threshold-animation caller. */
+static unsigned ld_fsp_size_root(const struct ld_ws_ctx *c,uintptr_t *out)
+{
+    uintptr_t fp=c->x[29],lr=c->x[30],outer=0,ret=0;
+    if(lr==g_fsp_size_update_ret){
+        if(!ld_read_heap(fp+8,&ret,8)||!ld_read_heap(fp-0x10,out,8))return 0;
+        if(ret==g_fsp_size_run_ret)return 1;
+        /* updateFolderItemsCount already has a GC-safe observer. Its own
+         * frame returns to the observer, and its saved FP points to the
+         * observer's empty bridge [actual caller FP, real Dart LR]. Match
+         * that bridge to the exact active outer shadow frame, not an
+         * arbitrary native return address. */
+        uintptr_t bridge=0,parent=0;
+        if(!ld_read_heap(fp,&bridge,8)||!ld_read_heap(bridge,&parent,8)||
+           !ld_read_heap(bridge+8,&ret,8)||ret!=g_fsp_size_run_ret)return 0;
+        unsigned depth=g_ws_shadow_depth;
+        if(depth>LD_WS_SHADOW_MAX)return 0;
+        for(unsigned i=depth;i>0;i--){
+            const struct ld_ws_ctx *outer=&g_ws_shadow[i-1];
+            if(outer->x[30]==ret&&outer->x[15]>=16&&outer->x[15]-16==bridge&&outer->x[29]==parent)return 1;
+        }
+        return 0;
+    }
+    if(lr!=g_fsp_size_ctor_ret||!ld_read_heap(fp-8,out,8)||
+       !ld_read_heap(fp,&outer,8)||!ld_read_heap(fp+8,&ret,8))return 0;
+    if(ret==g_fsp_size_wrap_ret){
+        uintptr_t factory=0;
+        if(!ld_read_heap(outer+8,&ret,8)||ret<g_fsp_size_factory_lo||ret>=g_fsp_size_factory_hi||
+           !ld_read_heap(outer,&factory,8))return 0;
+        outer=factory;
+    }else if(ret!=g_fsp_size_factory_direct_ret)return 0;
+    return ld_read_heap(outer+8,&ret,8)&&ret==g_fsp_size_threshold_ret?2:0;
+}
+__attribute__((used)) static void ld_fsp_pre_size_reset(struct ld_ws_ctx *c)
+{
+    unsigned depth=g_ws_shadow_depth;
+    if(!depth||depth>LD_WS_SHADOW_MAX)return;
+    struct ld_fsp_size_reset_frame *m=&g_fsp_size_frames[depth-1];memset(m,0,sizeof *m);
+    if(!__atomic_load_n(&g_fsp_enabled,__ATOMIC_ACQUIRE)||!__atomic_load_n(&g_fls_ready,__ATOMIC_ACQUIRE)||
+       g_fsp_tls_depth<=0||g_fsp_tls_folder_idx<0||g_fsp_tls_folder_idx>=LD_FSP_MAX_FOLDERS)return;
+    struct ld_fsp_folder *f=&g_fsp_folders[g_fsp_tls_folder_idx];
+    if(!f->valid||f->span_x<2||f->span_y<2)return;
+    uintptr_t strat=0;unsigned mode=ld_fsp_size_root(c,&strat);
+    if(!mode||strat!=(uintptr_t)c->x[1]||!(strat&1u)||strat==c->x[22]||ld_ws_is_const_ro(strat))return;
+    uint32_t cid=ld_fsp_obj_cid(strat);
+    /* Both the real and temporary strategy belong to the same verified
+     * folder layout type; do not decorate a different constructor CID. */
+    if(!cid||cid!=f->strat_cid)return;
+    if(mode==1&&!ld_fls_reset_restore_native(strat,c->x[28],(uint32_t)c->x[22],cid)){
+        static unsigned skipped;
+        if(__atomic_fetch_add(&skipped,1u,__ATOMIC_RELAXED)<4u)
+            ld_blog("folder swipe size reset skipped: no trusted native baseline cid=%x",cid);
+        return;
+    }
+    *m=(struct ld_fsp_size_reset_frame){f->folder_id,mode,cid,f->span_x,f->span_y};
+}
+__attribute__((used)) static void ld_fsp_post_size_reset(struct ld_ws_ctx *c)
+{
+    unsigned depth=g_ws_shadow_depth;
+    if(depth>=LD_WS_SHADOW_MAX)return;
+    struct ld_fsp_size_reset_frame m=g_fsp_size_frames[depth];
+    memset(&g_fsp_size_frames[depth],0,sizeof g_fsp_size_frames[depth]);
+    if(!m.mode||g_fsp_tls_folder_idx<0||g_fsp_tls_folder_idx>=LD_FSP_MAX_FOLDERS||
+       g_fsp_folders[g_fsp_tls_folder_idx].folder_id!=m.id)return;
+    uintptr_t strat=0;
+    if(ld_fsp_size_root(c,&strat)!=m.mode||ld_fsp_obj_cid(strat)!=m.cid)return;
+    static unsigned seen[2];
+    unsigned report=__atomic_fetch_add(&seen[m.mode-1],1u,__ATOMIC_RELAXED)<2u;
+    double before=0,after=0;
+    if(report)ld_read_heap(strat+g_fls_piw_off,&before,8);
+    int applied=0;
+    if(m.mode==2)applied=ld_fls_reset_apply_target(strat,c->x[28],(uint32_t)c->x[22],m.sx,m.sy);
+    else {
+        double fw,fh,ph,pv;
+        if(!ld_fls_reset_geometry(strat,&fw,&fh,&ph,&pv))return;
+        ld_fls_sync_ten_icon_inset(strat,c->x[28],(uint32_t)c->x[22],m.cid,m.sx,m.sy,fw,fh,ph,pv,1);
+    }
+    if(report&&ld_read_heap(strat+g_fls_piw_off,&after,8))
+        ld_blog("folder swipe size reset %s %dx%d width %.2f->%.2f applied=%d",
+            m.mode==2?"threshold-target":"live",m.sx,m.sy,before,after,
+            applied||fabs(before-after)>.05);
+}
+LD_WS_PRE_POST_OBSERVER_GC_SAFE(repl_fsp_size_reset,ld_fsp_pre_size_reset,ld_fsp_post_size_reset,g_orig_fsp_size_reset)
+static void ld_fsp_size_reset_install(const struct native_api *api,const ld_lib_info *lib)
+{
+    if(g_orig_fsp_size_reset||!g_fls_ready||g_fls_strat_off!=0x1a3||g_fls_fw_off!=0xf||
+       g_fls_fh_off!=0x17||g_fls_pv_off!=0x2f||g_fls_ph_off!=0x37||g_fls_list_off!=0x4b||
+       g_fls_piw_off!=0x4f||g_fls_pih_off!=0x57)return;
+    static const struct {uintptr_t va;size_t n;unsigned char sha[32];} attested[]={
+        {0x97f360,108,{0x44,0x69,0x1b,0x75,0xbf,0x62,0xf6,0x23,0x5c,0xf9,0x37,0xa9,0xe0,0x3a,0xc2,0x66,0xd0,0xca,0x7f,0x7c,0xc7,0x0a,0x1e,0x6b,0x69,0x6d,0x46,0x96,0x99,0x5f,0x7f,0x6a}},
+        {0x9c8a10,280,{0xe5,0xf6,0x19,0xbc,0xa6,0x4a,0x89,0xd0,0xe9,0x35,0xa2,0x52,0xb8,0x20,0xcc,0x69,0x42,0x8e,0xfa,0x3a,0xda,0x7f,0x5c,0xd5,0xe4,0x2b,0x5d,0x28,0x87,0x90,0x04,0x53}},
+        {0x97f2b0,176,{0xfe,0xc4,0x05,0x63,0x7a,0xd1,0x8c,0xd2,0x7e,0x6c,0x95,0xf0,0xc8,0x04,0x4e,0x0b,0xe2,0x0e,0xa1,0xb3,0x3a,0x6a,0x87,0xa8,0x8a,0x8d,0x93,0xe8,0x62,0x15,0x91,0x3a}},
+        {0x97f280,48,{0x32,0x45,0x40,0xa8,0x60,0x60,0xa5,0xdf,0x9e,0x0c,0x7e,0x69,0x94,0x1c,0xb8,0x8a,0x93,0xf3,0xff,0x12,0x3b,0x19,0x7c,0xdf,0x0f,0x4d,0xb3,0xa4,0x76,0xb5,0x46,0xfc}},
+        {0x97ef88,760,{0xe6,0xb9,0x68,0xaf,0xd7,0x0b,0x30,0xa6,0x71,0x15,0x9e,0xb8,0x83,0x34,0x11,0xb2,0xb2,0x25,0x39,0x90,0x3a,0xe4,0x77,0x0b,0xde,0x81,0xd6,0xb2,0xb8,0x05,0x18,0x8f}},
+        {0x9c8b28,920,{0xec,0xb3,0x24,0x27,0xb3,0x78,0x89,0x99,0x04,0x2c,0xdc,0xf3,0xbd,0xf6,0x8f,0x1b,0xad,0x34,0x6b,0x4b,0xb0,0xf5,0x69,0xf0,0x4a,0xcb,0x40,0xaf,0xcf,0x09,0x92,0xa9}},
+        {0x9c8008,156,{0xe6,0x04,0xd5,0xc7,0x30,0xcd,0x8b,0xac,0x52,0x11,0xd1,0xe5,0x1f,0x95,0x0f,0xe3,0xb6,0x9e,0xf4,0x6c,0x27,0xc6,0xd3,0xa7,0x4c,0xb6,0x81,0xb5,0x24,0x47,0xad,0x26}},
+        {0x191fd0c,1304,{0x20,0x23,0x3a,0xf3,0xf6,0xbe,0x19,0x19,0x4f,0x74,0xa3,0xa0,0x39,0xce,0xf9,0x9b,0xa8,0xab,0xb1,0xda,0x9e,0xbe,0x39,0x59,0xe0,0xb5,0x2a,0x9c,0x55,0xef,0x52,0xd9}},
+    };
+    uintptr_t rt[sizeof attested/sizeof *attested];
+    for(size_t i=0;i<sizeof attested/sizeof *attested;i++){
+        if(!ld_vaddr_to_runtime(lib,attested[i].va,&rt[i])||!executable_range(rt[i],attested[i].n)){
+            ld_blog("folder swipe size reset: missing exact target va=%#lx",(unsigned long)attested[i].va);return;
+        }
+        struct ld_sha256 sha;unsigned char digest[32];ld_sha256_init(&sha);
+        ld_sha256_update(&sha,(const void*)rt[i],attested[i].n);ld_sha256_final(&sha,digest);
+        if(memcmp(digest,attested[i].sha,32)){
+            ld_blog("folder swipe size reset: exact body mismatch va=%#lx",(unsigned long)attested[i].va);return;
+        }
+    }
+    g_fsp_size_update_ret=rt[1]+0x108;g_fsp_size_ctor_ret=rt[2]+0xa0;
+    g_fsp_size_wrap_ret=rt[3]+0x20;g_fsp_size_factory_direct_ret=rt[4]+0x2e8;
+    g_fsp_size_factory_lo=rt[4];g_fsp_size_factory_hi=rt[4]+0x2f8;
+    g_fsp_size_threshold_ret=rt[5]+0x378;g_fsp_size_run_ret=rt[6]+0x98;
+    if(ld_hook_site_safe(rt[0],"fsp_size_reset")&&api->hook((void*)rt[0],(void*)repl_fsp_size_reset,&g_orig_fsp_size_reset)==0&&g_orig_fsp_size_reset){
+        ld_pin_code_pages_soft(rt[0],16u);ld_blog("folder_swipe_page: native preview size rebuild sync installed");
     }
 }
 
@@ -1109,6 +1243,7 @@ static void ld_folder_swipe_page_install(const struct native_api *api, const ld_
         g_fsp_sites.resolved = 1;
     }
 
+    ld_fsp_size_reset_install(api,lib);
     const uintptr_t *fns = g_fsp_sites.fns;
     struct { uintptr_t fn; void *repl; void **orig; int required; } hooks[] = {
         { fns[0],  (void *)repl_fsp_run_load,           &g_orig_fsp_run_load,           1 },

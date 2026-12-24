@@ -12,8 +12,12 @@ static uint64_t ld_fsp_now_ms(void)
 
 static void ld_fsp_arm_clip(int64_t folder_id)
 {
+    uint64_t now=ld_fsp_now_ms();
     __atomic_store_n(&g_fsp_clip_folder_id, folder_id, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_fsp_clip_until_ms, ld_fsp_now_ms() + 1200u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_fsp_clip_until_ms, now + 1200u, __ATOMIC_RELEASE);
+#ifdef LD_PREVIEW_MOTION_TRACKING
+    ld_preview_motion_track(folder_id,now);
+#endif
 }
 
 __attribute__((used)) static void ld_fsp_pre_stack_paint(struct ld_ws_ctx *c)

@@ -12,7 +12,17 @@ static void ld_blog(const char *fmt, ...) { (void)fmt; }
 static struct ld_grid_conf g_home_options;
 static unsigned g_ld_conf_inotify_active, g_ld_conf_inotify_gen, g_dock_size_dirty;
 static int g_icon_glass_radius_installed;
+#include <time.h>
+static int64_t test_monotonic_ns;
+static int render_test_clock(clockid_t clk, struct timespec *ts) {
+    if (clk != CLOCK_MONOTONIC || !test_monotonic_ns) return clock_gettime(clk, ts);
+    ts->tv_sec = (time_t)(test_monotonic_ns / 1000000000LL);
+    ts->tv_nsec = (long)(test_monotonic_ns % 1000000000LL);
+    return 0;
+}
+#define clock_gettime render_test_clock
 #include "prismal_glass.h"
+#undef clock_gettime
 
 static float read_f32(const uint8_t *buf, size_t off) {
     float v = 0.0f;
@@ -65,20 +75,16 @@ static uint8_t fade_render_fixture(void *self, const void *ctx, const void *enti
     (void)entity;
     assert(g_tls_is_small_icon);
     if (fade_enabled_expected) {
-        float expected_scale = fade_nested_depth ? 0.6f : 0.8f;
         float expected_tx = fade_nested_depth ? 25.0f : 100.0f;
-        assert(fabsf(g_tls_icon_scale - expected_scale) < 1e-5f);
         assert(g_tls_entity_tx == expected_tx);
         if (!fade_nested_depth) {
             fade_nested_depth++;
             assert(repl_glass_contents_render(self, ctx, fade_inner_matrix, pass));
             fade_nested_depth--;
-            assert(fabsf(g_tls_icon_scale - expected_scale) < 1e-5f);
             assert(g_tls_entity_tx == expected_tx);
         }
     } else {
         assert(g_tls_entity_tx == 0.0f && g_tls_entity_ty == 0.0f);
-        assert(g_tls_icon_scale == 1.0f);
     }
     memset(draw_ubo, 0, sizeof draw_ubo);
     ld_write_vec2(draw_ubo, 0x00u, 17.0f, 19.0f);
@@ -111,16 +117,13 @@ static void test_fade_work_is_scoped(void) {
         o.icon_return_fade = enabled;
         fade_enabled_expected = enabled;
         ld_prismal_publish_scoped_opts(&o, NULL);
-        g_tls_icon_scale = 0.9f;
         g_tls_entity_tx = 9.0f; g_tls_entity_ty = 10.0f;
         g_tls_ubo_orig_ox = 11.0f; g_tls_ubo_orig_oy = 12.0f;
         /* Keep the old fade detector disarmed; this tests state computation,
          * not a synthetic animation or changed visual calibration. */
         g_tls_fade_armed_until_ns = 0;
-        g_tls_close_fade_start_ns = 0;
         for (int i = 0; i < LD_ICON_FADE_MAX; ++i) g_tls_icon_fades[i].active = 0;
         assert(repl_glass_contents_render(contents, NULL, matrix, NULL));
-        assert(fabsf(g_tls_icon_scale - 0.9f) < 1e-5f);
         assert(g_tls_entity_tx == 9.0f && g_tls_entity_ty == 10.0f);
         assert(g_tls_ubo_orig_ox == 11.0f && g_tls_ubo_orig_oy == 12.0f);
     }
@@ -226,7 +229,143 @@ static void test_icon_sampling_quality(void) {
     ld_glass_sampling_publish(0, 1, 1.0);
 }
 
+/* Actual render entry: driver reuses one pass address over multiple draws.
+ * Static workspace zoom during an opening flight is not a home-return signal. */
+static uint8_t sample_reused_pass(void *self,const void *ctx,const void *entity,void *pass) {
+    (void)self;(void)ctx;(void)entity;(void)pass;
+    memset(draw_ubo, 0, sizeof draw_ubo);
+    ld_write_vec2(draw_ubo,0x00u,17,19);
+    ld_write_vec3(draw_ubo,0x10u,160,160,30);
+    ld_write_f32(draw_ubo,0x7cu,0.75f);
+    bind_test_ubo();
+    return 1;
+}
+static void test_reused_pass_and_app_open(void) {
+    _Alignas(16) uint8_t contents[0x200] = {0};
+    _Alignas(16) float matrix[16] = {0.8f,0,0,0, 0,0.8f,0,0, 0,0,1,0, 100,200,0,1};
+    int pass, next;
+    ld_write_vec2(contents,0x1c8u,160,160);
+    ld_write_vec4(contents,0x1d8u,0,0,60,60);
+    struct ld_prismal_options o;
+    ld_prismal_options_defaults(&o);
+    o.icon_return_fade=1;
+    ld_prismal_publish_scoped_opts(&o,NULL);
+    g_prismal_glass_active=1;
+    g_orig_glass_contents_render=sample_reused_pass;
+    g_fn_devbuf_get_contents=map_ubo;
+    g_orig_bind_ubo=bind_ok;
+    test_monotonic_ns=1000000000;
+    assert(repl_glass_contents_render(contents,NULL,matrix,&pass));
+    assert(g_tls_fade_frame_ns==test_monotonic_ns);
+    test_monotonic_ns+=16700000; /* next 60 Hz frame; exactly same address */
+    assert(repl_glass_contents_render(contents,NULL,matrix,&pass));
+    assert(g_tls_fade_frame_ns==test_monotonic_ns);
+    assert(!g_prismal_in_motion); /* do not change pass-based downsampling */
+    /* A single fallback already started at this screen position: its age
+     * must progress even if all subsequent frames share the pass address. */
+    g_tls_icon_fades[0]=(struct ld_icon_fade){117.0f,219.0f,test_monotonic_ns,1};
+    test_monotonic_ns+=60000000;
+    assert(repl_glass_contents_render(contents,NULL,matrix,&pass));
+    assert(fabsf(read_f32(draw_ubo,0x7cu)-0.375f)<1e-5f);
+    test_monotonic_ns+=60000000;
+    assert(repl_glass_contents_render(contents,NULL,matrix,&pass));
+    assert(read_f32(draw_ubo,0x7cu)==0.75f);
+    test_monotonic_ns+=300000000; /* genuinely new pass + workspace zoom on launch */
+    assert(repl_glass_contents_render(contents,NULL,matrix,&next));
+    assert(read_f32(draw_ubo,0x7cu)==0.75f);
+    test_monotonic_ns=0;
+}
+static void test_icon_outline_pad_independent(void) {
+    struct ld_prismal_options o;
+    struct ld_prismal_baked_ubo b;
+    ld_prismal_options_defaults(&o);
+    o.outer_shadow_enabled=0; o.icon_outer_shadow_enabled=0;
+    o.backlit_enabled=0; o.icon_backlit_enabled=1;
+    o.backlit_strength=.5; o.backlit_width=1.5;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(fabsf(b.icon_shadow_pad_dp-3.5f)<1e-5f);
+    assert(read_f32(b.tail_icon,0x60u)==4.5f);
+    assert(read_f32(b.tail_icon,0x64u)==.5f);
+    assert(b.pad_dp==0);
+    o.backlit_enabled=1; o.icon_backlit_enabled=0;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(b.icon_shadow_pad_dp==0 && fabsf(b.pad_dp-3.5f)<1e-5f);
+    o.icon_backlit_enabled=-1;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(fabsf(b.icon_shadow_pad_dp-3.5f)<1e-5f);
+    o.icon_outer_shadow_enabled=1; o.outer_shadow_a=128; o.outer_shadow_radius=4;
+    o.outer_shadow_offset_y=-2; o.outer_shadow_light_follow=.75; o.icon_backlit_enabled=0;
+    float sh=4.f*(2.f+.42f*.75f)+2.f+2.f;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(fabsf(b.icon_shadow_pad_dp-sh)<1e-5f);
+    o.icon_backlit_enabled=1; o.backlit_width=20;
+    ld_prismal_bake_ubo(&b,&o,3.f);
+    assert(fabsf(b.icon_shadow_pad_dp-22.f)<1e-5f);
+}
+
+/* The engine shares a ShaderFunctionVK across asynchronous and
+ * synchronous pipeline creation. The native module must remain substituted
+ * for the complete original Create and return to stock exactly once. */
+static _Alignas(8) uint8_t pipe_fn[0x60],pipe_desc[2][0x100],pipe_node[2][0x40];
+static pthread_mutex_t pipe_test_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pipe_test_cv=PTHREAD_COND_INITIALIZER;
+static int pipe_entered[2],pipe_release[2];
+static uint64_t pipe_read_module(void){uint64_t v;memcpy(&v,pipe_fn+0x48,8);return v;}
+static void pipe_write64(void *p,unsigned offset,uint64_t v){memcpy((uint8_t*)p+offset,&v,8);}
+static void *pipe_original(void *sret,const void *desc,const void *dev,const void *lib,int64_t category,const void *sampler){
+    (void)desc;(void)dev;(void)lib;(void)sampler;
+    unsigned n=(unsigned)category;
+    pthread_mutex_lock(&pipe_test_lock);
+    assert(pipe_read_module()==0xCAFEu);
+    pipe_entered[n]=1;pthread_cond_broadcast(&pipe_test_cv);
+    while(!pipe_release[n])pthread_cond_wait(&pipe_test_cv,&pipe_test_lock);
+    /* A concurrent restoration must not replace the live custom module. */
+    assert(pipe_read_module()==0xCAFEu);
+    pthread_mutex_unlock(&pipe_test_lock);
+    return sret;
+}
+static void *pipe_worker(void *arg){
+    unsigned n=(unsigned)(uintptr_t)arg;
+    return repl_pipeline_vk_create(NULL,pipe_desc[n],NULL,NULL,n,NULL);
+}
+static void test_pipeline_shared_module_serialization(void){
+    memset(pipe_fn,0,sizeof pipe_fn);memset(pipe_desc,0,sizeof pipe_desc);memset(pipe_node,0,sizeof pipe_node);
+    static const char name[]="mi_glass_v13_f16";
+    pipe_fn[0x10]=(sizeof name-1)*2;memcpy(pipe_fn+0x11,name,sizeof name);
+    pipe_write64(pipe_fn,0x30,0x1234);pipe_write64(pipe_fn,0x48,0xBEEFu);
+    for(unsigned i=0;i<2;i++){
+        pipe_write64(pipe_desc[i],0x30,(uintptr_t)pipe_node[i]);
+        pipe_write64(pipe_node[i],0x28,(uintptr_t)pipe_fn);
+        ld_write_u32(pipe_node[i],0x20,2);
+        pipe_desc[i][0x74]=pipe_desc[i][0x84]=pipe_desc[i][0x94]=1;
+    }
+    g_prismal_vk_module=0xCAFEu;g_prismal_vk_device=0x1234;
+    g_orig_pipeline_vk_create=pipe_original;g_prismal_glass_active=1;
+    pthread_t a,b;
+    assert(!pthread_create(&a,NULL,pipe_worker,(void*)0));
+    pthread_mutex_lock(&pipe_test_lock);
+    while(!pipe_entered[0])pthread_cond_wait(&pipe_test_cv,&pipe_test_lock);
+    pthread_mutex_unlock(&pipe_test_lock);
+    assert(!pthread_create(&b,NULL,pipe_worker,(void*)1));
+    struct timespec until;clock_gettime(CLOCK_REALTIME,&until);
+    until.tv_nsec+=200000000;
+    if(until.tv_nsec>=1000000000){until.tv_sec++;until.tv_nsec-=1000000000;}
+    pthread_mutex_lock(&pipe_test_lock);
+    while(!pipe_entered[1]&&pthread_cond_timedwait(&pipe_test_cv,&pipe_test_lock,&until)==0){}
+    /* With the intended serialization B cannot enter until A restored. */
+    assert(!pipe_entered[1]);
+    pipe_release[0]=1;pthread_cond_broadcast(&pipe_test_cv);pthread_mutex_unlock(&pipe_test_lock);
+    assert(!pthread_join(a,NULL));
+    pthread_mutex_lock(&pipe_test_lock);while(!pipe_entered[1])pthread_cond_wait(&pipe_test_cv,&pipe_test_lock);
+    pipe_release[1]=1;pthread_cond_broadcast(&pipe_test_cv);pthread_mutex_unlock(&pipe_test_lock);
+    assert(!pthread_join(b,NULL));
+    assert(pipe_read_module()==0xBEEFu);
+    for(unsigned i=0;i<2;i++)assert(pipe_desc[i][0x74]==1&&pipe_desc[i][0x84]==1&&pipe_desc[i][0x94]==1);
+    g_prismal_vk_module=g_prismal_vk_device=0;
+    g_prismal_glass_active=0;g_orig_pipeline_vk_create=NULL;
+}
 int main(void) {
+    test_reused_pass_and_app_open();
     test_popup_compose_isolation();
     test_icon_sampling_quality();
     assert(ld_sampling_capability(0, 0, 0) == LD_SAMPLING_NOT_CHECKED);
@@ -330,8 +469,10 @@ int main(void) {
     (void)ld_prismal_inotify_reload_cb;
     (void)ld_prismal_glass_install;
     (void)ld_prismal_current_blur_px;
+    test_icon_outline_pad_independent();
     test_fade_work_is_scoped();
     test_reload_during_render();
+    test_pipeline_shared_module_serialization();
     puts("PASS prismal_glass_test");
     return 0;
 }

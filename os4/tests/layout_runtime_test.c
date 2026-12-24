@@ -323,6 +323,57 @@ int main(void) {
    assert(ld_heap_i64(cell,0xb)==i%8 && ld_heap_i64(cell,0x13)==i/8);
   }
  }
+ /* CI265 rotation had 24 live roots and a known 25th 4x2 widget temporarily
+  * absent. A proven subset must not run the stock four-column transform. */
+ {
+  g_grid_cols=8;g_grid_rows=4;g_ws_is_laptop_mode=0;g_loaded_ws_known=1;g_loaded_is_ws=0;
+  g_initial_restore=g_initial_restore_mask=0;g_layout_hooks_ready=1;
+  g_runtime_columns=4;g_runtime_rows=8;g_runtime_direction=g_rotation_direction=1;
+  g_layout_startup_rejected[LD_SLOT_NORMAL_HOME]=0;
+  struct ld_layout_memory full={.columns=8,.rows=4,.active_direction=0,.count={25,25}};
+  c.x[3]=4;c.x[5]=8;
+  integer(obj[0],7,8);integer(obj[0],15,4);
+  word(obj[2],11,2);word(obj[8],11,48);
+  for(int i=0;i<25;i++) {
+   /* Widget on page 1, with 24 visible 1x1 siblings. */
+   struct ld_layout_item a={102+i,1,i%8,i/8,1,1},b={102+i,1,i%4,i/4,1,1};
+   if(i>=16 && i<24){a.x=(i-16)%4;a.y=2+(i-16)/4;}
+   if(i==24){a=(struct ld_layout_item){126,1,4,2,4,2};b=(struct ld_layout_item){126,1,0,6,4,2};}
+   full.items[0][i]=a;full.items[1][i]=b;
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   word(obj[10],15+i*4,(uint32_t)cell);word(cell,7,(uint32_t)model);
+   integer(cell,0xb,a.x);integer(cell,0x13,a.y);integer(model,7,a.id);
+   integer(model,0x1f,a.sx);integer(model,0x27,a.sy);
+   integer(model,0x2f,1);integer(model,0x37,a.x);integer(model,0x3f,a.y);integer(model,0x47,-100);
+  }
+  /* Missing widget isn't in the live list. Don't invent it or move pages. */
+  assert(ld_layout_memory_valid(&full));assert(ld_layout_save(LD_LAYOUT_FILE,&full));
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(g_restore_ready && g_process_mid_next==(void*)g_process_resume);
+  struct ld_layout_memory retained;
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained));
+  assert(retained.active_direction==1 && retained.count[0]==25 && retained.count[1]==25);
+  assert(!memcmp(retained.items,full.items,sizeof full.items));
+  for(int i=0;i<24;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   assert(ld_heap_i64(cell,0xb)==full.items[1][i].x && ld_heap_i64(cell,0x13)==full.items[1][i].y);
+   assert(ld_heap_i64(model,0x37)==full.items[1][i].x && ld_heap_i64(model,0x3f)==full.items[1][i].y);
+   assert(ld_heap_i64(model,0x2f)==1);
+  }
+  /* Rotate back while the same widget is still detached. Its remembered
+   * geometry and every page remain intact rather than shrinking to 24 IDs. */
+  integer(obj[0],7,4);integer(obj[0],15,8);c.x[3]=8;c.x[5]=4;
+  g_runtime_columns=8;g_runtime_rows=4;g_runtime_direction=g_rotation_direction=0;
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(g_restore_ready&&g_process_mid_next==(void*)g_process_resume);
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.active_direction==0);
+  assert(retained.count[0]==25&&retained.count[1]==25&&!memcmp(retained.items,full.items,sizeof full.items));
+  for(int i=0;i<24;i++){
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   assert(ld_heap_i64(cell,0xb)==full.items[0][i].x&&ld_heap_i64(cell,0x13)==full.items[0][i].y);
+   assert(ld_heap_i64(model,0x37)==full.items[0][i].x&&ld_heap_i64(model,0x3f)==full.items[0][i].y);
+  }
+ }
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  (void)g_orig_orientation; (void)g_layout_mid_ready;
  free(heap);

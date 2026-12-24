@@ -59,6 +59,52 @@ static int ld_layout_write_verified(const uintptr_t *cells, const uintptr_t *mod
     return 1;
 }
 
+/* A rotating HOME can temporarily omit a wide widget from the occupied-cell
+ * list. Do not re-plan the survivors (which would consume the widget's slot),
+ * nor synthesize a cell for the detached widget. A complete, identical-ID,
+ * same-page, two-direction profile is the only admissible placement source. */
+static int ld_layout_rotation_subset(const struct ld_layout_memory *memory,
+        const struct ld_layout_item *source, size_t count, int direction,
+        int oldcols, int oldrows, int cols, int rows, struct ld_layout_item *target)
+{
+    if (direction < 0 || direction > 1 || !count ||
+        memory->columns == memory->rows || memory->active_direction != 1-direction ||
+        cols != (direction ? memory->rows : memory->columns) ||
+        rows != (direction ? memory->columns : memory->rows) ||
+        oldcols != rows || oldrows != cols ||
+        !ld_layout_memory_valid(memory)) return 0;
+    size_t full_count = memory->count[direction];
+    if (count >= full_count || full_count != memory->count[1-direction]) return 0;
+    const struct ld_layout_item *old = memory->items[1-direction];
+    const struct ld_layout_item *want = memory->items[direction];
+    for (size_t k=0;k<count;k++) target[k].id=-1;
+    for (size_t i=0; i<full_count; i++) {
+        size_t j=0; while(j<full_count && want[j].id!=old[i].id) j++;
+        if(j==full_count || old[i].screen!=want[j].screen ||
+           old[i].sx!=want[j].sx || old[i].sy!=want[j].sy) return 0;
+        size_t k=0; while(k<count && source[k].id!=old[i].id) k++;
+        if(k == count) {
+            /* Restrict missing-ID tolerance to a multi-cell rectangle which
+             * cannot stay at its remembered position across rotation. Test
+             * either direction so a still-detached widget can rotate back. */
+            if((old[i].sx==1 && old[i].sy==1) ||
+               (ld_layout_bounds(&old[i],cols,rows) && ld_layout_bounds(&want[j],oldcols,oldrows))) return 0;
+            size_t p=0; while(p<count && source[p].screen!=old[i].screen) p++;
+            if(p==count) return 0; /* An entire missing page is not evidence. */
+            continue;
+        }
+        const struct ld_layout_item *live=&source[k];
+        if(live->screen!=old[i].screen || live->sx!=old[i].sx || live->sy!=old[i].sy ||
+           !((live->x==old[i].x && live->y==old[i].y) ||
+             (live->x==want[j].x && live->y==want[j].y))) return 0;
+        target[k]=want[j];
+    }
+    /* Each actual live ID must be present exactly once in the full profile.
+     * Target validity for the full profile above reserves missing rectangles. */
+    for(size_t k=0;k<count;k++) if(target[k].id!=source[k].id) return 0;
+    return ld_layout_valid(target,count,cols,rows);
+}
+
 __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context *c)
 {
     uintptr_t receiver = c->x[1];
@@ -226,15 +272,47 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     struct ld_layout_memory *memory=calloc(1,sizeof *memory);
     if(!memory) goto done;
     pthread_mutex_lock(&g_layout_io_lock);
-    if (ld_layout_startup_rejected_locked(slot)) {
-        pthread_mutex_unlock(&g_layout_io_lock);
-        ld_blog("layout restore skipped: startup batch incomplete slot=%d",slot);
-        free(memory);
-        goto done;
-    }
+    int startup_rejected=ld_layout_startup_rejected_locked(slot);
     int known=ld_layout_load(layout_file,memory) &&
               memory->columns==g_grid_cols && memory->rows==g_grid_rows;
     if(known && !ld_layout_items_cover(memory,source,count)) {
+        int actual_rotation = !initial && !square &&
+            g_rotation_direction==direction && g_runtime_direction==direction &&
+            g_runtime_columns==cols && g_runtime_rows==rows && oldcols==rows && oldrows==cols;
+        if(slot==LD_SLOT_NORMAL_HOME && actual_rotation &&
+           ld_layout_rotation_subset(memory,source,count,direction,oldcols,oldrows,cols,rows,target)) {
+            unsigned cell_cid=ld_layout_object_cid(cells[0]);
+            int verified=cell_cid!=0;
+            for(size_t i=0;verified && i<count;i++) {
+                verified=ld_layout_object_cid(cells[i])==cell_cid && ld_layout_object_cid(models[i])!=0 &&
+                    !ld_dart_is_ro_addr(cells[i]) && !ld_dart_is_ro_addr(models[i]);
+            }
+            if(verified && ld_layout_write_verified(cells,models,source,count)) {
+                ld_layout_write_items(cells,models,target,count);
+                size_t missing=memory->count[direction]-count;
+                memory->active_direction=direction; /* retain both complete arrays */
+                if(ld_layout_write_verified(cells,models,target,count) && ld_layout_save(layout_file,memory)) {
+                    ld_layout_invalidate_pending_locked(slot);
+                    pthread_mutex_unlock(&g_layout_io_lock);
+                    free(memory);
+                    g_restore_ready=1;
+                    ld_blog("layout rotation subset restored live=%zu reserved=%zu to %dx%d; vendor occupancy continuation",
+                            count,missing,cols,rows);
+                    goto done;
+                }
+                memory->active_direction=1-direction;
+                ld_layout_write_items(cells,models,source,count);
+                ld_blog("layout rotation subset rolled back: readback or save failed");
+            }
+        }
+        /* If the evidence is insufficient, do not invent missing items or
+         * suppress arbitrary future user edits. Preserve the last good image
+         * before vendor fallback as we do for the stock cold-reflow case. */
+        if(slot==LD_SLOT_NORMAL_HOME && actual_rotation) {
+            int preserved=ld_layout_preserve_recovery_checkpoint(layout_file,memory);
+            if(preserved<0) ld_layout_quarantine_slot_locked(slot);
+            ld_blog("layout partial rotation checkpoint=%d slot=%d",preserved,slot);
+        }
         static unsigned g_missing_runtime_trace_count;
         ld_blog("layout restore skipped: runtime batch missing remembered IDs slot=%d live=%zu active=%d counts=%u/%u",
                 slot,count,memory->active_direction,memory->count[0],memory->count[1]);
@@ -249,6 +327,15 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
             }
         }
         pthread_mutex_unlock(&g_layout_io_lock);
+        free(memory);
+        goto done;
+    }
+    /* A verified runtime subset may preserve a quarantined complete image,
+     * but cannot clear startup quarantine. Full startup load remains the only
+     * authority to permit previously rejected startup save callbacks. */
+    if(startup_rejected) {
+        pthread_mutex_unlock(&g_layout_io_lock);
+        ld_blog("layout restore skipped: startup batch incomplete slot=%d",slot);
         free(memory);
         goto done;
     }

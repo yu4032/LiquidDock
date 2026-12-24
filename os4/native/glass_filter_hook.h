@@ -13,6 +13,8 @@ static void *g_orig_glass_shared __attribute__((used));
 static int g_glass_shared_scope_ready;
 #endif
 static uintptr_t g_glass_vt_expect;
+static uintptr_t g_preview_scene_shared_entry __attribute__((unused));
+static int g_preview_scene_native_size_ready __attribute__((unused));
 static uintptr_t g_glass_eng_base;
 static int g_ld_glass_sampling_path_ready __attribute__((used));
 
@@ -56,6 +58,31 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     if (vt != expect) return LD_GLASS_ACQUIRE_NATIVE;
     int prismal_active = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
     int raw_scope = ld_glass_filter_scope_lookup((uintptr_t)obj);
+#ifdef LD_GSE_ICON_IDENTITY
+    if(g_ld_gse_draw_kind&&g_ld_gse_draw_kind->known&&g_ld_gse_draw_kind->kind==LD_GLASS_KIND_SMALL_ICON){
+        int bg=ld_icon_bg_owner_get((uintptr_t)obj);
+        int other_scope=raw_scope==LD_GLASS_SCOPE_POPUP||raw_scope==LD_GLASS_SCOPE_LARGE_FOLDER||raw_scope==LD_GLASS_SCOPE_DOCK||raw_scope==LD_GLASS_SCOPE_RECENTS;
+        if(bg!=1||other_scope){
+            g_ld_gse_draw_kind->icon_identity=-1;
+            if(g_home_options.debug_logging){
+                unsigned reasons=bg==0?LD_ICON_OWNER_MISSING:bg!=1?LD_ICON_OWNER_CONFLICT:0u;
+                if(other_scope)reasons|=LD_ICON_OWNER_SCOPE;
+                g_ld_gse_draw_kind->icon_identity_reasons|=reasons;
+            }
+        }else if(g_ld_gse_draw_kind->icon_identity==0)g_ld_gse_draw_kind->icon_identity=1;
+    }
+#endif
+#ifdef LD_ICON_SF_RENDERER_H
+    if (g_ld_gse_draw_kind && g_ld_gse_draw_kind->rf_match) {
+        /* Scope 0 by geometry alone is never an ordinary-icon identity.
+         * The verified clone metadata path is permitted. Any contradictory
+         * filter observation invalidates the entire current draw. */
+        if (!ld_glass_filter_is_icon((uintptr_t)obj,raw_scope))
+            g_ld_gse_draw_kind->rf_identity=-1;
+        else if (g_ld_gse_draw_kind->rf_identity==0)
+            g_ld_gse_draw_kind->rf_identity=1;
+    }
+#endif
     int scope = raw_scope;
     uint8_t window_blur;
     memcpy(&window_blur, (const uint8_t *)obj + 0x38u, sizeof window_blur);
@@ -63,7 +90,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     ld_gse_set_filter_popup(scope == LD_GLASS_SCOPE_POPUP);
     if (scope == LD_GLASS_SCOPE_GLOBAL)
         scope = ld_prismal_scope_for_kind(g_ld_gse_tls_kind);
-    if (g_home_options.debug_logging && scope == LD_GLASS_SCOPE_LARGE_FOLDER) {
+    if ((g_home_options.debug_logging || ld_gse_preview_active()) && scope == LD_GLASS_SCOPE_LARGE_FOLDER) {
         int32_t rate, group;
         memcpy(&rate, (const uint8_t *)obj + 0x34u, sizeof rate);
         memcpy(&group, (const uint8_t *)obj + 0x12cu, sizeof group);
@@ -145,6 +172,31 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
     if (filter && (g_home_options.soft_glass_enabled ||
                    __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) {
         mode = ld_glass_apply_obj_with_policy(filter, 0, sampling);
+#ifdef LD_PREVIEW_DIAG_H
+        /* Observe producer-side Acquire even outside DrawHyperMaterial.
+         * Its caller offset is raw evidence, not an inferred folder model ID. */
+        int64_t owner=0;
+        if (__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
+            ((owner=ld_preview_owner_get((uintptr_t)filter))>0 || mode==LD_GLASS_ACQUIRE_FOLDER)) {
+            static unsigned preview_acquires;
+            if (__atomic_load_n(&preview_acquires,__ATOMIC_RELAXED)<128u) {
+                int32_t group = 0, rate = 0;
+                memcpy(&group, (const uint8_t *)filter + 0x12cu, sizeof group);
+                memcpy(&rate, (const uint8_t *)filter + 0x34u, sizeof rate);
+                uintptr_t lr = (uintptr_t)__builtin_return_address(0);
+                uintptr_t off = g_glass_eng_base && lr >= g_glass_eng_base &&
+                    lr - g_glass_eng_base < 0x4000000u ? lr - g_glass_eng_base : 0;
+                int scope=ld_glass_filter_scope_lookup((uintptr_t)filter);
+                struct ld_preview_diag_sample sample={.id=group,.index=(int64_t)off,
+                    .sx=scope,.sy=rate,.status=LD_PREVIEW_OK,.values={(uint64_t)owner}};
+                static __thread struct ld_preview_diag_seen seen[LD_PREVIEW_DIAG_SEEN_MAX];
+                if (ld_preview_diag_new_sample(seen,&sample) &&
+                    ld_preview_diag_claim(&preview_acquires,1,128))
+                    LD_PREVIEW_RECORD("preview diag folder-acquire scope=%d native_lr_off=0x%lx effective_rate=%d group=%d model_id=%lld",
+                         scope,(unsigned long)off,rate,group,(long long)owner);
+            }
+        }
+#endif
         static unsigned calls;
         unsigned n = __atomic_fetch_add(&calls, 1u, __ATOMIC_RELAXED);
         float orig_s0 = s0;
@@ -185,7 +237,7 @@ static void *ld_unwrap_glass_hook(void *filter, int depth)
  * Call the verified original with its own return storage, then propagate
  * only identity metadata; do not keep a borrowed pointer or retain a ref. */
 __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
-        const void *src, struct ld_cpp_shared_ptr *out)
+        const void *src, struct ld_cpp_shared_ptr *out, uintptr_t caller_lr)
 {
     register const void *x0_arg __asm__("x0") = src;
     register void *x8_ret __asm__("x8") = out;
@@ -209,6 +261,11 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
         ((uintptr_t)src & LD_FILTER_SCOPE_MASK) ||
         ((uintptr_t)out->ptr & LD_FILTER_SCOPE_MASK)) {
         ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
+        ld_icon_bg_owner_erase((uintptr_t)out->ptr);
+        ld_preview_owner_put((uintptr_t)out->ptr,0);
+#ifdef LD_PREVIEW_MOTION_NATIVE_H
+        ld_preview_clone_erase((uintptr_t)out->ptr);
+#endif
         return;
     }
     /* Both objects are live during this verified native copy call; avoid
@@ -217,8 +274,21 @@ __attribute__((used,noinline)) static void ld_glass_shared_scope_impl(
     memcpy(&dstvt,out->ptr,sizeof dstvt);
     if (!srcvt || srcvt!=dstvt) {
         ld_glass_filter_icon_clone_erase((uintptr_t)out->ptr);
+        ld_icon_bg_owner_erase((uintptr_t)out->ptr);
+        ld_preview_owner_put((uintptr_t)out->ptr,0);
+#ifdef LD_PREVIEW_MOTION_NATIVE_H
+        ld_preview_clone_erase((uintptr_t)out->ptr);
+#endif
         return;
     }
+    ld_preview_owner_copy((uintptr_t)src,(uintptr_t)out->ptr);
+    if(g_home_options.glass_enabled&&g_home_options.glass_icons)ld_icon_bg_owner_copy((uintptr_t)src,(uintptr_t)out->ptr);
+    else ld_icon_bg_owner_erase((uintptr_t)out->ptr);
+#ifdef LD_PREVIEW_MOTION_NATIVE_H
+    ld_preview_motion_clone_bind((uintptr_t)src,(uintptr_t)out->ptr,caller_lr,ld_preview_owner_get((uintptr_t)out->ptr));
+#else
+    (void)caller_lr;
+#endif
     if ((ld_glass_sampling_current() & (LD_SAMPLING_OVERRIDE_ENABLED|LD_SAMPLING_ICON_ENABLED))
             == (LD_SAMPLING_OVERRIDE_ENABLED|LD_SAMPLING_ICON_ENABLED))
         ld_glass_filter_scope_clone((uintptr_t)src,(uintptr_t)out->ptr);
@@ -236,6 +306,7 @@ __attribute__((naked,used)) static void ld_glass_shared_scope_hook(void)
 {
     __asm__ volatile(
         "mov x1, x8\n"
+        "mov x2, x30\n"
         "b ld_glass_shared_scope_impl\n");
 }
 
@@ -395,6 +466,16 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             int rc=api->hook((void *)shared_addr,(void *)ld_glass_shared_scope_hook,&g_orig_glass_shared);
             /* A returned trampoline is retained even on an uncertain result:
              * forward stock behavior, never publish metadata on failure. */
+            if(rc==0 && g_orig_glass_shared) {
+                __atomic_store_n(&g_preview_scene_shared_entry,shared_addr,__ATOMIC_RELEASE);
+                /* Optional old no-rect scene branch: exact FFI dispatcher
+                 * stores actual width/height as float2 at filter+0x10. */
+                static const uint32_t size_words[]={0xf9401808u,0xb4000248u,0x6e180420u,0x2f044401u,0xd2effe09u,0x6f07e7e2u,0x2ea0f824u,0x0e616803u,0x6ee0f842u,0x2ea4e465u,0x4e221c00u,0x4e080d22u,0x2ee51c64u,0x2ea3e425u,0x4ee23c00u,0x0ea12800u,0x2ee51c81u,0x2e611c60u,0xfd000900u,0xd65f03c0u};
+                uintptr_t sf=ld_he_resolve_sym_prefix(&eng,"_ZN5tonic13FfiDispatcherIN7flutter11ImageFilterEMS2_FvddEXadL_ZNS2_13setActualSizeEddEEE4Call");
+                uint32_t w[sizeof size_words/sizeof size_words[0]];
+                int size_ok=sf>=eng.text_start&&sf<=eng.text_end&&eng.text_end-sf>=sizeof w&&ld_read_heap(sf,w,sizeof w)&&!memcmp(w,size_words,sizeof w);
+                __atomic_store_n(&g_preview_scene_native_size_ready,size_ok,__ATOMIC_RELEASE);
+            }
             __atomic_store_n(&g_glass_shared_scope_ready,rc==0 && g_orig_glass_shared,__ATOMIC_RELEASE);
             ld_blog("glass shared scope hook result=%d ready=%d",rc,g_glass_shared_scope_ready);
         } else {

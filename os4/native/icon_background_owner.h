@@ -1,0 +1,87 @@
+#ifndef LD_ICON_BACKGROUND_OWNER_H
+#define LD_ICON_BACKGROUND_OWNER_H
+/* Exact 1383 owner witness. No Dart reference survives this observation.
+ * ShortcutIconWidget.buildDesktopIcon places only the animated glass
+ * background in Stack.children[0], and the actual icon in children[1]. */
+#include "preview_source.h"
+static uintptr_t g_icon_bg_entry __attribute__((unused)),g_icon_bg_outer_entry __attribute__((unused));
+static uintptr_t g_icon_bg_patch_a __attribute__((unused)),g_icon_bg_patch_b __attribute__((unused));
+static int g_icon_bg_creator_ready __attribute__((unused));
+enum ld_icon_bg_stage {LD_ICON_BG_STATE=1,LD_ICON_BG_DIRECT_NOT_VERIFIED,LD_ICON_BG_BUILDER,LD_ICON_BG_CLIP,
+    LD_ICON_BG_ANCESTORS,LD_ICON_BG_STACK,LD_ICON_BG_OK};
+struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];};
+static inline int ld_icon_bg_patch_words_ok(int installed,const uint32_t a[9],const uint32_t b[9]){
+    /* CI264 actual registered 9-word replacement of each original Obx
+     * allocation. Direct buildFolderGlass@147eb40 then branch to ClipRRect. */
+    const uint32_t expected_a[9]={0x91402764u,0xf947a884u,0x97e6721eu,0xf81f83a0u,0x14000005u,
+        0xd503201fu,0xd503201fu,0xd503201fu,0xd503201fu};
+    const uint32_t expected_b[9]={0x91402764u,0xf947a884u,0x97f24423u,0xf81f83a0u,0x14000005u,
+        0xd503201fu,0xd503201fu,0xd503201fu,0xd503201fu};
+    return installed&&a&&b&&!memcmp(a,expected_a,sizeof expected_a)&&!memcmp(b,expected_b,sizeof expected_b);
+}
+/* Only an early-workload gate, never positive identity. Reference is an
+ * attested maximum physical icon size; permit smaller logical/Dock/animated
+ * variants. Unknown reference retains the previous conservative bounds. */
+static inline int ld_icon_bg_size_candidate(double w,double h,double reference_px){
+    double hi=isfinite(reference_px)&&reference_px>8?fmin(512.,2.0*reference_px+8.):512.;
+    return isfinite(w)&&isfinite(h)&&w>=12&&h>=12&&w<=hi&&h<=hi&&fabs(w-h)<=fmin(w,h)*.2;
+}
+static inline int ld_icon_bg_closure(const struct ld_preview_heap *h,uintptr_t widget,uintptr_t entry){
+    uintptr_t closure=ld_preview_source_ref(h,widget,0xb),code=0;
+    return entry&&ld_preview_source_cid(h,widget)==0x25cbu&&ld_preview_source_cid(h,closure)==0x39u&&
+        h->read(closure+0x1f,&code,8)&&code==entry;
+}
+static inline void ld_icon_bg_probe_cid(struct ld_icon_bg_probe *p,unsigned cid){if(p->n<12)p->cid[p->n++]=cid;}
+static inline int ld_icon_bg_witness_checked(const struct ld_preview_heap *h,uintptr_t element,uintptr_t entry,
+                                            uintptr_t outer_entry,int direct_verified,struct ld_icon_bg_probe *p){
+    if(!p)return 0;
+    memset(p,0,sizeof *p);p->stage=LD_ICON_BG_STATE;
+    if(!h||!element||!entry||!outer_entry)return 0;
+    uintptr_t widget=ld_preview_source_ref(h,element,0x17);
+    uintptr_t state=ld_preview_source_ref(h,element,0x3f);
+    ld_icon_bg_probe_cid(p,ld_preview_source_cid(h,widget));
+    if(ld_preview_source_cid(h,widget)!=0x2486u||!state||
+       ld_preview_source_ref(h,state,0xb)!=widget||ld_preview_source_ref(h,state,0xf)!=element)return 0;
+    uintptr_t builder=ld_preview_source_ref(h,element,7),bw=ld_preview_source_ref(h,builder,0x17);
+    uintptr_t clip=0,cw=0,clip_child=0;
+    unsigned bc=ld_preview_source_cid(h,bw);ld_icon_bg_probe_cid(p,bc);
+    if(bc==0x21d9u){
+        p->direct=1;p->stage=LD_ICON_BG_DIRECT_NOT_VERIFIED;
+        if(!direct_verified)return 0;
+        clip=builder;cw=bw;clip_child=widget;
+    }else{
+        p->stage=LD_ICON_BG_BUILDER;
+        if(!ld_icon_bg_closure(h,bw,entry))return 0;
+        clip=ld_preview_source_ref(h,builder,7);cw=ld_preview_source_ref(h,clip,0x17);clip_child=bw;
+        ld_icon_bg_probe_cid(p,ld_preview_source_cid(h,cw));
+    }
+    p->stage=LD_ICON_BG_CLIP;
+    if(ld_preview_source_cid(h,cw)!=0x21d9u||ld_preview_source_ref(h,cw,0xb)!=clip_child||
+       ld_preview_source_cid(h,ld_preview_source_ref(h,clip,0x3b))!=0x17f8u)return 0;
+    p->stage=LD_ICON_BG_ANCESTORS;
+    int outer_seen=0,sized_seen=0;
+    uintptr_t child=clip;
+    for(unsigned i=0;i<12;i++){
+        uintptr_t parent=ld_preview_source_ref(h,child,7);
+        if(!parent||parent==child)return 0;
+        uintptr_t pw=ld_preview_source_ref(h,parent,0x17),ch=ld_preview_source_ref(h,child,0x17);
+        unsigned cid=ld_preview_source_cid(h,pw);ld_icon_bg_probe_cid(p,cid);
+        if(cid==0x2485u)outer_seen=1;
+        if(cid==0x21c9u&&outer_seen&&ld_preview_source_ref(h,pw,0xb)==ch)sized_seen=1;
+        if(cid==0x2135u){
+            p->stage=LD_ICON_BG_STACK;
+            uintptr_t list=ld_preview_source_ref(h,pw,0xb),arr=0;
+            unsigned n=0;struct ld_preview_array_probe probe={0};
+            /* Actual _addFolderBgAnim closure, still the first Stack child
+             * after the independent inner background factory patches. */
+            if(!(outer_seen&&sized_seen&&ld_icon_bg_closure(h,ch,outer_entry)&&
+                ld_preview_source_array(h,list,&arr,&n,&probe)&&n==2&&
+                ld_preview_source_ref(h,arr,0xf)==ch&&ld_preview_source_ref(h,arr,0x13)!=ch&&
+                ld_preview_source_ref(h,arr,0x13)!=0))return 0;
+            p->stage=LD_ICON_BG_OK;return 1;
+        }
+        child=parent;
+    }
+    return 0;
+}
+#endif

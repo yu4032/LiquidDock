@@ -49,7 +49,10 @@ static volatile int g_diag_logging; /* settings log switch for optional diagnost
 static volatile int g_grid_rows;
 static volatile int g_count_cols,g_count_rows;
 static struct ld_grid_conf g_home_options;
+#include "icon_sf_renderer.h"
 /* Folder capture tracing reads the published native settings. */
+#include "preview_lattice.h"
+#include "preview_motion_native.h"
 #include "glass_superellipse.h"
 static double ld_ws_icon_ratio(int *out_pct);
 #include "divider_paint.h"
@@ -67,6 +70,7 @@ static void (*g_orig_rust_orientation)(void *);
 
 #include "folder_grid.h"
 #include "icon_glass.h"
+#include "preview_diag.h"
 #include "folder_size.h"
 #include "maml_widget_materials.h"
 #include "widget_resize.h"
@@ -184,6 +188,10 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "glass_filter.h"
 #include "glass_filter_fingerprints.h"
 #include "glass_filter_hook.h"
+#include "preview_lattice_bridge.h"
+#include "preview_render_owner.h"
+#include "preview_initial_owner.h"
+#include "preview_motion_ui.h"
 #include "glass_scope.h"
 static void *g_orig_home_pipeline __attribute__((used));
 __attribute__((used)) static void ld_post_home_pipeline(struct ld_ws_ctx *ws)
@@ -256,7 +264,7 @@ static void load_grid_config(void)
     g_grid_cols = conf.cols;
     g_grid_rows = conf.rows;
     g_home_options=conf;
-    g_diag_logging=conf.debug_logging;
+    __atomic_store_n(&g_diag_logging, conf.debug_logging, __ATOMIC_RELAXED);
     LOGI("grid config %dx%d source=%s", conf.cols, conf.rows, source);
     ld_blog("grid config %dx%d source=%s", conf.cols, conf.rows, source);
     if (conf.cols > 0 && conf.rows > 0) {
@@ -324,6 +332,33 @@ static void update_layout_ready(void) {
 
 #include "icon_materials_install.h"
 #include "madvise_guard.h"
+
+/* This is called under the existing install lock, including after the engine
+ * arrives. Its independent outcome explains missing native/parent events. */
+static void ld_preview_diag_report_hooks(void)
+{
+    if (!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
+    unsigned mask= (!!g_home_options.glass_enabled) |
+        ((!!g_home_options.soft_glass_enabled)<<1) |
+        ((!!g_home_options.large_folder_glass)<<2) |
+        ((!!g_glass_scope_installed)<<3) |
+        ((g_orig_folder_light_gate!=NULL &&
+          g_scope_folder_light_start==g_preview_diag_parent_site)<<4) |
+        ((g_orig_unwrap_glass!=NULL)<<5) |
+        ((g_orig_acquire_blur!=NULL)<<6) |
+        ((g_ld_gse_orig_dhm!=NULL)<<7) |
+        ((!!__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))<<8) |
+        ((!!__atomic_load_n(&g_preview_diag_ready,__ATOMIC_ACQUIRE))<<9) |
+        ((g_orig_preview_render_owner!=NULL)<<10);
+    static unsigned prev=~0u,reports;
+    if (mask==prev || reports>=8u) return;
+    prev=mask;
+    ++reports;
+    LD_PREVIEW_RECORD("preview diag hook-status glass=%u soft=%u folder_glass=%u scope=%u light_gate_exact=%u unwrap=%u acquire=%u draw=%u prismal=%u child_observer=%u owner_observer=%u",
+        (mask>>0)&1u,(mask>>1)&1u,(mask>>2)&1u,(mask>>3)&1u,(mask>>4)&1u,
+        (mask>>5)&1u,(mask>>6)&1u,(mask>>7)&1u,(mask>>8)&1u,(mask>>9)&1u,(mask>>10)&1u);
+}
+
 
 /* Track the original verified process-screen body, not its patched prologue.
  * Accessed only while g_install_lock is held. */
@@ -565,6 +600,8 @@ static void install_layout_observers(const struct native_api *api, ld_lib_info *
     }
 }
 
+#include "icon_sf_return_source.h"
+
 static void install_grid_hook_unlocked(const struct native_api *api)
 {
     if (!api || !api->hook) return;
@@ -633,9 +670,14 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_rotation_provider_install(api, &lib);
     ld_install_mirror_shortcut(api, &lib);
     /* Retry independent rendering/feature modules on every entry regardless of g_installed. */
+    ld_preview_lattice_install(api,&lib);
+    ld_preview_owner_install(api,&lib);
+    ld_preview_initial_owner_install(api,&lib);
+    ld_preview_diag_install(api,&lib);
     ld_folder_grid_install(api,&lib,g_home_options.folder_grid_cols,g_home_options.folder_grid_rows);
     ld_folder_size_install(api,&lib,&g_home_options);
     ld_install_icon_materials(api,&lib);
+    ld_rf_install_source(api,&lib);
     ld_install_os4_glass_filter_and_scope(api,&lib);
     ld_widget_inventory_reset_once();
     (void)ld_maml_install(api);
@@ -671,17 +713,27 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         g_home_options.widget_4x2_bg_offset_x, g_home_options.widget_4x2_bg_offset_y,
         g_home_options.widget_4x4_bg_offset_x, g_home_options.widget_4x4_bg_offset_y);
     ld_superellipse_blur_install(se_on);
+    ld_rf_renderer_install(api, g_home_options.glass_enabled && g_home_options.glass_icons);
     ld_glass_superellipse_install(api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                   (float)g_home_options.large_folder_corner,
                                   (float)g_home_options.large_folder_2x1_corner,
                                   (float)g_home_options.prismal.widget_corner,
                                   (float)g_home_options.prismal.small_folder_corner);
     ld_glass_filter_hook_install(api);
+    ld_preview_diag_report_hooks();
     ld_he_release_debugdata_cache();
     ld_home_margins_install(api,&lib);
     ld_folder_layout_sync_install(api,&lib);
     ld_folder_open_fix_install(api,&lib);
     ld_folder_swipe_page_install(api,&lib);
+    if(__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)&&
+       __atomic_load_n(&g_fsp_enabled,__ATOMIC_ACQUIRE)&&
+       !__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE)&&
+       ld_preview_motion_native_install(api,__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE))&&
+       ld_preview_motion_ui_install(api,&lib)) {
+        __atomic_store_n(&g_preview_motion_enabled,1,__ATOMIC_RELEASE);
+        ld_blog("preview motion enabled: actual UI pose → submitted LayerTree → exact clone");
+    }
     ld_wdm_install(api, &lib, &g_home_options);
     ld_dock_icon_size_install(api,&lib);
     if (g_installed) {
@@ -1048,12 +1100,14 @@ static void on_library_loaded(const char *name, void *handle)
                                             g_home_options.prismal.continuous_corners);
             ld_soft_glass_corner_install(g_api, soft_corner_on);
             ld_superellipse_blur_install(se_on);
+            ld_rf_renderer_install(g_api, g_home_options.glass_enabled && g_home_options.glass_icons);
             ld_glass_superellipse_install(g_api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                           (float)g_home_options.large_folder_corner,
                                           (float)g_home_options.large_folder_2x1_corner,
                                           (float)g_home_options.prismal.widget_corner,
                                           (float)g_home_options.prismal.small_folder_corner);
             ld_glass_filter_hook_install(g_api);
+            ld_preview_diag_report_hooks();
             ld_he_release_debugdata_cache();
             ld_write_hook_status(); /* engine may load after libapp; refresh capability */
             pthread_mutex_unlock(&g_install_lock);
@@ -1079,6 +1133,28 @@ static void on_library_loaded(const char *name, void *handle)
     }
 }
 
+/* Worker-only atomic snapshot: survives bootlog rollover and requires no
+ * raster-thread filesystem I/O. Keep it small and replace, never append. */
+static void ld_write_icon_shadow_diag(uint64_t *written){
+    uint64_t now=__atomic_load_n(&g_icon_shadow_diag.generation,__ATOMIC_ACQUIRE);
+    if(now==*written)return;
+    char data[LD_ICON_SHADOW_DIAG_TEXT_MAX],tmp[192];uint64_t captured=0;
+    struct timespec ts={0};(void)clock_gettime(CLOCK_MONOTONIC,&ts);
+    uint64_t ms=(uint64_t)ts.tv_sec*1000u+(uint64_t)ts.tv_nsec/1000000u;
+    size_t n=ld_icon_shadow_format(&g_icon_shadow_diag,data,sizeof data,(int)getpid(),ms,&captured);
+    if(!n)return;
+    const char *path="/sdcard/Android/media/com.hellovoid.liquiddock/liquiddock-icon-shadow-diagnostics.log";
+    int k=snprintf(tmp,sizeof tmp,"%s.%d.tmp",path,(int)getpid());
+    if(k<0||(size_t)k>=sizeof tmp)return;
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0664);
+    if(fd<0)return;
+    size_t done=0;
+    while(done<n){ssize_t m=write(fd,data+done,n-done);if(m<0&&errno==EINTR)continue;if(m<=0)break;done+=(size_t)m;}
+    int closed=close(fd);
+    if(done==n&&!closed&&!rename(tmp,path))*written=captured;
+    else unlink(tmp);
+}
+
 static void *trace_thread(void *unused)
 {
     (void)unused;
@@ -1089,8 +1165,12 @@ static void *trace_thread(void *unused)
     unsigned last_hm_scopes = __atomic_load_n(&g_hm_scope_mask, __ATOMIC_RELAXED);
     unsigned last_hm_dirs = __atomic_load_n(&g_hm_dir_mask, __ATOMIC_RELAXED);
     unsigned idle_ticks = 0;
+    uint64_t shadow_written=UINT64_MAX;
     for (;;) {
         int dirty = 0;
+        int shadow_diag=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)&&
+                        g_home_options.glass_enabled&&g_home_options.glass_icons;
+        if(shadow_diag)ld_write_icon_shadow_diag(&shadow_written);
         int cur_hm_state = __atomic_load_n(&g_hm_status, __ATOMIC_RELAXED);
         int cur_hm_hit_seen = __atomic_load_n(&g_hm_context_hits, __ATOMIC_RELAXED) > 0 ? 1 : 0;
         unsigned cur_hm_scopes = __atomic_load_n(&g_hm_scope_mask, __ATOMIC_RELAXED);
@@ -1141,7 +1221,7 @@ static void *trace_thread(void *unused)
             idle_ticks++;
         }
         if (idle_ticks < 6u) usleep(500000);
-        else if (idle_ticks < 12u) sleep(2);
+        else if (idle_ticks < 12u || shadow_diag) {sleep(2);if(idle_ticks>=12u)idle_ticks=12u;}
         else break;
     }
     return NULL;
