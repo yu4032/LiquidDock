@@ -12,11 +12,12 @@ static inline int ld_save_dir_hint(void) {
 
 static void ld_capture_saved_items_slot(int slot, const struct ld_layout_item *items, size_t count, int dir_hint) {
     if (slot < 0 || slot >= LD_SLOT_COUNT || !g_layout_hooks_ready ||
-        !__atomic_load_n(&g_load_prepared, __ATOMIC_ACQUIRE) ||
         !count || g_grid_cols <= 0 || g_grid_rows <= 0) return;
     const char *path = ld_layout_slot_path(slot);
     pthread_mutex_lock(&g_layout_io_lock);
-    if (ld_layout_startup_rejected_locked(slot)) {
+    ld_layout_membership_note_mutation_locked(slot);
+    if ((!__atomic_load_n(&g_load_prepared, __ATOMIC_ACQUIRE) &&
+         !ld_layout_membership_ready_locked(slot)) || ld_layout_startup_rejected_locked(slot)) {
         pthread_mutex_unlock(&g_layout_io_lock);
         return;
     }

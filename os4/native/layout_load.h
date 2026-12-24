@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include "grid_orientation.h"
 #include "layout_state.h"
+#include "layout_membership.h"
+#include "layout_membership_provider.h"
 static void *g_orig_load_items __attribute__((used));
 static void *g_orig_filter_return __attribute__((used));
 static int g_load_columns,g_load_rows,g_load_direction;
@@ -184,6 +186,9 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
          * startup. Keep it observable: it also gates subsequent save capture. */
         ld_blog("layout startup deferred slot=%d dto=%d roots=%zu covered=%d active=%d remembered=%u/%u",
                 slot,n,count,covered,memory->active_direction,memory->count[0],memory->count[1]);
+        if(!covered && slot==LD_SLOT_NORMAL_HOME && have && count &&
+           memory->columns==g_grid_cols && memory->rows==g_grid_rows)
+            ld_layout_membership_request_locked(g_grid_cols,g_grid_rows,source,count);
         pthread_mutex_unlock(&g_layout_io_lock);
         goto done;
     }

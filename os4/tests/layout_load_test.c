@@ -148,6 +148,37 @@ int main(void) {
  assert(ld_layout_load(LD_WS_DESK_LAYOUT_FILE,&ws_desk) && ws_desk.count[0]==0);
  assert(ld_layout_load(LD_LAYOUT_FILE,&normal_check) && !memcmp(&normal_baseline,&normal_check,sizeof normal_baseline));
 
+ /* Real startup partial coverage must not freeze edits forever once the
+  * vendor's complete, independently queried NORMAL HOME membership agrees. */
+ g_ws_is_laptop_mode=0;g_loaded_ws_known=1;g_loaded_is_ws=0;
+ g_grid_cols=8;g_grid_rows=4;g_load_prepared=0;
+ g_runtime_columns=8;g_runtime_rows=4;g_runtime_direction=0;
+ struct ld_layout_memory ghost={.columns=8,.rows=4,.active_direction=0,.count={3,3},
+    .items={{{1,1,5,0,1,1},{2,1,6,0,1,1},{126,1,1,0,4,2}},
+            {{1,1,0,2,1,1},{2,1,1,2,1,1},{126,1,0,0,4,2}}}};
+ assert(ld_layout_save(LD_LAYOUT_FILE,&ghost));
+ const int64_t live_ids[]={1,2},still_present[]={1,2,126},duplicates[]={1,1};
+ ld_layout_membership_begin(1); /* verified normal FRB start */
+ assert(!ld_layout_startup_covers_locked(LD_SLOT_NORMAL_HOME,&ghost,1,8,4,live_ids,2));
+ struct ld_layout_membership_job job={0};
+ assert(ld_layout_membership_job_locked(&job,8,4,live_ids,2));
+ ld_layout_membership_note_mutation_locked(LD_SLOT_NORMAL_HOME);
+ assert(!ld_layout_membership_apply_locked(&job,live_ids,2)); /* stale async query */
+ assert(ld_layout_membership_job_locked(&job,8,4,live_ids,2));
+ assert(!ld_layout_membership_apply_locked(&job,still_present,3));
+ assert(!ld_layout_membership_apply_locked(&job,duplicates,2));
+ struct ld_layout_memory witnessed;
+ assert(ld_layout_load(LD_LAYOUT_FILE,&witnessed)&&!memcmp(&witnessed,&ghost,sizeof ghost));
+ assert(ld_layout_membership_apply_locked(&job,live_ids,2));
+ assert(!g_load_prepared && ld_layout_membership_ready_locked(LD_SLOT_NORMAL_HOME));
+ assert(!ld_layout_startup_rejected_locked(LD_SLOT_NORMAL_HOME));
+ assert(ld_layout_load(LD_LAYOUT_FILE,&witnessed)&&witnessed.count[0]==2&&witnessed.count[1]==2);
+ struct ld_layout_item moved={1,1,1,0,1,1}; /* old ghost rectangle */
+ ld_capture_saved_items_slot(LD_SLOT_NORMAL_HOME,&moved,1,0);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&witnessed)&&witnessed.items[0][0].x==1);
+ ld_layout_membership_begin(0); /* workspace transition invalidates previous proof */
+ assert(!ld_layout_membership_ready_locked(LD_SLOT_NORMAL_HOME));
+ assert(!ld_layout_membership_apply_locked(&job,live_ids,2));
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  free(fixture);
  puts("PASS full DTO batch restore, unboxed/Smi separation, dock isolation and native-save request");

@@ -764,6 +764,7 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
         if (__atomic_exchange_n(&g_ws_mode_hint_pending, 0, __ATOMIC_ACQ_REL))
             ws_hint = __atomic_load_n(&g_ws_mode_hint_value, __ATOMIC_ACQUIRE) ? 1 : 0;
         __atomic_store_n(&g_frb_start_ws_hint, ws_hint, __ATOMIC_RELEASE);
+        ld_layout_membership_begin(ws_hint==0);
         if (untrusted_stock_dir>=0 && ws_hint==0) {
             pthread_mutex_lock(&g_layout_io_lock);
             int checkpoint=ld_layout_checkpoint_before_stock_load_locked(untrusted_stock_dir,
