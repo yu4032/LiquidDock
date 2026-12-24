@@ -62,22 +62,43 @@ static void test_icon_background_owner(void){
     uintptr_t glass=OBJ(100),state=OBJ(200),glass_w=OBJ(300),obx=OBJ(400),obx_w=OBJ(500),closure=OBJ(600),
         clip=OBJ(700),clip_w=OBJ(800),clip_render=OBJ(900),outer=OBJ(1000),outer_w=OBJ(1100),
         sized=OBJ(1200),sized_w=OBJ(1300),branch=OBJ(1400),branch_w=OBJ(1500),stack=OBJ(1600),stack_w=OBJ(1700),
-        list=OBJ(1800),arr=OBJ(1900),sibling=OBJ(2000);
-    uintptr_t entry=0x7123456780;
+        list=OBJ(1800),arr=OBJ(1900),sibling=OBJ(2000),outer_closure=OBJ(2100);
+    uintptr_t entry=0x7123456780,outer_entry=0x7123456790;
+    struct ld_icon_bg_probe probe={0};
     cid(glass_w,0x2486);ref(glass+0x17,glass_w);ref(glass+0x3f,state);ref(state+0xb,glass_w);ref(state+0xf,glass);
     ref(glass+7,obx);ref(obx+0x17,obx_w);cid(obx_w,0x25cb);ref(obx_w+0xb,closure);cid(closure,0x39);w64(closure+0x1f,entry);
     ref(obx+7,clip);ref(clip+0x17,clip_w);cid(clip_w,0x21d9);ref(clip_w+0xb,obx_w);ref(clip+0x3b,clip_render);cid(clip_render,0x17f8);
     ref(clip+7,outer);ref(outer+0x17,outer_w);cid(outer_w,0x2485);
     ref(outer+7,sized);ref(sized+0x17,sized_w);cid(sized_w,0x21c9);ref(sized_w+0xb,outer_w);
-    ref(sized+7,branch);ref(branch+0x17,branch_w);cid(branch_w,0x25cb);
+    ref(sized+7,branch);ref(branch+0x17,branch_w);cid(branch_w,0x25cb);ref(branch_w+0xb,outer_closure);cid(outer_closure,0x39);w64(outer_closure+0x1f,outer_entry);
     ref(branch+7,stack);ref(stack+0x17,stack_w);cid(stack_w,0x2135);ref(stack_w+0xb,list);
     cid(list,0x5c);ref(list+0xf,arr);w32(list+0xb,4);cid(arr,0x5a);w32(arr+0xb,4);ref(arr+0xf,branch_w);ref(arr+0x13,sibling);
-    assert(ld_icon_bg_witness(&h,glass,entry));
-    assert(!ld_icon_bg_witness(&h,glass,entry+4));
-    ref(clip_w+0xb,sibling);assert(!ld_icon_bg_witness(&h,glass,entry));ref(clip_w+0xb,obx_w);
-    ref(arr+0xf,sibling);ref(arr+0x13,branch_w);assert(!ld_icon_bg_witness(&h,glass,entry));
-    ref(arr+0xf,branch_w);ref(arr+0x13,sibling);assert(ld_icon_bg_witness(&h,glass,entry));
-    ref(state+0xf,outer);assert(!ld_icon_bg_witness(&h,glass,entry));
+    assert(ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,0,&probe));
+    assert(!ld_icon_bg_witness_checked(&h,glass,entry+4,outer_entry,0,&probe));
+    ref(clip_w+0xb,sibling);assert(!ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,0,&probe));ref(clip_w+0xb,obx_w);
+    ref(arr+0xf,sibling);ref(arr+0x13,branch_w);assert(!ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,0,&probe));
+    ref(arr+0xf,branch_w);ref(arr+0x13,sibling);assert(ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,0,&probe));
+    /* Actual CI264 patched factory returns GlassWidget straight into ClipRRect.
+     * Must never accept this lane from geometry or a merely installed flag. */
+    ref(glass+7,clip);ref(clip_w+0xb,glass_w);
+    assert(!ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,0,&probe));
+    assert(probe.stage==LD_ICON_BG_DIRECT_NOT_VERIFIED);
+    assert(ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,1,&probe)&&probe.direct);
+    w64(outer_closure+0x1f,outer_entry+4);
+    assert(!ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,1,&probe)&&probe.stage==LD_ICON_BG_STACK);
+    w64(outer_closure+0x1f,outer_entry);
+    ref(arr+0xf,sibling);ref(arr+0x13,branch_w);
+    assert(!ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,1,&probe));
+    ref(arr+0xf,branch_w);ref(arr+0x13,sibling);
+    assert(ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,1,&probe));
+    ref(state+0xf,outer);assert(!ld_icon_bg_witness_checked(&h,glass,entry,outer_entry,1,&probe));
+    uint32_t a[9]={0x91402764u,0xf947a884u,0x97e6721eu,0xf81f83a0u,0x14000005u,0xd503201fu,0xd503201fu,0xd503201fu,0xd503201fu};
+    uint32_t bb[9]={0x91402764u,0xf947a884u,0x97f24423u,0xf81f83a0u,0x14000005u,0xd503201fu,0xd503201fu,0xd503201fu,0xd503201fu};
+    assert(ld_icon_bg_patch_words_ok(1,a,bb));assert(!ld_icon_bg_patch_words_ok(0,a,bb));
+    bb[2]^=1u;assert(!ld_icon_bg_patch_words_ok(1,a,bb));bb[2]^=1u;
+    a[8]^=1u;assert(!ld_icon_bg_patch_words_ok(1,a,bb));
+    assert(ld_icon_bg_size_candidate(58,58,166));assert(ld_icon_bg_size_candidate(166,166,166));
+    assert(!ld_icon_bg_size_candidate(370,370,166));assert(ld_icon_bg_size_candidate(370,370,0));
 }
 
 int main(void){

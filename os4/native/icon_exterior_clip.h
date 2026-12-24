@@ -28,24 +28,28 @@ static inline int ld_icon_bounds(const float *m,float l,float t,float r,float b,
 }
 static inline uint64_t ld_icon_scissor_xy(int32_t x,int32_t y){return (uint32_t)x|((uint64_t)(uint32_t)y<<32);}
 static inline struct ld_icon_clip_rect ld_icon_local_rect(struct ld_icon_clip_rect r,float x,float y){return (struct ld_icon_clip_rect){r.l-x,r.t-y,r.r-x,r.b-y};}
-static inline int ld_icon_clip_scissor(const struct ld_icon_clip_proof *p,const float *m,float x,float y,float w,float h,float gx,float gy,float pad,int64_t pw,int64_t ph,uint64_t lt,uint64_t rb,uint64_t *new_lt,uint64_t *new_rb){
-    if(!p||!m||!new_lt||!new_rb||pw<1||ph<1||pw>32768||ph>32768||!isfinite(pad)||pad<=0||!isfinite(gx)||!isfinite(gy)||gx<8||gy<8||!isfinite(w)||!isfinite(h)||w<8||h<8||!isfinite(p->ox)||!isfinite(p->oy)||!ld_icon_affine(m))return 0;
+static inline int ld_icon_clip_scissor_checked(const struct ld_icon_clip_proof *p,const float *m,float x,float y,float w,float h,float gx,float gy,float pad,int64_t pw,int64_t ph,uint64_t lt,uint64_t rb,uint64_t *new_lt,uint64_t *new_rb,int *reason){
+#define LD_ICON_MATH_DENY(n) do { if(reason)*reason=(n); return 0; } while(0)
+    if(reason)*reason=0;
+    if(!p||!m||!new_lt||!new_rb||pw<1||ph<1||pw>32768||ph>32768||!isfinite(pad)||pad<=0||!isfinite(gx)||!isfinite(gy)||gx<8||gy<8||!isfinite(w)||!isfinite(h)||w<8||h<8||!isfinite(p->ox)||!isfinite(p->oy)||!ld_icon_affine(m))LD_ICON_MATH_DENY(40);
     struct ld_icon_clip_rect target={0,0,(float)pw,(float)ph},parent=ld_icon_local_rect(p->parent,p->ox,p->oy),leaf=ld_icon_local_rect(p->leaf,p->ox,p->oy),clip,body,expanded;
     /* Never expand a clipped-off leaf, or beyond a true parent/target. */
-    if(!ld_icon_rect_equal(target,ld_icon_local_rect(p->base,p->ox,p->oy),.75f)||!ld_icon_rect_contains(target,parent,0)||!ld_icon_rect_contains(parent,leaf,0)||ld_icon_rect_equal(parent,leaf,.01f)||!ld_icon_bounds(p->matrix,p->clip[0],p->clip[1],p->clip[2],p->clip[3],&clip))return 0;
+    if(!ld_icon_rect_equal(target,ld_icon_local_rect(p->base,p->ox,p->oy),.75f)||!ld_icon_rect_contains(target,parent,0)||!ld_icon_rect_contains(parent,leaf,0)||ld_icon_rect_equal(parent,leaf,.01f)||!ld_icon_bounds(p->matrix,p->clip[0],p->clip[1],p->clip[2],p->clip[3],&clip))LD_ICON_MATH_DENY(41);
     clip=ld_icon_local_rect(clip,p->ox,p->oy);
-    if(!ld_icon_bounds(m,x,y,x+w,y+h,&body)||!ld_icon_rect_equal(clip,leaf,.75f)||!ld_icon_rect_equal(body,leaf,.75f))return 0;
-    if(lt!=ld_icon_scissor_xy((int32_t)floorf(leaf.l),(int32_t)floorf(leaf.t))||rb!=ld_icon_scissor_xy((int32_t)ceilf(leaf.r),(int32_t)ceilf(leaf.b)))return 0;
+    if(!ld_icon_bounds(m,x,y,x+w,y+h,&body)||!ld_icon_rect_equal(clip,leaf,.75f)||!ld_icon_rect_equal(body,leaf,.75f))LD_ICON_MATH_DENY(42);
+    if(lt!=ld_icon_scissor_xy((int32_t)floorf(leaf.l),(int32_t)floorf(leaf.t))||rb!=ld_icon_scissor_xy((int32_t)ceilf(leaf.r),(int32_t)ceilf(leaf.b)))LD_ICON_MATH_DENY(43);
     float sx=sqrtf(m[0]*m[0]+m[1]*m[1]),sy=sqrtf(m[4]*m[4]+m[5]*m[5]),qs=gx/w;
-    if(!isfinite(sx)||!isfinite(sy)||qs<.25f||qs>8||sx<=0||sy<=0||fabsf(sx-qs)>qs*.10f||fabsf(sy*h-gy)>gy*.10f||fabsf(qs-gy/h)>qs*.10f||fabsf(m[0]*m[4]+m[1]*m[5])>sx*sy*.02f)return 0;
+    if(!isfinite(sx)||!isfinite(sy)||qs<.25f||qs>8||sx<=0||sy<=0||fabsf(sx-qs)>qs*.10f||fabsf(sy*h-gy)>gy*.10f||fabsf(qs-gy/h)>qs*.10f||fabsf(m[0]*m[4]+m[1]*m[5])>sx*sy*.02f)LD_ICON_MATH_DENY(44);
     float padq=pad/qs;
-    if(!ld_icon_bounds(m,x-padq,y-padq,x+w+padq,y+h+padq,&expanded))return 0;
+    if(!ld_icon_bounds(m,x-padq,y-padq,x+w+padq,y+h+padq,&expanded))LD_ICON_MATH_DENY(45);
     /* Round the render quad to pixels, then require every pixel to be within
      * the ancestor rectangle. Do not silently truncate the optical halo. */
     struct ld_icon_clip_rect pixels={floorf(expanded.l),floorf(expanded.t),ceilf(expanded.r),ceilf(expanded.b)};
-    if(!ld_icon_rect_contains(parent,pixels,0)||!ld_icon_rect_contains(target,pixels,0))return 0;
+    if(!ld_icon_rect_contains(parent,pixels,0)||!ld_icon_rect_contains(target,pixels,0))LD_ICON_MATH_DENY(46);
     *new_lt=ld_icon_scissor_xy((int32_t)pixels.l,(int32_t)pixels.t);*new_rb=ld_icon_scissor_xy((int32_t)pixels.r,(int32_t)pixels.b);return 1;
 }
+#undef LD_ICON_MATH_DENY
+static inline int ld_icon_clip_scissor(const struct ld_icon_clip_proof *p,const float *m,float x,float y,float w,float h,float gx,float gy,float pad,int64_t pw,int64_t ph,uint64_t lt,uint64_t rb,uint64_t *new_lt,uint64_t *new_rb){return ld_icon_clip_scissor_checked(p,m,x,y,w,h,gx,gy,pad,pw,ph,lt,rb,new_lt,new_rb,NULL);}
 /* Small, validated vectors from the attested engine. These pointers belong to
  * live Canvas::DrawHyperMaterial, never to Dart or asynchronous state. */
 static inline uintptr_t ld_icon_clip_ptr(const void *p,unsigned off){uintptr_t r;memcpy(&r,(const uint8_t*)p+off,sizeof r);return r;}
@@ -58,48 +62,70 @@ static inline int ld_icon_clip_vector(const void *p,unsigned off,unsigned stride
     *begin=b;*count=(unsigned)((e-b)/stride);return 1;
 }
 static inline struct ld_icon_clip_rect ld_icon_clip_read_rect(const void *v,unsigned off){struct ld_icon_clip_rect r;memcpy(&r,(const uint8_t*)v+off,sizeof r);return r;}
-static inline int ld_icon_clip_snapshot(const void *canvas,struct ld_icon_clip_proof *out){
-    if(!canvas||!out)return 0;
+/* Bounded diagnostic stage codes accompany failed safety validation. */
+static inline int ld_icon_clip_snapshot_checked(const void *canvas,struct ld_icon_clip_proof *out,int *reason){
+#define LD_ICON_CLIP_DENY(n) do { if(reason)*reason=(n); return 0; } while(0)
+    if(reason)*reason=0;
+    if(!canvas||!out)LD_ICON_CLIP_DENY(21);
     uintptr_t sub=0,cov=0,replay=0,origins=0;unsigned ns=0,nc=0,nr=0,no=0;
-    if(!ld_icon_clip_vector(canvas,0xf8,0x30,1,&sub,&ns)||ns!=1||!ld_icon_clip_vector((void*)sub,0x18,0x20,64,&cov,&nc)||nc<2||!ld_icon_clip_vector((void*)sub,0,0x120,64,&replay,&nr)||!nr||!ld_icon_clip_vector(canvas,0x178,0x10,64,&origins,&no))return 0;
+    if(!ld_icon_clip_vector(canvas,0xf8,0x30,1,&sub,&ns)||ns!=1||!ld_icon_clip_vector((void*)sub,0x18,0x20,64,&cov,&nc)||nc<2||!ld_icon_clip_vector((void*)sub,0,0x120,64,&replay,&nr)||!nr||!ld_icon_clip_vector(canvas,0x178,0x10,64,&origins,&no))LD_ICON_CLIP_DENY(22);
     memset(out,0,sizeof *out);
-    if(no){memcpy(&out->ox,(void*)(origins+0x10u*(no-1)),8);if(out->ox!=0||out->oy!=0)return 0;}
+    if(no){memcpy(&out->ox,(void*)(origins+0x10u*(no-1)),8);if(out->ox!=0||out->oy!=0)LD_ICON_CLIP_DENY(23);}
     uint64_t start=ld_icon_clip_u64(canvas,0x138),count=ld_icon_clip_u64(canvas,0x140);
     uintptr_t pages=ld_icon_clip_ptr(canvas,0x120),pages_end=ld_icon_clip_ptr(canvas,0x128);
-    if(!pages||pages<4096||!count||count>0x10000||start>0x100000||start+count>0x100000)return 0;
+    if(!pages||pages<4096||!count||count>0x10000||start>0x100000||start+count>0x100000)LD_ICON_CLIP_DENY(24);
     uint64_t idx=start+count-1;
-    if(pages_end<pages||(pages_end-pages)%sizeof(uintptr_t)||(idx>>4)>=(pages_end-pages)/sizeof(uintptr_t))return 0;
-    uintptr_t page=ld_icon_clip_ptr((void*)pages,(unsigned)(idx>>4)*sizeof(uintptr_t));if(page<4096)return 0;
+    if(pages_end<pages||(pages_end-pages)%sizeof(uintptr_t)||(idx>>4)>=(pages_end-pages)/sizeof(uintptr_t))LD_ICON_CLIP_DENY(25);
+    uintptr_t page=ld_icon_clip_ptr((void*)pages,(unsigned)(idx>>4)*sizeof(uintptr_t));if(page<4096)LD_ICON_CLIP_DENY(26);
     const uint8_t *rec=(const uint8_t*)(page+(idx&15u)*0x260u);
-    if(rec[0x63]!=1)return 0;
-    float radii[2];memcpy(radii,rec+0x64,8);if(!isfinite(radii[0])||!isfinite(radii[1])||(radii[0]<=.5f&&radii[1]<=.5f))return 0;
+    if(rec[0x63]!=1)LD_ICON_CLIP_DENY(27);
+    float radii[2];memcpy(radii,rec+0x64,8);if(!isfinite(radii[0])||!isfinite(radii[1])||(radii[0]<=.5f&&radii[1]<=.5f))LD_ICON_CLIP_DENY(28);
     memcpy(out->clip,rec+0x7c,16);memcpy(out->matrix,rec+0x8c,64);float current[16];memcpy(current,rec,64);
-    if(!ld_icon_affine(out->matrix)||!ld_icon_affine(current))return 0;
-    for(unsigned j=0;j<16;j++)if(fabsf(current[j]-out->matrix[j])>1e-4f)return 0;
+    if(!ld_icon_affine(out->matrix)||!ld_icon_affine(current))LD_ICON_CLIP_DENY(29);
+    for(unsigned j=0;j<16;j++)if(fabsf(current[j]-out->matrix[j])>1e-4f)LD_ICON_CLIP_DENY(30);
     struct ld_icon_clip_rect prev={0};uint64_t height=0;
     for(unsigned i=0;i<nc;i++){
         const uint8_t *entry=(const uint8_t*)(cov+i*0x20u);struct ld_icon_clip_rect r=ld_icon_clip_read_rect(entry,0);
         uint64_t h=ld_icon_clip_u64(entry,0x18);
-        if(entry[0x10]!=1||!ld_icon_rect_ok(r)||(i?(!ld_icon_rect_contains(prev,r,.01f)||h!=height+1):h!=0))return 0;
+        if(entry[0x10]!=1||!ld_icon_rect_ok(r)||(i?(!ld_icon_rect_contains(prev,r,.01f)||h!=height+1):h!=0))LD_ICON_CLIP_DENY(31);
         if(i==0)out->base=r;
         if(i==nc-2)out->parent=r;
         if(i==nc-1)out->leaf=r;
         prev=r;height=h;
     }
-    if(ld_icon_rect_equal(out->parent,out->leaf,.01f)||ld_icon_clip_u64(rec,0x48)!=height||nr>nc-1)return 0;
+    if(ld_icon_rect_equal(out->parent,out->leaf,.01f)||ld_icon_clip_u64(rec,0x48)!=height||nr>nc-1)LD_ICON_CLIP_DENY(32);
     /* Earlier GPU geometry means an ancestor may be nonrectangular. Since the
      * glass pipeline ignores stencil, do not broaden those clips. */
     unsigned ancestor=1;
     for(unsigned i=0;i+1<nr;i++){
         const uint8_t *entry=(const uint8_t*)(replay+i*0x120u);
         struct ld_icon_clip_rect r=ld_icon_clip_read_rect(entry,0x108);
-        if(ld_icon_clip_u64(entry,8)||ld_icon_clip_u64(entry,0x18)||entry[0x118]!=1||ld_icon_clip_u32(entry,0xc4)!=1||!ld_icon_rect_ok(r))return 0;
+        if(ld_icon_clip_u64(entry,8)||ld_icon_clip_u64(entry,0x18)||entry[0x118]!=1||ld_icon_clip_u32(entry,0xc4)!=1||!ld_icon_rect_ok(r))LD_ICON_CLIP_DENY(33);
         while(ancestor<nc-1&&!ld_icon_rect_equal(ld_icon_clip_read_rect((void*)(cov+ancestor*0x20u),0),r,.75f))ancestor++;
-        if(ancestor>=nc-1)return 0;
+        if(ancestor>=nc-1)LD_ICON_CLIP_DENY(34);
         ancestor++;
     }
     const uint8_t *last=(const uint8_t*)(replay+(nr-1)*0x120u);
-    if(last[0x118]!=1||ld_icon_clip_u32(last,0xc4)!=1||ld_icon_clip_u32(last,0x11c)!=ld_icon_clip_u32(rec,0x40)||!ld_icon_rect_equal(ld_icon_clip_read_rect(last,0x108),out->leaf,.75f))return 0;
-    return 1;
+    if(last[0x118]!=1||ld_icon_clip_u32(last,0xc4)!=1||!ld_icon_rect_equal(ld_icon_clip_read_rect(last,0x108),out->leaf,.75f))LD_ICON_CLIP_DENY(35);
+    /* Native Save (including elided SaveLayer) copies clip identity and
+     * logical coverage height, but recomputes the stencil draw depth. Tie
+     * the last replay to an actual inherited record, not necessarily the
+     * current Save's depth. Stop immediately on any different clip. */
+    uint32_t replay_depth=ld_icon_clip_u32(last,0x11c);
+    for(uint64_t step=0;step<count&&step<8u;step++){
+        uint64_t k=idx-step;
+        if((k>>4)>=(pages_end-pages)/sizeof(uintptr_t))break;
+        uintptr_t pg=ld_icon_clip_ptr((void*)pages,(unsigned)(k>>4)*sizeof(uintptr_t));if(pg<4096)break;
+        const uint8_t *cand=(const uint8_t*)(pg+(k&15u)*0x260u);
+        if(cand[0x63]!=1||ld_icon_clip_u64(cand,0x48)!=height||memcmp(cand+0x7c,rec+0x7c,16)||memcmp(cand+0x8c,rec+0x8c,64))break;
+        float matrix[16];memcpy(matrix,cand,64);int same=ld_icon_affine(matrix);
+        for(unsigned j=0;j<16&&same;j++)if(fabsf(matrix[j]-out->matrix[j])>1e-4f)same=0;
+        if(!same)break;
+        if(ld_icon_clip_u32(cand,0x40)==replay_depth)return 1;
+    }
+    LD_ICON_CLIP_DENY(36);
 }
+#undef LD_ICON_CLIP_DENY
+static inline int ld_icon_clip_snapshot(const void *canvas,struct ld_icon_clip_proof *out){return ld_icon_clip_snapshot_checked(canvas,out,NULL);}
+
 #endif

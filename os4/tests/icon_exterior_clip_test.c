@@ -29,6 +29,21 @@ static void test_stack(void){
     wr64(canvas,0x128,(uintptr_t)pages);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(canvas,0x128,(uintptr_t)(pages+1));
     assert(ld_icon_clip_snapshot(canvas,&p));
 }
+static void test_inherited_save_depth(void){
+    _Alignas(8) uint8_t canvas[0x190]={0},sub[0x30]={0},cov[0x40]={0},replay[0x120]={0},records[0x260*2]={0};
+    uintptr_t pages[]={(uintptr_t)records};vector(canvas,0xf8,sub,sizeof sub);vector(sub,0x18,cov,sizeof cov);vector(sub,0,replay,sizeof replay);
+    wr64(canvas,0x120,(uintptr_t)pages);wr64(canvas,0x128,(uintptr_t)(pages+1));wr64(canvas,0x140,2);
+    struct ld_icon_clip_rect base={0,0,800,600},leaf={100,100,267,267};coverage(cov,base,0);coverage(cov+0x20,leaf,1);replay_rec(replay,leaf,7);
+    float m[16]={1,0,0,0,0,1,0,0,0,0,1,0,100,100,0,1},rect[4]={0,0,167,167},radii[2]={12,12};
+    memcpy(records,m,64);memcpy(records+0x8c,m,64);memcpy(records+0x7c,rect,16);records[0x63]=1;memcpy(records+0x64,radii,8);wr32(records,0x40,7);wr64(records,0x48,1);
+    /* SaveLayer elision becomes Save: clip and logical height inherited,
+     * but native stencil draw depth is recomputed in the new frame. */
+    memcpy(records+0x260,records,0x260);wr32(records+0x260,0x40,11);
+    struct ld_icon_clip_proof p;assert(ld_icon_clip_snapshot(canvas,&p));
+    wr32(records,0x40,8);assert(!ld_icon_clip_snapshot(canvas,&p));wr32(records,0x40,7);
+    wr64(records,0x48,0);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(records,0x48,1);
+    rect[2]=166;memcpy(records+0x7c,rect,16);assert(!ld_icon_clip_snapshot(canvas,&p));
+}
 int main(void){
     struct ld_icon_clip_proof p={.base={100,200,900,800},.parent={100,200,900,800},.leaf={200,300,366.6f,466.6f},.ox=100,.oy=200,.clip={0,0,61,61},.matrix={166.6f/61,0,0,0,0,166.6f/61,0,0,0,0,1,0,200,300,0,1}};
     float m[16];memcpy(m,p.matrix,sizeof m);m[12]-=p.ox;m[13]-=p.oy;
@@ -45,5 +60,6 @@ int main(void){
     assert(lt==xy(70,70)&&rb==xy(297,297));
     m[1]=.5;assert(!ld_icon_clip_scissor(&p,m,0,0,61,61,166.6f,166.6f,30,800,600,xy(100,100),xy(267,267),&lt,&rb));
     test_stack();
+    test_inherited_save_depth();
     puts("PASS icon exact local clip admission and scoped padded bounds");
 }
