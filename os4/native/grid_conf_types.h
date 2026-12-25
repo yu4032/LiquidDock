@@ -122,6 +122,7 @@ struct ld_prismal_options {
     int motion_downsample;
     int icon_downsample;
     int icon_return_fade;
+    int ws_allapps_pause_glass;
     int icon_fixed_wallpaper;
     int icon_backlit_enabled;
     int icon_outer_shadow_enabled;
@@ -183,6 +184,7 @@ static inline void ld_prismal_options_defaults(struct ld_prismal_options *p)
     p->motion_downsample = 1;
     p->icon_downsample = 1;
     p->icon_return_fade = 0;
+    p->ws_allapps_pause_glass = 1;
     p->icon_fixed_wallpaper = 0;
     p->icon_backlit_enabled = -1;
     p->icon_outer_shadow_enabled = -1;

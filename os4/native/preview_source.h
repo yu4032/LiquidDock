@@ -64,7 +64,7 @@ static inline int ld_preview_source_page_checked(const struct ld_preview_heap *h
     probe->stage=LD_PREVIEW_PARSE_MODEL;
     uintptr_t model=ld_preview_source_ref(h,ctrl,0x83);
     if(!model || !h->read(model+h->id_off,&v->id,8)||v->id<=0||
-       !h->read(model+h->sx_off,&sx,8)||!h->read(model+h->sy_off,&sy,8)||sx<2||sx>32||sy<2||sy>32)return 0;
+       !h->read(model+h->sx_off,&sx,8)||!h->read(model+h->sy_off,&sy,8)||!ld_preview_large_span(sx,sy))return 0;
     probe->stage=LD_PREVIEW_PARSE_STRATEGY;
     uintptr_t strat=ld_preview_source_ref(h,ctrl,0x1a3);
     if(!strat || !h->read(strat+0xf,&v->fw,8)||!h->read(strat+0x17,&v->fh,8)||

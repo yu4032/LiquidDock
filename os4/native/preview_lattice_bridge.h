@@ -22,7 +22,7 @@ static void ld_preview_publish_from_ui(const struct ld_dart_context *c,uintptr_t
         .id_off=g_ld_off.item_id,.type_off=g_ld_off.item_type_id,
         .sx_off=g_ld_off.item_span_x,.sy_off=g_ld_off.item_span_y};
     int64_t id=-1,sx=-1,sy=-1;
-    if(!ld_preview_diag_model(h.base,h.null_obj,ctrl,&id,&sx,&sy)||sx<2||sy<2||
+    if(!ld_preview_diag_model(h.base,h.null_obj,ctrl,&id,&sx,&sy)||!ld_preview_large_span(sx,sy)||
        (known_id>0&&id!=known_id))return;
     // A positively observed edit/drag is excluded. The former mandatory
     // lookup of optional FSP editor service was not itself proof of editing.

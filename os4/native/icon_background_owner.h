@@ -7,9 +7,32 @@
 static uintptr_t g_icon_bg_entry __attribute__((unused)),g_icon_bg_outer_entry __attribute__((unused));
 static uintptr_t g_icon_bg_patch_a __attribute__((unused)),g_icon_bg_patch_b __attribute__((unused));
 static int g_icon_bg_creator_ready __attribute__((unused));
+/* Exact stock RenderObjectElement/RenderBackdropFilter/DebugCreator ABI.
+ * No pointers are retained by LiquidDock; the VM owns both DebugCreator
+ * references and executes its existing allocation/write barriers. */
+static inline int ld_icon_bg_creator_needs_stock(const struct ld_preview_heap *h,uintptr_t element){
+    uintptr_t w=ld_preview_source_ref(h,element,0x17);
+    uintptr_t r=ld_preview_source_ref(h,element,0x3b);
+    if(ld_preview_source_cid(h,w)!=0x21ddu||ld_preview_source_cid(h,r)!=0x17fau)return 0;
+    uintptr_t creator=ld_preview_source_ref(h,r,0x17);
+    return ld_preview_source_cid(h,creator)!=0x15e0u||ld_preview_source_ref(h,creator,7)!=element;
+}
+static inline uintptr_t ld_icon_bg_creator_element(const struct ld_preview_heap *h,uintptr_t layer,uintptr_t recipe){
+    if(ld_preview_source_cid(h,layer)!=0x170du||ld_preview_source_cid(h,recipe)!=0x27bfu||
+       ld_preview_source_ref(h,layer,0x4f)!=recipe)return 0;
+    uintptr_t creator=ld_preview_source_ref(h,layer,0x3f);
+    if(ld_preview_source_cid(h,creator)!=0x15e0u)return 0;
+    uintptr_t element=ld_preview_source_ref(h,creator,7);
+    if(ld_preview_source_cid(h,ld_preview_source_ref(h,element,0x17))!=0x21ddu)return 0;
+    uintptr_t r=ld_preview_source_ref(h,element,0x3b);
+    if(ld_preview_source_cid(h,r)!=0x17fau||ld_preview_source_ref(h,r,0x17)!=creator||
+       ld_preview_source_ref(h,r,0x6f)!=recipe||
+       ld_preview_source_ref(h,ld_preview_source_ref(h,r,0x33),0xb)!=layer)return 0;
+    return element;
+}
 enum ld_icon_bg_stage {LD_ICON_BG_STATE=1,LD_ICON_BG_DIRECT_NOT_VERIFIED,LD_ICON_BG_BUILDER,LD_ICON_BG_CLIP,
     LD_ICON_BG_ANCESTORS,LD_ICON_BG_STACK,LD_ICON_BG_OK};
-struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];};
+struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];uintptr_t branch_element;int allapps;};
 static inline int ld_icon_bg_patch_words_ok(int installed,const uint32_t a[9],const uint32_t b[9]){
     /* Attested 1383 registered 9-word replacement of each original Obx
      * allocation. Direct buildFolderGlass@147eb40 then branch to ClipRRect. */
@@ -78,9 +101,36 @@ static inline int ld_icon_bg_witness_checked(const struct ld_preview_heap *h,uin
                 ld_preview_source_array(h,list,&arr,&n,&probe)&&n==2&&
                 ld_preview_source_ref(h,arr,0xf)==ch&&ld_preview_source_ref(h,arr,0x13)!=ch&&
                 ld_preview_source_ref(h,arr,0x13)!=0))return 0;
-            p->stage=LD_ICON_BG_OK;return 1;
+            p->stage=LD_ICON_BG_OK;p->branch_element=child;return 1;
         }
         child=parent;
+    }
+    return 0;
+}
+/* Exact 1383: the outer Obx captures ShortcutIconWidget; only -104 is
+ * the AllApps container. Require the actual LaptopCellScreen page Obx
+ * ancestor too so a detached drag preview cannot inherit group identity. */
+static inline int ld_icon_bg_allapps_witness(const struct ld_preview_heap *h,uintptr_t branch,
+                                            uintptr_t outer_entry,uintptr_t page_entry){
+    uintptr_t w=ld_preview_source_ref(h,branch,0x17);
+    if(!ld_icon_bg_closure(h,w,outer_entry)||!page_entry)return 0;
+    uintptr_t closure=ld_preview_source_ref(h,w,0xb),ctx=ld_preview_source_ref(h,closure,0x17);
+    uint32_t count=0;
+    if(ld_preview_source_cid(h,ctx)!=0x1du||!h->read(ctx+7,&count,4)||count!=1)return 0;
+    uintptr_t owner=ld_preview_source_ref(h,ctx,0xf),ctrl=ld_preview_source_ref(h,owner,0x2b);
+    uintptr_t item=ld_preview_source_ref(h,ctrl,0x15b);int64_t container=0;
+    if(!item||!h->read(item+0x47,&container,8)||container!=-104)return 0;
+    uintptr_t el=branch,screen_widget=0;
+    for(unsigned i=0;i<128;i++){
+        uintptr_t parent=ld_preview_source_ref(h,el,7);
+        if(!parent||parent==el)return 0;
+        el=parent;w=ld_preview_source_ref(h,el,0x17);
+        if(screen_widget&&w==screen_widget)return 1;
+        if(!screen_widget&&ld_icon_bg_closure(h,w,page_entry)){
+            closure=ld_preview_source_ref(h,w,0xb);ctx=ld_preview_source_ref(h,closure,0x17);
+            if(ld_preview_source_cid(h,ctx)!=0x1du||!h->read(ctx+7,&count,4)||count!=1)return 0;
+            screen_widget=ld_preview_source_ref(h,ctx,0xf);if(!screen_widget)return 0;
+        }
     }
     return 0;
 }

@@ -4,6 +4,34 @@
 /* Applies native_glass customization to every DlGlassImageFilter unwrapped by
  * MiGlassFilterHelper in Canvas::DrawHyperMaterial (icons, folders, dock, widgets). */
 static void *(*g_orig_unwrap_glass)(void *filter, int depth);
+/* Stock SaveLayer tests DrawHyperMaterial's bool and takes Canvas::Save
+ * on true. Return handled only for an exact AllApps icon backdrop, never a
+ * folder, Dock, popup, or an ambiguous/missing owner. No filter or layer
+ * is mutated or retained, so a completed animation simply draws normally. */
+static int ld_ws_motion_draw_skip(void *filter,uintptr_t caller,int alpha_known,float alpha){
+    uintptr_t engine=__atomic_load_n(&g_ws_glass_motion_engine,__ATOMIC_ACQUIRE);
+    if(!ld_ws_glass_pause_enabled()||!engine||caller!=engine+0xc3580cu||!filter||!g_orig_unwrap_glass||
+       !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)||
+       !g_home_options.glass_enabled||!g_home_options.glass_icons||
+       !__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))return 0;
+    unsigned motion=__atomic_load_n(&g_ws_glass_motion,__ATOMIC_ACQUIRE);
+    if(!ld_ws_glass_suppress(1,1,motion,alpha_known,alpha))return 0;
+    void *obj=g_orig_unwrap_glass(filter,0);
+    if(!obj)return 0;
+    unsigned owner=ld_icon_bg_owner_state((uintptr_t)obj);
+    if(!ld_ws_glass_owner_allowed(owner,ld_preview_owner_get((uintptr_t)obj)))return 0;
+    int scope=ld_glass_filter_scope_lookup((uintptr_t)obj);
+    if(scope!=LD_GLASS_SCOPE_GLOBAL&&scope!=LD_GLASS_SCOPE_ICON)return 0;
+    if(g_home_options.debug_logging){
+        static __thread uint64_t last_report;
+        struct timespec now;
+        if(clock_gettime(CLOCK_MONOTONIC,&now)==0){
+            uint64_t ms=(uint64_t)now.tv_sec*1000u+now.tv_nsec/1000000u;
+            if(ms-last_report>=500u){last_report=ms;ld_blog("ws icon glass suppressed motion=%u alpha=%.3f",motion,(double)alpha);}
+        }
+    }
+    return 1;
+}
 static bool (*g_orig_acquire_blur)(void *canvas, void *filter, void *a2, void *a3, void *a4, void *a5, int w6, float s0);
 static void (*g_orig_glass_emplace_destroy)(void *ctrl);
 static void (*g_orig_glass_dtor_d2)(void *self);
@@ -85,7 +113,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             g_ld_gse_draw_kind->rf_identity=1;
     }
 #endif
-    int scope = raw_scope;
+    int scope = ld_glass_effective_scope(raw_scope,exact_icon_draw);
     uint8_t window_blur;
     memcpy(&window_blur, (const uint8_t *)obj + 0x38u, sizeof window_blur);
 #ifdef LD_GLASS_SUPERELLIPSE_H
@@ -178,6 +206,21 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
         return LD_GLASS_ACQUIRE_FOLDER;
     if (downsample_icon)
         return LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON;
+#ifdef LD_GSE_ICON_IDENTITY
+    /* Do not infer transition from draw cadence, workspace page latches or
+     * a timer. The actual draw's partial opacity is a synchronous witness.
+     * Only exact ordinary icon ownership and the verified engine qualify.
+     * Keep rate=-1 and all native capture inputs untouched. */
+    if (prismal_active && g_home_options.glass_enabled && g_home_options.glass_icons &&
+        (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
+        __atomic_load_n(&g_ld_ws_icon_fade_sampling_ready,__ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE) &&
+        (raw_scope==LD_GLASS_SCOPE_GLOBAL || raw_scope==LD_GLASS_SCOPE_ICON) &&
+        exact_icon_draw && g_ld_gse_draw_kind->opacity_known &&
+        g_ld_gse_draw_kind->effective_opacity >= 0.f &&
+        g_ld_gse_draw_kind->effective_opacity < 1.f)
+        return LD_GLASS_ACQUIRE_WS_FADE_ICON;
+#endif
     return LD_GLASS_ACQUIRE_NATIVE;
 }
 
@@ -195,6 +238,12 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
     if (filter && (g_home_options.soft_glass_enabled ||
                    __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) {
         mode = ld_glass_apply_obj_with_policy(filter, 0, sampling);
+#ifdef LD_GSE_ICON_IDENTITY
+        /* A nested Acquire on a different Canvas is not the witnessed draw. */
+        if (mode==LD_GLASS_ACQUIRE_WS_FADE_ICON &&
+            (!canvas || canvas!=g_ld_gse_draw_kind->canvas))
+            mode=LD_GLASS_ACQUIRE_NATIVE;
+#endif
 #ifdef LD_PREVIEW_DIAG_H
         /* Observe producer-side Acquire even outside DrawHyperMaterial.
          * Its caller offset is raw evidence, not an inferred folder model ID. */
@@ -223,7 +272,24 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         static unsigned calls;
         unsigned n = __atomic_fetch_add(&calls, 1u, __ATOMIC_RELAXED);
         float orig_s0 = s0;
+        if (mode==LD_GLASS_ACQUIRE_WS_FADE_ICON) {
+            if (g_home_options.debug_logging) {
+                /* Time is only a debug-log throttle, never a rendering
+                 * decision. Keep later transitions observable after startup. */
+                static __thread int64_t last_report_ns;
+                struct timespec now;
+                if (clock_gettime(CLOCK_MONOTONIC,&now)==0) {
+                    int64_t ns=(int64_t)now.tv_sec*1000000000LL+now.tv_nsec;
+                    if (!last_report_ns || ns-last_report_ns>=500000000LL) {
+                        last_report_ns=ns;
+                        ld_blog("ws icon native fade: opacity=%.3f native_alpha=%.3f",
+                            (double)g_ld_gse_draw_kind->effective_opacity,(double)s0);
+                    }
+                }
+            }
+        }
         if (mode != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+            mode != LD_GLASS_ACQUIRE_WS_FADE_ICON &&
             (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
             s0 > 0.0f && s0 < 1.0f) {
             s0 = 1.0f;
@@ -236,7 +302,43 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
     uint64_t prev_sampling = g_tls_glass_sampling_policy;
     g_tls_in_glass_acquire = mode;
     g_tls_glass_sampling_policy = sampling;
+    /* Separate synchronous native capture work from the Element walk and
+     * GPU completion interval. Count actual Compose/reflect calls, rather
+     * than assuming a negative rate always misses the engine cache. */
+    struct ld_ws_icon_capture_sample sample={0};
+    struct ld_ws_icon_capture_sample *previous_sample=g_tls_ws_icon_capture_sample;
+    int measuring=0,exact_owner=0,live=0;
+    struct timespec begin={0},end={0};
+#ifdef LD_GSE_ICON_IDENTITY
+    if(g_home_options.debug_logging&&filter&&
+       __atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+       g_ld_gse_draw_kind&&g_ld_gse_draw_kind->kind==LD_GLASS_KIND_SMALL_ICON){
+        uintptr_t vt=0;memcpy(&vt,filter,sizeof vt);
+        if(vt&&vt==__atomic_load_n(&g_glass_vt_expect,__ATOMIC_ACQUIRE)){
+            int32_t rate=0;memcpy(&rate,(const uint8_t*)filter+0x34u,sizeof rate);
+            live=rate<0;exact_owner=g_ld_gse_draw_kind->icon_identity==1;
+            measuring=clock_gettime(CLOCK_MONOTONIC,&begin)==0;
+        }
+    }
+#endif
+    g_tls_ws_icon_capture_sample=measuring?&sample:NULL;
     bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
+    g_tls_ws_icon_capture_sample=previous_sample;
+    if(measuring&&clock_gettime(CLOCK_MONOTONIC,&end)==0){
+        static __thread struct {unsigned n,exact,live,compose,reflect,failed;uint64_t us,max_us;} batch;
+        static __thread uint64_t report_ms;
+        uint64_t ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000u+end.tv_nsec-begin.tv_nsec;
+        uint64_t us=ns/1000u,now_ms=(uint64_t)end.tv_sec*1000u+end.tv_nsec/1000000u;
+        ++batch.n;batch.exact+=exact_owner;batch.live+=live;batch.failed+=!ok;
+        batch.compose+=sample.compose;batch.reflect+=sample.reflect;
+        batch.us+=us;if(us>batch.max_us)batch.max_us=us;
+        if(now_ms-report_ms>=500u){
+            ld_blog("ws icon acquire batch: n=%u exact=%u live=%u compose=%u reflect=%u failed=%u cpu_us=%llu max_us=%llu",
+                batch.n,batch.exact,batch.live,batch.compose,batch.reflect,batch.failed,
+                (unsigned long long)batch.us,(unsigned long long)batch.max_us);
+            memset(&batch,0,sizeof batch);report_ms=now_ms;
+        }
+    }
     g_tls_glass_sampling_policy = prev_sampling;
     g_tls_in_glass_acquire = prev_acq;
     return ok;
@@ -411,6 +513,7 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             if (api->hook((void *)target, (void *)ld_unwrap_glass_hook, &backup) == 0 && backup) {
                 g_orig_unwrap_glass = (void *(*)(void *, int))backup;
                 unwrap_installed = true;
+                __atomic_store_n(&g_ws_motion_draw_skip_fn,ld_ws_motion_draw_skip,__ATOMIC_RELEASE);
                 ld_blog("glass Unwrap hook installed at %p (off=0x%lx)",
                         (void *)target, (unsigned long)(target - eng.elf_base));
             } else {

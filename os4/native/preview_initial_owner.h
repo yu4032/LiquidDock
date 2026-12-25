@@ -70,7 +70,7 @@ static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     if(!parent||parent!=ld_preview_diag_ref(c,state,0xb))return 1;
     uintptr_t ctrl=ld_preview_diag_ref(c,parent,0x13);
     int64_t id=-1,wid=-1,sx=-1,sy=-1;
-    if(!ld_preview_diag_model(c->x[28]<<32,c->x[22],ctrl,&id,&sx,&sy)||sx<2||sy<2||
+    if(!ld_preview_diag_model(c->x[28]<<32,c->x[22],ctrl,&id,&sx,&sy)||!ld_preview_large_span(sx,sy)||
        !ld_read_heap(parent+0xb,&wid,8)||wid!=id)return 1;
     m->folder_match=1;return id;
 }
@@ -132,9 +132,9 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
          * current RenderObjectElement without traversing the root. Never
          * enable tracing or trust its pointer without layer+recipe checks. */
         if((icon_candidate||folder_candidate)&&g_icon_bg_creator_ready){
-            uintptr_t creator=ld_preview_diag_ref(c,layer,0x3f);
-            if(ld_preview_diag_cid(creator)==0x15e0u){
-                uintptr_t element=ld_preview_diag_ref(c,creator,7);
+            const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
+            uintptr_t element=ld_icon_bg_creator_element(&h,layer,recipe);
+            if(element){
                 id=ld_preview_scene_match_element(&match,element);
                 if(match.target_found)nodes=1;
             }
@@ -203,7 +203,7 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
             }
         }
         if(match.icon_candidate&&nodes){
-            if(match.icon_match)ld_icon_bg_owner_mark(filter,1);
+            if(match.icon_match)ld_icon_bg_owner_mark_scope(filter,1,match.icon_probe.allapps);
             ld_icon_bg_report(path_hit==3?"nearby":path_hit?"path":nodes==1?"creator":"first material",match.target_found,&match.icon_probe,nodes);
         }
         if(match.folder_match&&id>0&&folder_candidate){
@@ -217,6 +217,25 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
             static __thread uint64_t last_epoch;
             static __thread unsigned reports;
             if(last_epoch!=probe_epoch){last_epoch=probe_epoch;reports=0;}
+            /* Report bursts independently of folder-open sampling. AllApps
+             * page changes do not increment that epoch; the old first-32
+             * diagnostic cap masked subsequent batches. CPU wall time only. */
+            static __thread struct {unsigned direct,walk,miss,visited,allapps;uint64_t us;} agg;
+            static __thread uint64_t last_report_ms;
+            if(__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)){
+                agg.direct+=nodes==1;agg.walk+=nodes>1;agg.miss+=!match.target_found;
+                agg.visited+=nodes;agg.us+=walk_us;agg.allapps+=match.icon_probe.allapps!=0;
+            }else memset(&agg,0,sizeof agg);
+            struct timespec now={0};
+            if(clock_gettime(CLOCK_MONOTONIC,&now)==0){
+                uint64_t ms=(uint64_t)now.tv_sec*1000u+(uint64_t)now.tv_nsec/1000000u;
+                if(__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+                   (agg.direct+agg.walk>=8u||ms-last_report_ms>=500u)){
+                    ld_blog("ws owner lookup batch: direct=%u walk=%u miss=%u visited=%u allapps=%u walk_us=%llu",
+                        agg.direct,agg.walk,agg.miss,agg.visited,agg.allapps,(unsigned long long)agg.us);
+                    memset(&agg,0,sizeof agg);last_report_ms=ms;
+                }
+            }
             if(reports<32u){++reports;
                 ld_blog("preview scene owner id=%lld nodes=%u unsupported=%u walk_us=%llu cache_raw=%u cache_hits=%u path=%d path_nodes=%u nearby_nodes=%u fallback=%d depth=%u indexed_routes=%u epoch=%llu open=%d icon=%d folder=%d found=%d folder_match=%d scope=%d",
                     (long long)id,nodes,unsupported,(unsigned long long)walk_us,cache_stats.raw_reads,cache_stats.block_hits,path_hit,path_nodes,nearby_nodes,fallback,match.target_depth,match.indexed_paths,(unsigned long long)probe_epoch,opening,icon_candidate,folder_candidate,match.target_found,match.folder_match,ld_glass_filter_scope_lookup(filter));}
@@ -254,5 +273,6 @@ static void ld_preview_initial_owner_install(const struct native_api *api,const 
     int nr=ld_vaddr_to_runtime(lib,0x18d269c,&no_rect)&&ld_hook_site_safe(no_rect,"preview-initial-owner-norect")&&
         ld_pin_code_pages_soft(no_rect,16)&&api->hook((void*)no_rect,(void*)repl_preview_initial_owner_norect,&g_orig_preview_scene_owner_norect)==0&&g_orig_preview_scene_owner_norect;
     ld_blog("preview scene initial owner installed=%d no_rect=%d; before native layer submission",!!ok,!!nr);
+    if(ok&&nr)ld_icon_bg_direct_creator_install(api,lib);
 }
 #endif

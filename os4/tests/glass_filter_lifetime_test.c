@@ -440,6 +440,122 @@ static void test_exact_icon_owner_sampling(void) {
     g_home_options.glass_enabled=0;g_home_options.glass_icons=0;sampling_other[0x38]=0;
     ld_glass_sampling_publish(0,1,1.0);
 }
+/* The vendor float argument is compositing opacity, not texture resolution.
+ * In animated workstation icon draws a stationary override must not replace
+ * the native opacity with 1 or switch to a wallpaper-only cache. */
+static float ws_observed_alpha;
+static int ws_observed_mode;
+static bool ws_sampling_acquire(void *canvas,void *filter,void *a2,void *a3,
+                                void *a4,void *a5,int w6,float alpha) {
+    (void)canvas;(void)filter;(void)a2;(void)a3;(void)a4;(void)a5;(void)w6;
+    ws_observed_alpha=alpha;
+    ws_observed_mode=g_tls_in_glass_acquire;
+    return true;
+}
+static void test_ws_fade_preserves_alpha(void) {
+    uintptr_t vt=(uintptr_t)&g_home_options;
+    memcpy(sampling_other,&vt,sizeof vt);
+    g_glass_vt_expect=vt;g_prismal_glass_active=1;
+    g_home_options.glass_enabled=1;g_home_options.glass_icons=1;
+    g_ws_is_laptop_mode=1;
+    g_ld_ws_icon_fade_sampling_ready=1;
+    ld_glass_sampling_publish(1,0,1.0);
+    struct ld_gse_draw_kind draw={.kind=LD_GLASS_KIND_SMALL_ICON,.known=1,.opacity_known=1,.effective_opacity=0.4f};
+    draw.canvas=&draw;g_ld_gse_draw_kind=&draw;g_ld_gse_tls_kind=draw.kind;g_ld_gse_tls_kind_known=1;
+    const uintptr_t dst=(uintptr_t)sampling_other;
+    sampling_other[0x38]=1;
+    ld_glass_filter_scope_put(dst,LD_GLASS_SCOPE_GLOBAL);
+    ld_icon_bg_owner_mark(dst,1);
+    set_sampling_rate(sampling_other,0);
+    g_orig_acquire_blur=ws_sampling_acquire;
+    assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
+    assert(ws_observed_alpha==0.4f);
+    assert(ws_observed_mode==LD_GLASS_ACQUIRE_WS_FADE_ICON);
+    assert(get_sampling_rate(sampling_other)==-1);
+    assert(ld_acquire_blur_hook(NULL,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
+    assert(ws_observed_mode==LD_GLASS_ACQUIRE_NATIVE);
+    /* Same per-draw state at the end of the transition: no retained mode. */
+    draw.effective_opacity=1.f;
+    assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,1.f));
+    assert(ws_observed_mode==LD_GLASS_ACQUIRE_NATIVE);
+    draw.effective_opacity=0.4f;
+    assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
+    assert(ws_observed_alpha==0.4f&&ws_observed_mode==LD_GLASS_ACQUIRE_WS_FADE_ICON);
+    /* Shared background remains an explicit independent setting. */
+    ld_glass_sampling_publish(1,1,1.0);
+    assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
+    assert(ws_observed_mode==LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON);
+    assert(get_sampling_rate(sampling_other)==0);
+    ld_glass_sampling_publish(1,0,1.0);
+    g_ws_is_laptop_mode=0;
+    assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
+    assert(ws_observed_mode==LD_GLASS_ACQUIRE_NATIVE);
+    g_ws_is_laptop_mode=1;
+    g_ld_ws_icon_fade_sampling_ready=0;
+    assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
+    assert(ws_observed_mode==LD_GLASS_ACQUIRE_NATIVE);
+    g_ld_ws_icon_fade_sampling_ready=1;
+    draw.opacity_known=0;
+    assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
+    assert(ws_observed_mode==LD_GLASS_ACQUIRE_NATIVE);
+    draw.opacity_known=1;draw.icon_identity=0;
+    ld_glass_filter_scope_put(dst,LD_GLASS_SCOPE_WIDGET);
+    assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
+    assert(ws_observed_mode==LD_GLASS_ACQUIRE_NATIVE);
+    assert(g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_OUTSIDE);
+    ld_glass_filter_scope_erase(dst);
+    g_ld_gse_draw_kind=NULL;g_ld_gse_tls_kind=LD_GLASS_KIND_NONE;g_ld_gse_tls_kind_known=0;
+    g_home_options.glass_enabled=0;g_home_options.glass_icons=0;sampling_other[0x38]=0;
+    g_ws_is_laptop_mode=0;g_ld_ws_icon_fade_sampling_ready=0;
+    ld_glass_sampling_publish(0,1,1.0);
+}
+static void ws_noop_compute(void *dst,const void *rect,const void *radii) {
+    (void)dst;(void)rect;(void)radii;
+}
+static void *ws_test_draw(void *self,void *a1,void *a2,void *a3,void *a4,
+                          void *a5,void *a6,void *a7,float alpha) {
+    (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;(void)a7;
+    assert(g_ld_gse_draw_kind->known&&g_ld_gse_draw_kind->kind==LD_GLASS_KIND_SMALL_ICON);
+    assert(g_ld_gse_draw_kind->opacity_known);
+    assert(g_ld_gse_draw_kind->effective_opacity==alpha*0.5f);
+    assert(ld_acquire_blur_hook(self,sampling_other,NULL,NULL,NULL,NULL,0,alpha));
+    assert(ws_observed_mode==LD_GLASS_ACQUIRE_WS_FADE_ICON);
+    assert(ws_observed_alpha==alpha);
+    return NULL;
+}
+static void test_ws_fade_native_clip_witness(void) {
+    _Alignas(8) uint8_t canvas[0x160]={0},page[2*LD_GSE_REC_SIZE]={0};
+    uintptr_t pages[]={ (uintptr_t)page };
+    uintptr_t pp=(uintptr_t)pages;
+    uint64_t count=2;
+    memcpy(canvas+0x120,&pp,sizeof pp);
+    memcpy(canvas+0x140,&count,sizeof count);
+    const float rect[4]={20.f,20.f,90.f,90.f},rad[2]={12.f,12.f};
+    const float ancestor_alpha=1.f,top_alpha=0.5f;
+    /* The rounded ancestor is the shape, but alpha comes from the top clip. */
+    page[LD_GSE_OFF_KIND]=1;
+    memcpy(page+LD_GSE_OFF_RECT,rect,sizeof rect);
+    memcpy(page+LD_GSE_OFF_RADII,rad,sizeof rad);
+    memcpy(page+0x58,&ancestor_alpha,sizeof ancestor_alpha);
+    memcpy(page+LD_GSE_REC_SIZE+0x58,&top_alpha,sizeof top_alpha);
+    uintptr_t vt=(uintptr_t)&g_home_options;
+    memcpy(sampling_other,&vt,sizeof vt);g_glass_vt_expect=vt;
+    g_prismal_glass_active=1;g_home_options.glass_enabled=1;g_home_options.glass_icons=1;
+    g_ws_is_laptop_mode=1;g_ld_ws_icon_fade_sampling_ready=1;
+    ld_glass_sampling_publish(1,0,1.0);
+    uintptr_t dst=(uintptr_t)sampling_other;
+    ld_glass_filter_scope_put(dst,LD_GLASS_SCOPE_GLOBAL);ld_icon_bg_owner_mark(dst,1);
+    g_orig_acquire_blur=ws_sampling_acquire;g_ld_gse_orig_dhm=ws_test_draw;
+    g_ld_gse_compute=ws_noop_compute;g_ld_gse_logonly=1;
+    ld_gse_draw_hyper_material(canvas,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0.8f);
+    assert(!g_ld_gse_draw_kind&&g_ld_gse_tls_kind==LD_GLASS_KIND_NONE);
+    assert(g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_OUTSIDE);
+    ld_glass_filter_scope_erase(dst);
+    g_ld_gse_compute=NULL;g_ld_gse_logonly=0;g_ld_gse_orig_dhm=NULL;
+    g_home_options.glass_enabled=0;g_home_options.glass_icons=0;
+    g_ws_is_laptop_mode=0;g_ld_ws_icon_fade_sampling_ready=0;
+    ld_glass_sampling_publish(0,1,1.0);
+}
 static int snapshot_depth;
 static bool test_sampling_snapshot_cb(void *canvas, void *filter, void *a2, void *a3,
                                      void *a4, void *a5, int w6, float scale) {
@@ -589,5 +705,7 @@ int main(int argc, char **argv) {
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_icon_sampling_policy();
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_exact_icon_owner_sampling();
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_sampling_snapshot();
+    if (argc == 1 || !strcmp(argv[1], "sampling")) test_ws_fade_preserves_alpha();
+    if (argc == 1 || !strcmp(argv[1], "sampling")) test_ws_fade_native_clip_witness();
     puts("PASS glass_filter_lifetime_test");
 }

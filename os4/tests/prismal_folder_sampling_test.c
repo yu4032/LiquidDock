@@ -377,6 +377,28 @@ static void test_preview_grid_ubo(void) {
 #ifdef LD_PREVIEW_REFERENCE_DP
     assert(fabsf(ld_preview_style_radius(child_style)-27.2f)<.1f); /* child 102px / normal 180px × 48px radius */
 #endif
+    /* The elongated parent is a separate engine enum for both directions.
+     * A correctly encoded singleton lattice must reach the same UBO path. */
+    for(unsigned vertical=0;vertical<2;vertical++){
+        struct ld_preview_lattice slim={{.2f,.2f},{.35f,.35f},{.2f,.6f},2u|(1u<<8),3};
+        float w=169.739f,h=58.02f;
+        if(vertical){w=58.02f;h=169.739f;slim.dims=1u|(2u<<8);slim.size[0]=.6f;slim.size[1]=.2f;}
+        g_preview_views[slot].fw=w;g_preview_views[slot].fh=h;
+        g_preview_encoded[slot][0]=slim;
+        draw.kind=LD_GLASS_KIND_LARGE_FOLDER_2X1;
+        draw.folder.observed_rect[2]=w;draw.folder.observed_rect[3]=h;
+        memset(ubo,0,sizeof ubo);ld_write_vec3(ubo,0x10u,w*3,h*3,30);
+        ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_LARGE_FOLDER_2X1,1,0);
+        memcpy(&flags,ubo+0x94,4);assert(flags&32u);
+        assert(!memcmp(ubo+0x140,&slim,32));
+        draw.kind=LD_GLASS_KIND_WIDGET;
+        ld_prismal_fill_ubo_baked(ubo,&baked,3.0f,1,LD_GLASS_KIND_WIDGET,1,0);
+        memcpy(&flags,ubo+0x94,4);assert(!(flags&32u));
+    }
+    g_preview_views[slot].fw=393;g_preview_views[slot].fh=170;
+    g_preview_encoded[slot][0]=l;draw.kind=LD_GLASS_KIND_LARGE_FOLDER;
+    draw.folder.observed_rect[2]=393;draw.folder.observed_rect[3]=170;
+    memset(ubo,0,sizeof ubo);ld_write_vec3(ubo,0x10u,1179,510,30);
     /* A frozen motion packet is attached to this native filter operation,
      * not a newer page's lattice. Verify actual UBO flag/packed alpha and
      * fail-closed invalidity on the same draw. */

@@ -25,6 +25,7 @@
 #include "bootlog.h"
 #include "grid_conf.h"
 #include "glass_sampling_policy.h"
+#include "ws_glass_motion.h"
 #include "prismal_blur_resolve.h"
 #include "preview_style.h"
 #include "icon_exterior_clip.h"
@@ -658,6 +659,7 @@ static void ld_prismal_publish_opts_locked(const struct ld_prismal_options *src,
     for (int s = 0; s < LD_GLASS_SCOPE_COUNT; ++s)
         ld_prismal_bake_ubo(&g_prismal_published.scope[s], scopes ? &scopes[s] : src, d);
     ld_rf_live_update(g_prismal_published.scope[LD_GLASS_SCOPE_ICON].icon_return_fade);
+    ld_ws_glass_pause_publish(src->ws_allapps_pause_glass);
     __atomic_add_fetch(&g_prismal_generation, UINT64_C(1), __ATOMIC_RELEASE);
 }
 
@@ -998,9 +1000,9 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
      * parent's existing pass, never a second capture or a child filter. */
     if (ld_gse_preview_active() && g_home_options.glass_enabled &&
         g_home_options.glass_icons && g_home_options.large_folder_glass &&
-        !is_small_icon && kind==LD_GLASS_KIND_LARGE_FOLDER) {
+        !is_small_icon && (kind==LD_GLASS_KIND_LARGE_FOLDER||kind==LD_GLASS_KIND_LARGE_FOLDER_2X1)) {
         const struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
-        if (draw && draw->known && draw->kind==LD_GLASS_KIND_LARGE_FOLDER &&
+        if (draw && draw->known && (draw->kind==LD_GLASS_KIND_LARGE_FOLDER||draw->kind==LD_GLASS_KIND_LARGE_FOLDER_2X1) &&
             draw->folder.seen && draw->folder.model>0) {
             const float *rect=draw->folder.observed_rect;
             float rw=rect[2]-rect[0],rh=rect[3]-rect[1];
@@ -1219,6 +1221,7 @@ static int ld_compose_should_upscale(void)
  * (Acquire s0, MakeBlur s1) are not this spatial multiplier. */
 __attribute__((used)) static float ld_compose_sampling_scale(float vendor)
 {
+    if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->compose;
     if (!ld_compose_should_upscale()) return vendor;
     /* Verified Acquire callsite supplies native 0.25. Keep the old
      * full-resolution override for any different vendor Compose path. */
@@ -1328,6 +1331,7 @@ static void repl_make_reflect_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
     }
+    if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->reflect;
     g_orig_make_reflect_blur(sret, ctx, src_tex, out_opt, cmd_buf, blur, scale);
 }
 
@@ -2247,6 +2251,13 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     struct ld_hyper_engine_info eng;
     if (!ld_hyper_engine_locate(&eng)) return;
     uintptr_t base = eng.elf_base;
+#ifdef LD_ICON_SF_RENDERER_H
+    /* Before any of the relevant engine entry points are patched. */
+    int ws_fade_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_FADE_SAMPLING,
+        "workstation icon fade sampling");
+    int ws_motion_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_MOTION,
+        "workstation animation glass bypass");
+#endif
 
     uintptr_t pipe_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller10PipelineVK6CreateE",
                                                       LD_HINT_PIPELINE_VK_CREATE,
@@ -2402,6 +2413,15 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
             c1 == 0 && g_orig_compose_textures != NULL &&
             __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)),
         __ATOMIC_RELEASE);
+#endif
+#ifdef LD_ICON_SF_RENDERER_H
+    __atomic_store_n(&g_ld_ws_icon_fade_sampling_ready,
+        ws_fade_verified && c1==0 && g_orig_compose_textures &&
+        __atomic_load_n(&g_ld_compose_scale_verified,__ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
+    ld_blog("workstation icon fade sampling ready=%d",g_ld_ws_icon_fade_sampling_ready);
+    if(ws_motion_verified&&__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))
+        __atomic_store_n(&g_ws_glass_motion_engine,base,__ATOMIC_RELEASE);
 #endif
     ld_blog("prismal v2.7.9 hooks: pipe=%d baseBlur=%d reflBlur=%d tint=%d render=%d mask=%d ubo=%d sc=%d compose=%d savelayer=%d spv=%zu",
             prc, b1, b2, t1, r1, m1, u1, s1, c1, sl1, sizeof g_prismal_os4_spv);

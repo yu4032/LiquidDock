@@ -116,37 +116,39 @@ static uintptr_t ld_icon_bg_keys[LD_ICON_BG_SLOTS][LD_ICON_BG_WAYS];
 static uintptr_t ld_icon_bg_probes[LD_ICON_BG_SLOTS][LD_ICON_BG_WAYS];
 static pthread_mutex_t ld_icon_bg_lock=PTHREAD_MUTEX_INITIALIZER;
 static inline unsigned ld_icon_bg_bucket(uintptr_t p){uintptr_t x=p>>3;return (unsigned)(x^(x>>9)^(x>>19))&(LD_ICON_BG_SLOTS-1u);}
-static inline int ld_icon_bg_owner_get(uintptr_t p){
+/* State 1 ordinary, 3 verified AllApps, 4 conflicting positive scope,
+ * 2 contradictory non-icon. Scope ambiguity must not revoke icon shading,
+ * but it permanently revokes eligibility for background sharing. */
+static inline unsigned ld_icon_bg_owner_state(uintptr_t p){
     if(!p||(p&7u))return 0;
     const uintptr_t *bucket=ld_icon_bg_keys[ld_icon_bg_bucket(p)];
     for(unsigned i=0;i<LD_ICON_BG_WAYS;i++){
         uintptr_t v=__atomic_load_n(&bucket[i],__ATOMIC_ACQUIRE);
-        if((v&~(uintptr_t)7u)==p)return (v&7u)==1u?1:-1;
+        if((v&~(uintptr_t)7u)==p)return (unsigned)(v&7u);
     }
     return 0;
 }
-/* Caller owns ld_icon_bg_lock. `fresh` is used only for the actual new
- * shared() allocation. A positive marker on an existing native lifetime
- * can never erase its known contradiction. Publish the negative atomically. */
+static inline int ld_icon_bg_owner_get(uintptr_t p){
+    unsigned s=ld_icon_bg_owner_state(p);
+    return s==2?-1:s?1:0;
+}
+static inline int ld_icon_bg_owner_allapps(uintptr_t p){return ld_icon_bg_owner_state(p)==3;}
 static inline void ld_icon_bg_owner_write_locked(uintptr_t p,int state,int fresh){
     uintptr_t *bucket=ld_icon_bg_keys[ld_icon_bg_bucket(p)];
-    unsigned vacant=LD_ICON_BG_WAYS;
+    unsigned next=state<0?2u:(unsigned)state,vacant=LD_ICON_BG_WAYS;
     for(unsigned i=0;i<LD_ICON_BG_WAYS;i++){
         uintptr_t v=__atomic_load_n(&bucket[i],__ATOMIC_RELAXED);
         if((v&~(uintptr_t)7u)==p){
-            if(fresh||state<0){
-                uintptr_t next=state==0?0:p|(state>0?1u:2u);
-                __atomic_store_n(&bucket[i],next,__ATOMIC_RELEASE);
-            }
+            unsigned old=(unsigned)(v&7u),resolved=old;
+            if(fresh||next==2)resolved=next;
+            else if(old!=2&&old!=next)resolved=4;
+            __atomic_store_n(&bucket[i],resolved?p|resolved:0,__ATOMIC_RELEASE);
             return;
         }
         if(!v&&vacant==LD_ICON_BG_WAYS)vacant=i;
     }
-    /* Negative evidence only invalidates an already-positive owner, unless
-     * copying an exact negative source into a fresh lifetime. Unknown remains
-     * unknown; a completely occupied bucket fails closed without evicting. */
-    if(vacant<LD_ICON_BG_WAYS&&(state>0||(fresh&&state<0)))
-        __atomic_store_n(&bucket[vacant],p|(state>0?1u:2u),__ATOMIC_RELEASE);
+    if(vacant<LD_ICON_BG_WAYS&&next&&(next!=2||fresh))
+        __atomic_store_n(&bucket[vacant],p|next,__ATOMIC_RELEASE);
 }
 static inline void ld_icon_bg_probe_erase_locked(uintptr_t p){
     uintptr_t *bucket=ld_icon_bg_probes[ld_icon_bg_bucket(p)];
@@ -154,12 +156,13 @@ static inline void ld_icon_bg_probe_erase_locked(uintptr_t p){
         __atomic_store_n(&bucket[i],0,__ATOMIC_RELEASE);return;
     }
 }
-static inline void ld_icon_bg_owner_mark(uintptr_t p,int matched){
+static inline void ld_icon_bg_owner_mark_scope(uintptr_t p,int matched,int allapps){
     if(!p||(p&7u))return;
     pthread_mutex_lock(&ld_icon_bg_lock);
-    ld_icon_bg_owner_write_locked(p,matched>0?1:-1,0);
+    ld_icon_bg_owner_write_locked(p,matched>0?(allapps?3:1):-1,0);
     pthread_mutex_unlock(&ld_icon_bg_lock);
 }
+static inline void ld_icon_bg_owner_mark(uintptr_t p,int matched){ld_icon_bg_owner_mark_scope(p,matched,0);}
 static inline void ld_icon_bg_owner_erase(uintptr_t p){
     if(!p||(p&7u))return;
     pthread_mutex_lock(&ld_icon_bg_lock);
@@ -172,7 +175,7 @@ static inline void ld_icon_bg_owner_copy(uintptr_t src,uintptr_t dst){
     pthread_mutex_lock(&ld_icon_bg_lock);
     /* Both filters are live in the verified shared() call. Capture the
      * source state and publish the exact clone under one serialization. */
-    int state=ld_icon_bg_owner_get(src);
+    int state=(int)ld_icon_bg_owner_state(src);
     ld_icon_bg_probe_erase_locked(dst);
     ld_icon_bg_owner_write_locked(dst,state,1);
     pthread_mutex_unlock(&ld_icon_bg_lock);
