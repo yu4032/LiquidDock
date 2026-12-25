@@ -10,7 +10,7 @@ static unsigned char mem[2u*1024u*1024u];
 static const struct ld_preview_visit_method methods[]={
     {0x1100,LD_PV_CHILD_3B},{0x2200,LD_PV_CHILD_ARRAY_43},
     {0x3300,LD_PV_CHILD_SPLAY_47},{0x4400,LD_PV_CHILD_43}};
-static unsigned reads,batch_limit=LD_PREVIEW_PREFETCH_BATCH;
+static unsigned reads;
 static int full_dispatch;
 static int rd(uintptr_t p,void *out,size_t n){
     ++reads;
@@ -24,16 +24,6 @@ static int rd(uintptr_t p,void *out,size_t n){
     }
     if(p<BASE||p-BASE>sizeof mem||n>sizeof mem-(p-BASE))return 0;
     memcpy(out,mem+p-BASE,n);return 1;
-}
-/* Simulate one process_vm_readv scatter syscall. A short result only
- * reports the completed prefix; unfilled staging bytes must not be used. */
-static unsigned rd_batch(const uintptr_t *pages,unsigned count,unsigned char *out){
-    unsigned before=reads,complete=0;
-    for(unsigned i=0;i<count&&i<batch_limit;i++){
-        if(!rd(pages[i],out+(size_t)i*LD_PREVIEW_READ_BLOCK,LD_PREVIEW_READ_BLOCK))break;
-        ++complete;
-    }
-    reads=before+1;return complete;
 }
 static void w32(uintptr_t p,uint32_t x){memcpy(mem+p-BASE,&x,4);}
 static void ref(uintptr_t p,uintptr_t q){w32(p,(uint32_t)q);}
@@ -79,69 +69,11 @@ static void check_full_walk(void){
     struct ld_preview_read_stats stats=ld_preview_read_stats;ld_preview_read_cache_end();
     assert(reads==stats.raw_reads&&reads<vanilla/8u);
     printf("owner 6000-node miss: checked reads %u -> %u; cache hits %u\n",vanilla,reads,stats.block_hits);
-    /* Record only a capped full walk, then use fresh scatter prediction. */
-    w=(struct workload){ld_preview_read_cache_read,0};t=tree();reads=0;
-    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
-    ld_preview_read_cache_full_walk(rd_batch);
-    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
-    unsigned cold=ld_preview_read_stats.raw_reads;
-    assert(cold==reads&&!ld_preview_read_stats.batch_reads);
-    ld_preview_read_cache_end_walk(1);
-    w.checks=0;t=tree();reads=0;
-    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
-    ld_preview_read_cache_full_walk(rd_batch);
-    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
-    unsigned warm=ld_preview_read_stats.raw_reads;
-    assert(warm==reads&&warm<cold/3&&ld_preview_read_stats.prefetch_hits>100);
-    ld_preview_read_cache_end_walk(1);
-    printf("fresh scatter: full walk checked syscalls %u -> %u\n",cold,warm);
-    /* Cheap path-only calls must not overwrite the last capped full trace. */
-    assert(ld_preview_read_cache_begin(rd));
-    uint32_t path_value=0;assert(ld_preview_read_cache_read(BASE+4096,&path_value,4));
-    ld_preview_read_cache_end_walk(0);
-    w.checks=0;t=tree();reads=0;
-    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
-    ld_preview_read_cache_full_walk(rd_batch);
-    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
-    assert(ld_preview_read_stats.batch_reads&&ld_preview_read_stats.prefetch_hits>100);
-    ld_preview_read_cache_end_walk(1);
-    /* A partial batch cannot authorize any missing suffix. */
-    batch_limit=2;w.checks=0;t=tree();reads=0;
-    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
-    ld_preview_read_cache_full_walk(rd_batch);
-    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
-    assert(ld_preview_read_stats.raw_reads==reads&&reads>warm);
-    ld_preview_read_cache_end_walk(1);
-    batch_limit=0;w.checks=0;t=tree();reads=0;
-    assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
-    ld_preview_read_cache_full_walk(rd_batch);
-    assert(!ld_preview_tree_find(&t,start,workload_match,&w)&&t.visited==nodes);
-    assert(!ld_preview_read_stats.prefetch_hits&&ld_preview_read_stats.batch_reads&&reads>cold);
-    ld_preview_read_cache_end_walk(1);batch_limit=LD_PREVIEW_PREFETCH_BATCH;
-    /* Divergence abandons prediction and still checks the actual bytes. */
-    assert(ld_preview_read_cache_begin(rd));ld_preview_read_cache_full_walk(rd_batch);
-    uint32_t changed=0;assert(ld_preview_read_cache_read(BASE+4096,&changed,4));
-    assert(!ld_preview_read_stats.batch_reads);ld_preview_read_cache_end_walk(0);
     /* Next walk must see a newly built target, not a cached negative result. */
     cid(start+(nodes-1)*stride+128,0x21dd);
     w=(struct workload){ld_preview_read_cache_read,0};t=tree();
     assert(ld_preview_read_cache_begin(rd));t.heap.read=w.read;
-    ld_preview_read_cache_full_walk(rd_batch);
     assert(ld_preview_tree_find(&t,start,workload_match,&w)==47&&t.visited==nodes);
-    ld_preview_read_cache_end();
-    /* Overflowing a bounded demand trace must disable its next prediction,
-     * not silently publish a truncated sequence. Force identical cache
-     * bucket pages to alternate past capacity. */
-    uintptr_t page_a=BASE+0x1000,page_b=page_a+4096;
-    uintptr_t hash=page_a/LD_PREVIEW_READ_BLOCK;
-    hash=(hash^(hash>>7)^(hash>>16))&(LD_PREVIEW_READ_SLOTS-1u);
-    for(;;page_b+=4096){uintptr_t k=page_b/LD_PREVIEW_READ_BLOCK;if(((k^(k>>7)^(k>>16))&(LD_PREVIEW_READ_SLOTS-1u))==hash)break;}
-    assert(page_b<BASE+sizeof mem);
-    assert(ld_preview_read_cache_begin(rd));ld_preview_read_cache_full_walk(NULL);
-    for(unsigned i=0;i<LD_PREVIEW_PREFETCH_TRACE+1u;i++)assert(ld_preview_read_cache_read(i&1?page_a:page_b,&path_value,4));
-    ld_preview_read_cache_end_walk(1);
-    assert(ld_preview_read_cache_begin(rd));ld_preview_read_cache_full_walk(rd_batch);
-    assert(ld_preview_read_cache_read(page_b,&path_value,4)&&!ld_preview_read_stats.batch_reads);
     ld_preview_read_cache_end();full_dispatch=0;
 }
 static void check_indexed_scene(void){
@@ -171,6 +103,95 @@ static void check_indexed_scene(void){
     }
     assert(hits>=28&&replayed==hits*(depth+1));
     printf("owner indexed scene: %u distinct layers replayed in %u nodes (cold scan=%u)\n",hits,replayed,1+branches*depth);
+    full_dispatch=0;
+}
+/* CI279 opening layers occur along the same depth-405 route, separated
+ * by 93 DFS nodes. A current-root replay can reconstruct the next siblings. */
+static void check_dfs_continuation(void){
+    const unsigned branches=24,prefix=312,depth=93;const size_t stride=256;
+    const uintptr_t root=OBJ(16384),arr=OBJ(1024),first=root+(prefix+1)*stride;
+    memset(mem,0,sizeof mem);full_dispatch=1;
+    for(unsigned i=0;i<=prefix;i++){
+        uintptr_t e=root+i*stride;cid(e,i==prefix?2:1);
+        if(i){ref(e+7,e-stride);ref(e-stride+0x3b,e);}
+    }
+    uintptr_t parent=root+prefix*stride;
+    cid(arr,0x5a);ref(parent+0x43,arr);w32(arr+0xb,branches*2);
+    for(unsigned branch=0;branch<branches;branch++){
+        uintptr_t start=first+branch*depth*stride;ref(arr+0xf+4*branch,start);ref(start+7,parent);
+        for(unsigned i=0;i<depth;i++){
+            uintptr_t e=start+i*stride;cid(e,1);
+            if(i){ref(e+7,e-stride);ref(e-stride+0x3b,e);}
+            if(i==depth-1){ref(e+0x93,OBJ(4096+branch*16));ref(e+0x97,OBJ(8192));w32(e+0x9b,branch+1);}
+        }
+    }
+    struct query q={OBJ(4096+(branches-1)*16),OBJ(8192),NULL};struct ld_preview_tree t=tree();
+    struct ld_preview_tree_path path;
+    assert(ld_preview_tree_find_indexed(&t,root,index_match,&q)==branches);
+    assert(ld_preview_path_get(q.layer,&path)&&path.depth==405);
+    unsigned forward=0,baseline_nodes=0,replayed_nodes=0;
+    for(unsigned branch=branches-1;branch>0;branch--){
+        q.layer=OBJ(4096+(branch-1)*16);t=tree();
+        struct ld_preview_tree_frontier frontier={0};
+        uintptr_t e=ld_preview_tree_replay_frontier(&t,root,&path,&frontier);
+        assert(e&&!match(&q,e)&&t.visited==406);
+        assert(ld_preview_tree_continue_indexed(&t,e,&path,&frontier,index_match,&q)==branch);
+        assert(t.visited==406+93);
+        forward+=t.visited-406;replayed_nodes+=t.visited;
+        struct ld_preview_tree original=tree();
+        assert(ld_preview_tree_find(&original,root,match,&q)==branch);
+        baseline_nodes+=original.visited;
+        assert(ld_preview_path_get(q.layer,&path)==1&&path.depth==405);
+    }
+    assert(forward==(branches-1)*depth&&baseline_nodes>replayed_nodes*2u);
+    printf("owner continuation: %u exact sibling matches in %u new nodes; total visits %u -> %u\n",branches-1,forward,baseline_nodes,replayed_nodes);
+    /* A target before the path cannot be found in the forward frontier.
+     * The original walk must remain available, with its independent budget. */
+    q.layer=OBJ(4096+(branches-1)*16);t=tree();
+    struct ld_preview_tree_frontier f={0};
+    uintptr_t e=ld_preview_tree_replay_frontier(&t,root,&path,&f);
+    assert(e&&!match(&q,e)&&!ld_preview_tree_continue_indexed(&t,e,&path,&f,index_match,&q));
+    t.visited=t.unsupported=0;
+    assert(ld_preview_tree_find_indexed(&t,root,index_match,&q)==branches);
+    assert(ld_preview_path_get(q.layer,&path)==1);
+    /* Skip four siblings = 372 nodes, still within the continuation bound. */
+    q.layer=OBJ(4096+(branches-5)*16);t=tree();
+    e=ld_preview_tree_replay_frontier(&t,root,&path,&f);
+    assert(e&&ld_preview_tree_continue_indexed(&t,e,&path,&f,index_match,&q)==branches-4);
+    assert(t.visited==406+4*depth);
+    /* More than the bound: cannot return a cached positive even when the
+     * same layer remains present. Fall back at an untouched full budget. */
+    q.layer=OBJ(4096+(branches-6)*16);t=tree();
+    e=ld_preview_tree_replay_frontier(&t,root,&path,&f);
+    assert(e&&!ld_preview_tree_continue_indexed(&t,e,&path,&f,index_match,&q));
+    assert(t.visited==406+LD_PREVIEW_TREE_CONTINUE_LIMIT);
+    assert(!ld_preview_tree_continue_indexed(&t,e,&path,&f,index_match,&q)); /* one-shot */
+    t=tree();e=ld_preview_tree_replay_frontier(&t,root,&path,&f);
+    assert(e);t.visited=LD_PREVIEW_TREE_LIMIT-1;
+    assert(!ld_preview_tree_continue_indexed(&t,e,&path,&f,index_match,&q));
+    assert(t.visited==LD_PREVIEW_TREE_LIMIT);
+    t.visited=t.unsupported=0;
+    assert(ld_preview_tree_find_indexed(&t,root,index_match,&q)==branches-5);
+    /* Valid route but wrong material recipe: continuation and normal walk
+     * reject the target. No authoritative result comes from path alone. */
+    q.layer=OBJ(4096+(branches-2)*16);q.recipe=OBJ(8224);t=tree();
+    e=ld_preview_tree_replay_frontier(&t,root,&path,&f);
+    assert(e&&!ld_preview_tree_continue_indexed(&t,e,&path,&f,index_match,&q));
+    t.visited=t.unsupported=0;
+    assert(!ld_preview_tree_find_indexed(&t,root,index_match,&q));
+    /* Rebuilt / moved child parsed afresh. Invalid subtree backlinks never
+     * enter the frontier, and invalidated replay routes fail safely. */
+    q.recipe=OBJ(8192);uintptr_t replacement=OBJ(16384+(prefix+1+branches*depth)*stride);
+    uintptr_t leaf=first+(branches-2)*depth*stride+(depth-1)*stride;
+    cid(replacement,1);ref(replacement+7,leaf-stride);ref(leaf-stride+0x3b,replacement);
+    ref(replacement+0x93,q.layer);ref(replacement+0x97,q.recipe);w32(replacement+0x9b,777);
+    t=tree();e=ld_preview_tree_replay_frontier(&t,root,&path,&f);
+    assert(e&&ld_preview_tree_continue_indexed(&t,e,&path,&f,index_match,&q)==777);
+    ref(replacement+7,root);t=tree();e=ld_preview_tree_replay_frontier(&t,root,&path,&f);
+    assert(e&&!ld_preview_tree_continue_indexed(&t,e,&path,&f,index_match,&q));
+    ref(root+stride+7,0);t=tree();
+    assert(!ld_preview_tree_replay_frontier(&t,root,&path,&f));
+    assert(!ld_preview_tree_continue_indexed(&t,0,&path,&f,index_match,&q));
     full_dispatch=0;
 }
 int main(void){
@@ -263,5 +284,6 @@ int main(void){
     cid(splay,8);q.layer=layer2;q.recipe=other;t=tree();assert(!ld_preview_tree_find(&t,root,match,&q)&&t.unsupported);
     check_full_walk();
     check_indexed_scene();
+    check_dfs_continuation();
     return 0;
 }

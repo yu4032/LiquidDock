@@ -80,15 +80,6 @@ static int64_t ld_preview_scene_match_indexed(void *opaque,uintptr_t element,con
     int64_t id=ld_preview_scene_match_element(m,element);
     m->traversal_path=NULL;m->index_only=0;return id;
 }
-/* Checked scatter read into fresh contiguous staging storage. A partial
- * result authorizes only its whole-page prefix, never unfilled bytes. */
-static unsigned ld_preview_scatter_read(const uintptr_t *pages,unsigned count,unsigned char *out){
-    if(!pages||!out||!count||count>LD_PREVIEW_PREFETCH_BATCH)return 0;
-    struct iovec local={out,(size_t)count*LD_PREVIEW_READ_BLOCK},remote[LD_PREVIEW_PREFETCH_BATCH];
-    for(unsigned i=0;i<count;i++)remote[i]=(struct iovec){(void*)pages[i],LD_PREVIEW_READ_BLOCK};
-    ssize_t got=syscall(SYS_process_vm_readv,getpid(),&local,1,remote,count,0);
-    return got>0&&(size_t)got<=local.iov_len?(unsigned)((size_t)got/LD_PREVIEW_READ_BLOCK):0;
-}
 static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect) {
     if((!ld_icon_bg_enabled()&&!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))||
        !__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE))return;
@@ -136,7 +127,7 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
             .icon_candidate=icon_candidate,.folder_candidate=folder_candidate};
         int64_t id=0;unsigned nodes=0,unsupported=0;
         struct ld_preview_read_stats cache_stats={0};
-        uint64_t walk_us=0;unsigned path_nodes=0;int path_hit=0,full_index=0;
+        uint64_t walk_us=0;unsigned path_nodes=0,nearby_nodes=0;int path_hit=0,fallback=0;
         /* Stock trace creator (if already populated) provides the exact
          * current RenderObjectElement without traversing the root. Never
          * enable tracing or trust its pointer without layer+recipe checks. */
@@ -170,28 +161,39 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
                     struct ld_preview_tree_path path;
                     int hint=ld_preview_path_get(layer,&path);
                     if(hint){
-                        uintptr_t el=ld_preview_tree_replay_path(&tree,root,&path);
+                        /* CI279: expanded-folder targets are adjacent in
+                         * the live DFS order (typically 93 nodes apart).
+                         * Rebuild the pending siblings during checked path
+                         * replay, then walk its immediate successor only.
+                         * A hint is never sufficient owner evidence. */
+                        struct ld_preview_tree_frontier frontier={0};
+                        int nearby=opening&&icon_candidate&&!folder_candidate;
+                        uintptr_t el=nearby?ld_preview_tree_replay_frontier(&tree,root,&path,&frontier):
+                            ld_preview_tree_replay_path(&tree,root,&path);
                         path_nodes=tree.visited;
-                        /* A failed replay must not consume the ordinary DFS
-                         * budget or become a negative ownership decision. */
                         if(el)id=ld_preview_scene_match_indexed(&match,el,&path,0);
                         if(match.target_found)path_hit=hint;
-                        else {ld_preview_path_forget(layer);tree.visited=tree.unsupported=0;id=0;}
+                        else if(el&&nearby){
+                            unsigned before=tree.visited;
+                            id=ld_preview_tree_continue_indexed(&tree,el,&path,&frontier,ld_preview_scene_match_indexed,&match);
+                            nearby_nodes=tree.visited-before;
+                            if(match.target_found)path_hit=3;
+                        }
+                        /* Neither a failed replay nor the bounded neighbour
+                         * search consumes the normal DFS budget. */
+                        if(!match.target_found){ld_preview_path_forget(layer);tree.visited=tree.unsupported=0;id=0;}
                     }
                     if(!match.target_found){
-                        /* Opening introduces a batch of new child layers.
-                         * Finish at most the first bounded index walk for
-                         * that exact stock open event. After the original
-                         * target is proven, only collect routes; never change
-                         * the first match or its material/owner decision. */
-                        static __thread uint64_t indexed_open_epoch;
-                        full_index=cached&&open_epoch&&open_epoch!=indexed_open_epoch&&opening;
-                        if(full_index)indexed_open_epoch=open_epoch;
-                        if(cached)ld_preview_read_cache_full_walk(ld_preview_scatter_read);
-                        id=ld_preview_tree_walk_indexed(&tree,root,ld_preview_scene_match_indexed,&match,full_index);
+                        /* A full index on the first opening miss used to
+                         * deliberately visit 6000 nodes even after the match.
+                         * CI279 found the next 18 targets outside those
+                         * reusable layer hashes, so retain only ordinary
+                         * opportunistic indexing and stop at the exact match. */
+                        fallback=1;
+                        id=ld_preview_tree_find_indexed(&tree,root,ld_preview_scene_match_indexed,&match);
                     }
                     match.traversal_heap=NULL;
-                    if(cached){cache_stats=ld_preview_read_stats;ld_preview_read_cache_end_walk(!path_hit&&tree.visited==LD_PREVIEW_TREE_LIMIT);}
+                    if(cached){cache_stats=ld_preview_read_stats;ld_preview_read_cache_end();}
                     if(timing&&clock_gettime(CLOCK_MONOTONIC,&end)==0){
                         int64_t ns=(int64_t)(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
                         if(ns>0)walk_us=(uint64_t)ns/1000u;
@@ -202,7 +204,7 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
         }
         if(match.icon_candidate&&nodes){
             if(match.icon_match)ld_icon_bg_owner_mark(filter,1);
-            ld_icon_bg_report(path_hit?"path":nodes==1?"creator":"first material",match.target_found,&match.icon_probe,nodes);
+            ld_icon_bg_report(path_hit==3?"nearby":path_hit?"path":nodes==1?"creator":"first material",match.target_found,&match.icon_probe,nodes);
         }
         if(match.folder_match&&id>0&&folder_candidate){
             __atomic_store_n(&ld_preview_owner_active,1,__ATOMIC_RELEASE);
@@ -216,8 +218,8 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
             static __thread unsigned reports;
             if(last_epoch!=probe_epoch){last_epoch=probe_epoch;reports=0;}
             if(reports<32u){++reports;
-                ld_blog("preview scene owner id=%lld nodes=%u unsupported=%u walk_us=%llu cache_raw=%u cache_hits=%u path=%d path_nodes=%u index=%d depth=%u indexed_routes=%u batch_reads=%u prefetch_hits=%u epoch=%llu open=%d icon=%d folder=%d found=%d folder_match=%d scope=%d",
-                    (long long)id,nodes,unsupported,(unsigned long long)walk_us,cache_stats.raw_reads,cache_stats.block_hits,path_hit,path_nodes,full_index,match.target_depth,match.indexed_paths,cache_stats.batch_reads,cache_stats.prefetch_hits,(unsigned long long)probe_epoch,opening,icon_candidate,folder_candidate,match.target_found,match.folder_match,ld_glass_filter_scope_lookup(filter));}
+                ld_blog("preview scene owner id=%lld nodes=%u unsupported=%u walk_us=%llu cache_raw=%u cache_hits=%u path=%d path_nodes=%u nearby_nodes=%u fallback=%d depth=%u indexed_routes=%u epoch=%llu open=%d icon=%d folder=%d found=%d folder_match=%d scope=%d",
+                    (long long)id,nodes,unsupported,(unsigned long long)walk_us,cache_stats.raw_reads,cache_stats.block_hits,path_hit,path_nodes,nearby_nodes,fallback,match.target_depth,match.indexed_paths,(unsigned long long)probe_epoch,opening,icon_candidate,folder_candidate,match.target_found,match.folder_match,ld_glass_filter_scope_lookup(filter));}
 
         }
     }

@@ -58,6 +58,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     if (vt != expect) return LD_GLASS_ACQUIRE_NATIVE;
     int prismal_active = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
     int raw_scope = ld_glass_filter_scope_lookup((uintptr_t)obj);
+    int exact_icon_draw = 0;
 #ifdef LD_GSE_ICON_IDENTITY
     if(g_ld_gse_draw_kind&&g_ld_gse_draw_kind->known&&g_ld_gse_draw_kind->kind==LD_GLASS_KIND_SMALL_ICON){
         int bg=ld_icon_bg_owner_get((uintptr_t)obj);
@@ -70,6 +71,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
                 g_ld_gse_draw_kind->icon_identity_reasons|=reasons;
             }
         }else if(g_ld_gse_draw_kind->icon_identity==0)g_ld_gse_draw_kind->icon_identity=1;
+        exact_icon_draw=bg==1&&!other_scope&&g_ld_gse_draw_kind->icon_identity==1;
     }
 #endif
 #ifdef LD_ICON_SF_RENDERER_H
@@ -113,9 +115,30 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
 #ifdef LD_GLASS_SUPERELLIPSE_H
     is_small_icon = (g_ld_gse_tls_kind == LD_GLASS_KIND_SMALL_ICON);
 #endif
+    /* Lazy 1383 GlassWidget materialization occurs beyond its Dart scope;
+     * an ordinary background with an exact owner witness can therefore have
+     * raw GLOBAL even when its render geometry is known. The native clone
+     * carries that stronger witness independently of the sampling marker.
+     * Honor the existing opt-in only for the actual window-background path:
+     * rate=0 uses stock PassBlurState; never invent the window flag, reclassify
+     * the material scope, or admit other geometries and explicit scopes. */
+    int exact_shared_icon = prismal_active && g_home_options.glass_enabled &&
+        g_home_options.glass_icons && (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
+        raw_scope==LD_GLASS_SCOPE_GLOBAL && exact_icon_draw && window_blur;
     int downsample_icon = is_small_icon &&
         (sampling & LD_SAMPLING_ICON_ENABLED) &&
-        ld_glass_filter_is_icon((uintptr_t)obj, raw_scope);
+        (ld_glass_filter_is_icon((uintptr_t)obj, raw_scope) || exact_shared_icon);
+    if (is_small_icon && exact_icon_draw && raw_scope==LD_GLASS_SCOPE_GLOBAL &&
+        g_home_options.debug_logging) {
+        static unsigned reports;
+        if(__atomic_load_n(&reports,__ATOMIC_RELAXED)<8u&&
+           __atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<8u) {
+            int32_t rate=0;memcpy(&rate,(uint8_t*)obj+0x34u,sizeof rate);
+            ld_blog("icon sampling exact owner window=%u override=%d enabled=%d admitted=%d stock_rate=%d",
+                    window_blur,!!(sampling&LD_SAMPLING_OVERRIDE_ENABLED),
+                    !!(sampling&LD_SAMPLING_ICON_ENABLED),downsample_icon,rate);
+        }
+    }
     if (sampling & LD_SAMPLING_OVERRIDE_ENABLED) {
         /* Set pass_blur_rate = -1 in BOTH UnwrapGlassFilter and AcquireGlassBlurTextures
          * (matching abae314f) so DrawHyperMaterial sees rate = -1 before choosing
