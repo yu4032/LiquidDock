@@ -12,6 +12,7 @@
 #include "engine_1383_regions.h"
 #include "icon_exterior_clip.h"
 static uintptr_t g_ld_icon_rect_witness_base;
+static unsigned g_ld_icon_nested_rect_witness_ready;
 static void (*g_drawer_parent_frame_cleanup)(void);
 
 struct ld_rf_hfa4 { float x,y,r,b; };
@@ -74,7 +75,8 @@ static void ld_rf_render_target_scoped(void *context,void *target,void *list,
         struct ld_rf_hfa4 rect,unsigned flag,const float *matrix,uintptr_t lr){
     struct ld_icon_rect_witness_scope scope;
     struct ld_icon_rect_witness_scope *prior=g_ld_icon_rect_witness;
-    scope.canvas=NULL;scope.valid=0;
+    scope.canvas=NULL;scope.valid=0;scope.nested_valid=0;
+    scope.nested_ready=__atomic_load_n(&g_ld_icon_nested_rect_witness_ready,__ATOMIC_ACQUIRE);
     g_ld_icon_rect_witness=(!prior&&__atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE)&&
         (lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||lr==g_rf_engine_base+0xf4d2d0u))?&scope:NULL;
     void (*cleanup)(void)=__atomic_load_n(&g_drawer_parent_frame_cleanup,__ATOMIC_ACQUIRE);
@@ -203,12 +205,21 @@ static void ld_rf_probe_end_replay(void *self) {
  * ancestor rule. Observe the native append, not merely a matching AABB. */
 typedef void (*ld_icon_clip_geometry_fn)(void*,const void*,unsigned,bool,bool);
 static ld_icon_clip_geometry_fn g_ld_icon_clip_geometry_orig;
-static inline int ld_icon_root_replay(const void *canvas,uintptr_t *replay,unsigned *nr){
-    uintptr_t sub=0;unsigned ns=0;
-    return ld_icon_clip_vector(canvas,0xf8,0x30,8,&sub,&ns)&&ns==1&&
-           ld_icon_clip_vector((void*)sub,0,0x120,64,replay,nr);
+static inline int ld_icon_clip_subpass_count(const void *canvas,unsigned *count){
+    uintptr_t sub=0;
+    return ld_icon_clip_vector(canvas,0xf8,0x30,8,&sub,count)&&*count;
 }
-static inline int ld_icon_read_root_matrix(const void *canvas,float m[16]){
+static inline int ld_icon_current_replay(const void *canvas,uintptr_t *replay,unsigned *nr,
+                                        unsigned *depth,float origin[2]){
+    uintptr_t sub=0,origins=0;unsigned ns=0,no=0;
+    if(!ld_icon_clip_vector(canvas,0xf8,0x30,8,&sub,&ns)||!ns||
+       !ld_icon_clip_vector(canvas,0x178,0x138,7,&origins,&no)||no+1!=ns)return 0;
+    *depth=ns-1u;origin[0]=origin[1]=0;
+    if(no)memcpy(origin,(const void*)(origins+(no-1u)*0x138u+0x128u),8);
+    return isfinite(origin[0])&&isfinite(origin[1])&&
+        ld_icon_clip_vector((const void*)(sub+*depth*0x30u),0,0x120,64,replay,nr);
+}
+static inline int ld_icon_read_clip_matrix(const void *canvas,float m[16]){
     uint64_t start=ld_icon_clip_u64(canvas,0x138),count=ld_icon_clip_u64(canvas,0x140);
     uintptr_t pages=ld_icon_clip_ptr(canvas,0x120),end=ld_icon_clip_ptr(canvas,0x128);
     if(!pages||pages<4096||end<pages||(end-pages)%8||!count||count>0x10000||
@@ -220,37 +231,77 @@ static inline int ld_icon_read_root_matrix(const void *canvas,float m[16]){
     memcpy(m,(void*)(p+(i&15u)*0x260u),64);
     return ld_icon_affine(m);
 }
+/* PushSubpass(optional<Rect>, height) receives the option by pointer in x1.
+ * The native object is Canvas+0xf8. Observe the actual clip stack lifecycle
+ * instead of assuming that replay buffer addresses identify a mask lifetime. */
+static void (*g_ld_icon_push_subpass_orig)(void*,const void*,uint64_t);
+static void (*g_ld_icon_pop_subpass_orig)(void*);
+static inline struct ld_icon_rect_witness_scope *ld_icon_subpass_witness(void *self){
+    struct ld_icon_rect_witness_scope *s=g_ld_icon_rect_witness;
+    return s&&s->nested_ready&&s->canvas&&(uint8_t*)s->canvas+0xf8u==self?s:NULL;
+}
+static inline void ld_icon_nested_witness_disable(struct ld_icon_rect_witness_scope *s){
+    if(s){s->nested_ready=0;s->nested_valid=0;}
+}
+static void ld_icon_push_subpass(void *self,const void *bounds,uint64_t height){
+    struct ld_icon_rect_witness_scope *s=ld_icon_subpass_witness(self);
+    unsigned before=0,after=0;
+    if(s){if(ld_icon_clip_subpass_count(s->canvas,&before)&&before<8)ld_icon_rect_witness_invalidate_from(s,before);
+          else ld_icon_nested_witness_disable(s);}
+    g_ld_icon_push_subpass_orig(self,bounds,height);
+    if(s&&s==g_ld_icon_rect_witness&&s->nested_ready&&
+       (!ld_icon_clip_subpass_count(s->canvas,&after)||after!=before+1u))ld_icon_nested_witness_disable(s);
+}
+static void ld_icon_pop_subpass(void *self){
+    struct ld_icon_rect_witness_scope *s=ld_icon_subpass_witness(self);
+    unsigned before=0,after=0;
+    if(s){if(ld_icon_clip_subpass_count(s->canvas,&before)&&before>1)ld_icon_rect_witness_invalidate_from(s,before-1u);
+          else ld_icon_nested_witness_disable(s);}
+    g_ld_icon_pop_subpass_orig(self);
+    if(s&&s==g_ld_icon_rect_witness&&s->nested_ready&&
+       (!ld_icon_clip_subpass_count(s->canvas,&after)||after+1u!=before))ld_icon_nested_witness_disable(s);
+}
 static void ld_icon_clip_geometry(void *canvas,const void *geometry,unsigned op,bool aa,bool special){
     uintptr_t lr=(uintptr_t)__builtin_return_address(0);
     uintptr_t base=__atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE);
     struct ld_icon_rect_witness_scope *s=g_ld_icon_rect_witness;
-    uintptr_t replay=0;unsigned nr=0;
-    float m[16];struct ld_icon_clip_rect raw={0};int candidate=0;
-    if(base&&s&&s->canvas==canvas&&ld_icon_root_replay(canvas,&replay,&nr)){
-        /* Native Restore trims replay end; any new ClipGeometry may reuse
-         * its index. Revoke stale tags before even a nonrectangular append. */
-        ld_icon_rect_witness_prune(s,nr);
+    uintptr_t replay=0;unsigned nr=0,depth=0;
+    float m[16],expected[16],origin[2];struct ld_icon_clip_rect raw={0};int candidate=0;
+    if(base&&s&&s->canvas==canvas&&ld_icon_current_replay(canvas,&replay,&nr,&depth,origin)&&
+       (!depth||s->nested_ready)){
+        /* Restore can trim this replay vector within the same subpass. A
+         * later ClipGeometry append at the same index must never reuse a tag. */
+        ld_icon_rect_witness_prune_depth(s,depth,nr);
         if(nr<64&&geometry&&op==1&&!special&&
            (lr==base+0xc50c9cu||lr==base+0xc5127cu)&&
-           ld_icon_clip_ptr(geometry,0)==base+0x119b280u&&ld_icon_read_root_matrix(canvas,m)){
+           ld_icon_clip_ptr(geometry,0)==base+0x119b280u&&ld_icon_read_clip_matrix(canvas,m)&&
+           ld_icon_clip_local_matrix(m,origin[0],origin[1],expected)){
             struct ld_icon_clip_rect r=ld_icon_clip_read_rect(geometry,8);
             candidate=ld_icon_bounds(m,r.l,r.t,r.r,r.b,&raw);
         }
     }
     g_ld_icon_clip_geometry_orig(canvas,geometry,op,aa,special);
-    unsigned after=0;
-    if(!candidate||g_ld_icon_rect_witness!=s||!ld_icon_root_replay(canvas,&replay,&after)||after!=nr+1)return;
+    unsigned after=0,after_depth=0;float after_origin[2];
+    if(!candidate||g_ld_icon_rect_witness!=s||(!s->nested_ready&&depth)||
+       !ld_icon_current_replay(canvas,&replay,&after,&after_depth,after_origin)||
+       after!=nr+1u||after_depth!=depth||memcmp(origin,after_origin,sizeof origin))return;
     const uint8_t *e=(const uint8_t*)(replay+nr*0x120u);
     float frozen[16];memcpy(frozen,e+0xc8,64);
     if(!ld_icon_affine(frozen))return;
-    for(unsigned k=0;k<16;k++)if(fabsf(frozen[k]-m[k])>.001f)return;
-    ld_icon_rect_witness_record(s,nr,e,raw);
+    for(unsigned k=0;k<16;k++)if(fabsf(frozen[k]-expected[k])>.001f)return;
+    ld_icon_rect_witness_record_depth(s,depth,nr,e,raw);
 }
 static void ld_icon_rect_witness_install(const struct native_api *api,const struct ld_hyper_engine_info *eng){
     if(g_ld_icon_clip_geometry_orig||!api||!api->hook||
        !ld_engine_1383_match(eng,LD_ENGINE_1383_FILL_RECT,"icon FillRect witness"))return;
     uintptr_t base=eng->elf_base;
     if(api->hook((void*)(base+0xc394ecu),(void*)ld_icon_clip_geometry,(void**)&g_ld_icon_clip_geometry_orig)==0&&g_ld_icon_clip_geometry_orig){
+        if(ld_engine_1383_match(eng,LD_ENGINE_1383_NESTED_RECT_SCOPE,"icon nested FillRect lifecycle")&&
+           api->hook((void*)(base+0xd7b700u),(void*)ld_icon_push_subpass,(void**)&g_ld_icon_push_subpass_orig)==0&&g_ld_icon_push_subpass_orig&&
+           api->hook((void*)(base+0xd7b8d4u),(void*)ld_icon_pop_subpass,(void**)&g_ld_icon_pop_subpass_orig)==0&&g_ld_icon_pop_subpass_orig){
+            __atomic_store_n(&g_ld_icon_nested_rect_witness_ready,1,__ATOMIC_RELEASE);
+            ld_blog("icon exterior nested FillRect lifecycle witness ready");
+        }
         __atomic_store_n(&g_ld_icon_rect_witness_base,base,__ATOMIC_RELEASE);
         ld_blog("icon exterior FillRect replay producer witness installed");
     }

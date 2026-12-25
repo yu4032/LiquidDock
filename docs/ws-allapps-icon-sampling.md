@@ -312,3 +312,32 @@ reports `endpass_seen`, `endpass_elided`, `recovered`, and `reuse_failed`.
 These are real admission counts, not GPU time. The prerequisite dependency
 model for 32 mask-parent misses found 32 redundant EndPass boundaries
 removed with identical modeled pixels; it does not predict device FPS.
+
+## Drawer scroll shadow: nested rectangular viewport proof
+
+After CI293 the user observed improved performance, but the exterior shadow
+was visible only at zero vertical displacement. An earlier ordinary-drawer
+log already showed stage33 at depth 2 on a full-size 1880x3008 target (e.g.
+101078.738 and 101119.842). This is the rejected preceding GPU clip replay,
+not a material parameter or sampling-color change. When TopFadeMask is
+active, the viewport can produce a genuine rectangle GPU replay inside the
+mask's child pass. The former FillRect producer records only depth 0 and
+`ld_icon_rect_witness_match` rejects every nested depth, even with an exact
+rectangular native producer. The host regression recreates this failure with
+a nonzero mask origin and full target: it fails before the nested witness,
+then admits a bounded exterior scissor after the same exact witness.
+
+Track bounded same-frame FillRect witnesses by native subpass depth and
+replay index (a sparse 32-entry nested pool; preserve the existing root
+bank). The exact 1383 EntityPassClipStack PushSubpass/PopSubpass functions
+invalidate a new or popped depth and all descendants, even when native
+allocator addresses and bytes happen to be identical across sibling masks.
+Native ClipGeometry at c3956c..c396d0 subtracts the saved target origin from
+its frozen transform; preserve raw bounds in global coordinates, verify the
+actual pass-local replay matrix, and match every ancestor's actual retained
+coverage. Nested admission is disabled if either lifecycle hook cannot be
+attested/installed, the depth transition is unexpected, or a slot is missing.
+No round, difference, unknown or stale clip is widened. Native body, fade
+mask, real target bounds and actual ancestor clipping remain unchanged.
+Tight icon-sized targets still cannot truthfully admit exterior geometry;
+this change does not pretend a larger scissor can create missing pixels.

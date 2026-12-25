@@ -14,6 +14,7 @@ enum ld_engine_1383_feature {
     LD_ENGINE_1383_PREVIEW_SCENE=1u<<5,
     LD_ENGINE_1383_WS_FADE_SAMPLING=1u<<6,
     LD_ENGINE_1383_WS_MOTION=1u<<7,
+    LD_ENGINE_1383_NESTED_RECT_SCOPE=1u<<8,
 };
 static const struct ld_engine_region ld_engine_1383_regions[]={
     {"Canvas::ClipGeometry",0xc394ecu,0x1c4cu,"d5560b111561f1cc1332c7f58300a58bd827c709ac176cc915a3899772b36d92",LD_ENGINE_1383_ICON_CLIP|LD_ENGINE_1383_FILL_RECT},
@@ -45,8 +46,8 @@ static const struct ld_engine_region ld_engine_1383_regions[]={
     {"SaveLayer target sizing",0xc366c8u,0x198u,"d13ad2ec88e4e09c923331880a520fc972281d9ca38dacb3bb4720bc01950c16",LD_ENGINE_1383_ICON_CLIP},
     {"RenderToTarget",0xc621dcu,0x5ee4u,"d6c9314a0eeaa8eab4aad2617fdc71615c2983c483a279771ec023fbb4351bcd",LD_ENGINE_1383_ICON_CLIP|LD_ENGINE_1383_ROOT_RENDER},
     {"LazyRenderingConfig initialization",0xc2d4e0u,0x184u,"1cdec450252219c663129fc8e5f087868e6beb2f1e1655846b6502adc0eef3c1",LD_ENGINE_1383_ICON_CLIP},
-    {"EntityPassClipStack::PushSubpass",0xd7b700u,0x1d4u,"64bd1fee9e6493368ed9406f110b31bbdfbd06b624e99ae8fbb8984bcfc573a2",LD_ENGINE_1383_ICON_CLIP},
-    {"EntityPassClipStack::PopSubpass",0xd7b8d4u,0x150u,"16cfd0f72efd2d95cac131afa6f6e2476ba0a63691d114d22bca48c9832a9521",LD_ENGINE_1383_ICON_CLIP},
+    {"EntityPassClipStack::PushSubpass",0xd7b700u,0x1d4u,"64bd1fee9e6493368ed9406f110b31bbdfbd06b624e99ae8fbb8984bcfc573a2",LD_ENGINE_1383_ICON_CLIP|LD_ENGINE_1383_NESTED_RECT_SCOPE},
+    {"EntityPassClipStack::PopSubpass",0xd7b8d4u,0x150u,"16cfd0f72efd2d95cac131afa6f6e2476ba0a63691d114d22bca48c9832a9521",LD_ENGINE_1383_ICON_CLIP|LD_ENGINE_1383_NESTED_RECT_SCOPE},
     {"FillRectGeometry::GetCoverage (shared)",0xd00718u,0x164u,"84e86a06260927443af1ac6456ce6a99568c7720744127fb58d6446539a886f3",LD_ENGINE_1383_ICON_CLIP},
     {"TRect::TransformBounds",0x70a2d0u,0x160u,"45c766167d3517b70513c161a715c109863a95836359f973e413191a0deeec61",LD_ENGINE_1383_ICON_CLIP},
     {"DlDispatcherBase::transformFullPerspective",0xc50a18u,0x114u,"9d209fee4f6ad46da0796d4fe62dc09183a348ea59351763b82c9bba469fd1db",LD_ENGINE_1383_ICON_CLIP},
