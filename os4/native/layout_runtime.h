@@ -178,11 +178,20 @@ __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context 
     }
     int prev_cols = g_runtime_columns;
     int prev_rows = g_runtime_rows;
+#ifdef LD_ICON_GLASS_H
+    int prev_dir = g_runtime_direction;
+#endif
     g_rotation_direction=direction;
     if(direction>=0 && direction<=1 && livecols==(direction?g_grid_rows:g_grid_cols)
             && liverows==(direction?g_grid_cols:g_grid_rows)) {
         g_runtime_columns=livecols; g_runtime_rows=liverows; g_runtime_direction=direction;
     }
+#ifdef LD_ICON_GLASS_H
+    if (direction >= 0 && direction <= 1 && prev_dir >= 0 && prev_dir != direction &&
+        g_icon_glass_radius_installed) {
+        __atomic_store_n(&g_dock_size_dirty, 1u, __ATOMIC_RELEASE);
+    }
+#endif
     int square=g_grid_cols>0 && g_grid_cols==g_grid_rows,changed_square=0;
     if(square && direction>=0 && g_layout_hooks_ready) {
         const char *sq_path = ld_is_workstation_layout_active() ? LD_WS_DESK_LAYOUT_FILE : LD_LAYOUT_FILE;

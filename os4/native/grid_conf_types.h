@@ -315,6 +315,12 @@ struct ld_grid_conf {
     int getstream_add_target_present;
     uint64_t getstream_add_vaddr;
     size_t getstream_add_size;
+    int begin_frame_target_present;
+    uint64_t begin_frame_vaddr;
+    size_t begin_frame_size;
+    int draw_frame_target_present;
+    uint64_t draw_frame_vaddr;
+    size_t draw_frame_size;
     int glass_scope_targets_present;
     uint64_t glass_scope_vaddr[5];
     size_t glass_scope_size[5];

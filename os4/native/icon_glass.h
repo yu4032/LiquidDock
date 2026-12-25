@@ -188,36 +188,69 @@ static bool ld_icon_is_hotseat_owner(struct ld_dart_context *c, uintptr_t owner)
 
 static bool ld_icon_owner_allowed(uint32_t cid);
 
-enum { LD_HOTSEAT_RX_MAX = 128 };
+enum { LD_HOTSEAT_RX_MAX = 64, LD_WS_RX_MAX = 192 };
 struct ld_hotseat_rx_entry {
     uintptr_t rx;
     uint32_t rx_cid;
     uint32_t subj_cid;
 };
 static struct ld_hotseat_rx_entry g_hotseat_rx_cache[LD_HOTSEAT_RX_MAX];
+static struct ld_hotseat_rx_entry g_ws_rx_cache[LD_WS_RX_MAX];
 
-static void ld_hotseat_cache_rx(struct ld_dart_context *c, uintptr_t owner)
+static inline uintptr_t ld_icon_decode_comp_raw(uint32_t value, uint64_t x22, uint64_t x28)
 {
-    uintptr_t ctrl = ld_heap_pointer(c, owner, g_off_owner_ctrl);
-    uintptr_t rx = ctrl ? ld_heap_pointer(c, ctrl, g_off_ctrl_rx) : 0;
-    uintptr_t subject = rx ? ld_heap_pointer(c, rx, g_off_rx_subject) : 0;
-    if (!rx || !subject) return;
-    uint32_t rx_cid = ld_icon_owner_class_id(rx);
-    uint32_t subj_cid = ld_icon_owner_class_id(subject);
-    if (rx_cid == UINT32_MAX || subj_cid == UINT32_MAX) return;
+    if (!(value & 1u) || value == (uint32_t)x22) return 0;
+    return (uintptr_t)value + (x28 << 32);
+}
+
+static void ld_icon_cache_rx_into(struct ld_hotseat_rx_entry *table, int max_n,
+                                  uintptr_t rx, uint32_t rx_cid, uint32_t subj_cid)
+{
     int free_slot = -1;
-    for (int i = 0; i < LD_HOTSEAT_RX_MAX; i++) {
-        uintptr_t cur = g_hotseat_rx_cache[i].rx;
-        if (cur == rx) return;
-        if (free_slot < 0 && (cur == 0 || ld_icon_owner_class_id(cur) != g_hotseat_rx_cache[i].rx_cid)) {
+    for (int i = 0; i < max_n; i++) {
+        uintptr_t cur = table[i].rx;
+        if (cur == rx) {
+            table[i].rx_cid = rx_cid;
+            table[i].subj_cid = subj_cid;
+            return;
+        }
+        if (free_slot < 0 && (cur == 0 || ld_icon_owner_class_id(cur) != table[i].rx_cid)) {
             free_slot = i;
         }
     }
     if (free_slot >= 0) {
-        g_hotseat_rx_cache[free_slot].rx = rx;
-        g_hotseat_rx_cache[free_slot].rx_cid = rx_cid;
-        g_hotseat_rx_cache[free_slot].subj_cid = subj_cid;
+        table[free_slot].rx = rx;
+        table[free_slot].rx_cid = rx_cid;
+        table[free_slot].subj_cid = subj_cid;
     }
+}
+
+static void ld_icon_cache_rx_from_ctrl_raw(uintptr_t ctrl, uint64_t x22, uint64_t x28, bool is_hotseat)
+{
+    if (!ctrl || !(ctrl & 1u) || ctrl == (uintptr_t)x22) return;
+    uint32_t rx_w = 0, subj_w = 0;
+    if (!ld_read_heap(ctrl + g_off_ctrl_rx, &rx_w, sizeof rx_w)) return;
+    uintptr_t rx = ld_icon_decode_comp_raw(rx_w, x22, x28);
+    if (!rx) return;
+    if (!ld_read_heap(rx + g_off_rx_subject, &subj_w, sizeof subj_w)) return;
+    uintptr_t subject = ld_icon_decode_comp_raw(subj_w, x22, x28);
+    if (!subject) return;
+    uint32_t rx_cid = ld_icon_owner_class_id(rx);
+    uint32_t subj_cid = ld_icon_owner_class_id(subject);
+    if (rx_cid == UINT32_MAX || subj_cid == UINT32_MAX) return;
+    if (is_hotseat) {
+        ld_icon_cache_rx_into(g_hotseat_rx_cache, LD_HOTSEAT_RX_MAX, rx, rx_cid, subj_cid);
+    } else {
+        ld_icon_cache_rx_into(g_ws_rx_cache, LD_WS_RX_MAX, rx, rx_cid, subj_cid);
+    }
+}
+
+static void ld_hotseat_cache_rx(struct ld_dart_context *c, uintptr_t owner)
+{
+    if (!c || !owner) return;
+    bool is_hotseat = ld_icon_is_hotseat_owner(c, owner);
+    uintptr_t ctrl = ld_heap_pointer(c, owner, g_off_owner_ctrl);
+    ld_icon_cache_rx_from_ctrl_raw(ctrl, c->x[22], c->x[28], is_hotseat);
 }
 
 static volatile uint32_t g_dock_size_dirty __attribute__((used));
@@ -276,37 +309,51 @@ static void ld_call_dart_2_gc_safe(uintptr_t fn, uintptr_t arg1, uintptr_t arg2,
     );
 }
 
-__attribute__((used)) static void ld_icon_refresh_cached_rx_from_regs(const uint64_t *regs)
+static int ld_icon_refresh_rx_table(struct ld_hotseat_rx_entry *table, int max_n,
+                                    struct ld_dart_context *fake_c, const uint64_t *regs)
 {
-    if (!g_getstream_add_rt || !regs) return;
-    struct ld_dart_context fake_c;
-    fake_c.x[26] = regs[5];
-    fake_c.x[27] = regs[2];
-    fake_c.x[28] = regs[3];
     int refreshed = 0;
-    for (int i = 0; i < LD_HOTSEAT_RX_MAX; i++) {
-        uintptr_t rx = g_hotseat_rx_cache[i].rx;
+    for (int i = 0; i < max_n; i++) {
+        uintptr_t rx = table[i].rx;
         if (!rx) continue;
-        if ((rx & 7u) != 1u || ld_icon_owner_class_id(rx) != g_hotseat_rx_cache[i].rx_cid) {
-            g_hotseat_rx_cache[i].rx = 0;
+        if ((rx & 7u) != 1u || ld_icon_owner_class_id(rx) != table[i].rx_cid) {
+            table[i].rx = 0;
             continue;
         }
-        uintptr_t subject = ld_heap_pointer(&fake_c, rx, g_off_rx_subject);
-        uintptr_t val = ld_heap_pointer(&fake_c, rx, g_off_rx_val);
+        uintptr_t subject = ld_heap_pointer(fake_c, rx, g_off_rx_subject);
+        uintptr_t val = ld_heap_pointer(fake_c, rx, g_off_rx_val);
         if (!subject || !val) continue;
-        if ((subject & 7u) != 1u || ld_icon_owner_class_id(subject) != g_hotseat_rx_cache[i].subj_cid) continue;
+        if ((subject & 7u) != 1u || ld_icon_owner_class_id(subject) != table[i].subj_cid) continue;
         ld_call_dart_2_gc_safe(g_getstream_add_rt, subject, val, regs);
         refreshed++;
     }
-    if (refreshed > 0) {
+    return refreshed;
+}
+
+__attribute__((used)) static void ld_icon_refresh_cached_rx_from_regs(const uint64_t *regs)
+{
+    if (!g_getstream_add_rt || !regs) return;
+    static __thread int in_refresh;
+    if (in_refresh) return;
+    in_refresh = 1;
+    struct ld_dart_context fake_c = {0};
+    fake_c.x[22] = regs[9];
+    fake_c.x[26] = regs[5];
+    fake_c.x[27] = regs[2];
+    fake_c.x[28] = regs[3];
+    int hot_n = ld_icon_refresh_rx_table(g_hotseat_rx_cache, LD_HOTSEAT_RX_MAX, &fake_c, regs);
+    int ws_n = ld_icon_refresh_rx_table(g_ws_rx_cache, LD_WS_RX_MAX, &fake_c, regs);
+    in_refresh = 0;
+    if (hot_n > 0 || ws_n > 0) {
         static unsigned logs;
-        if (logs++ < 8u) {
-            ld_blog("icon glass refreshed %d cached rx listeners", refreshed);
+        if (logs++ < 16u) {
+            ld_blog("icon glass refreshed %d hotseat + %d workspace cached rx listeners", hot_n, ws_n);
         }
     }
 }
 
 static void *g_orig_icon_glass_begin_frame __attribute__((used));
+static void *g_orig_icon_glass_draw_frame __attribute__((used));
 
 __attribute__((naked, used)) static void repl_icon_glass_begin_frame(void)
 {
@@ -355,6 +402,57 @@ __attribute__((naked, used)) static void repl_icon_glass_begin_frame(void)
     );
 }
 
+__attribute__((naked, used)) static void repl_icon_glass_draw_frame(void)
+{
+    __asm__ volatile(
+        "stp x29, x30, [x15, #-16]!\n"
+        "mov x29, x15\n"
+        "adrp x16, g_orig_icon_glass_draw_frame\n"
+        "ldr  x16, [x16, :lo12:g_orig_icon_glass_draw_frame]\n"
+        "blr  x16\n"
+        "ldp x29, x30, [x15], #16\n"
+        "adrp x17, g_dock_size_dirty\n"
+        "add  x17, x17, :lo12:g_dock_size_dirty\n"
+        "ldar w16, [x17]\n"
+        "cbz  w16, 1f\n"
+        "stlr wzr, [x17]\n"
+        "stp x0,  x1,  [sp, #-16]!\n"
+        "stp x2,  x3,  [sp, #-16]!\n"
+        "stp x4,  x5,  [sp, #-16]!\n"
+        "stp x6,  x7,  [sp, #-16]!\n"
+        "stp q0,  q1,  [sp, #-32]!\n"
+        "stp q2,  q3,  [sp, #-32]!\n"
+        "stp q4,  q5,  [sp, #-32]!\n"
+        "stp q6,  q7,  [sp, #-32]!\n"
+        "stp x14, x15, [sp, #-16]!\n"
+        "stp x19, x20, [sp, #-16]!\n"
+        "stp x21, x22, [sp, #-16]!\n"
+        "stp x23, x24, [sp, #-16]!\n"
+        "stp x25, x26, [sp, #-16]!\n"
+        "stp x27, x28, [sp, #-16]!\n"
+        "stp x29, x30, [sp, #-16]!\n"
+        "mov x0, sp\n"
+        "bl  ld_icon_refresh_cached_rx_from_regs\n"
+        "ldp x29, x30, [sp], #16\n"
+        "ldp x27, x28, [sp], #16\n"
+        "ldp x25, x26, [sp], #16\n"
+        "ldp x23, x24, [sp], #16\n"
+        "ldp x21, x22, [sp], #16\n"
+        "ldp x19, x20, [sp], #16\n"
+        "ldp x14, x15, [sp], #16\n"
+        "ldp q6,  q7,  [sp], #32\n"
+        "ldp q4,  q5,  [sp], #32\n"
+        "ldp q2,  q3,  [sp], #32\n"
+        "ldp q0,  q1,  [sp], #32\n"
+        "ldp x6,  x7,  [sp], #16\n"
+        "ldp x4,  x5,  [sp], #16\n"
+        "ldp x2,  x3,  [sp], #16\n"
+        "ldp x0,  x1,  [sp], #16\n"
+        "1:\n"
+        "ret\n"
+    );
+}
+
 __attribute__((used)) static void ld_icon_record_dock_size(struct ld_dart_context *c)
 {
     double d = 0.0;
@@ -365,7 +463,7 @@ __attribute__((used)) static void ld_icon_record_dock_size(struct ld_dart_contex
      * corrupting callee-saved registers and retained Rx heap pointers. */
     double prev = ld_icon_get_dock_size();
     ld_icon_store_dock_size(d);
-    if (prev > 1.0 && fabs(d - prev) > 0.25) {
+    if (fabs(d - prev) > 0.25) {
         __atomic_store_n(&g_dock_size_dirty, 1u, __ATOMIC_RELEASE);
     }
 }
@@ -416,8 +514,12 @@ static bool ld_icon_owner_allowed(uint32_t cid)
 
 __attribute__((used)) static void ld_icon_observe_owner(struct ld_dart_context *c)
 {
-    uint32_t cid = ld_icon_owner_class_id((uintptr_t)c->x[1]);
+    uintptr_t owner = (uintptr_t)c->x[1];
+    uint32_t cid = ld_icon_owner_class_id(owner);
     ld_icon_register_dyn_cid(cid);
+    if (ld_icon_owner_allowed(cid)) {
+        ld_hotseat_cache_rx(c, owner);
+    }
 }
 static void ld_icon_note_cid(unsigned site,uint32_t cid)
 {
@@ -468,6 +570,7 @@ __attribute__((used)) static void ld_icon_adjust_native_size(struct ld_dart_cont
     uint32_t size_cid=ld_icon_owner_class_id(owner);
     ld_icon_note_cid(1,size_cid);
     if(!ld_icon_owner_allowed(size_cid)) return;
+    ld_hotseat_cache_rx(c, owner);
 
     uint32_t flag_ref=0, ref113=0, ref10f=0;
     ld_icon_fast_read(frame-0x10,&flag_ref,sizeof flag_ref);

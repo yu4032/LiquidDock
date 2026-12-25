@@ -72,6 +72,24 @@ static inline int ld_grid_conf_parse_ext_targets(
         }
         c->getstream_add_target_present=1;
         (*seen) |= 1ull << 48;
+    } else if (strcmp(key, "begin_frame_target") == 0) {
+        uint64_t tv = 0;
+        size_t ts = 0;
+        if (!c->begin_frame_target_present &&
+            ld_grid_parse_aot_targets_max(val, &tv, &ts, 1, 65536)) {
+            c->begin_frame_vaddr = tv;
+            c->begin_frame_size = ts;
+            c->begin_frame_target_present = 1;
+        }
+    } else if (strcmp(key, "draw_frame_target") == 0) {
+        uint64_t tv = 0;
+        size_t ts = 0;
+        if (!c->draw_frame_target_present &&
+            ld_grid_parse_aot_targets_max(val, &tv, &ts, 1, 65536)) {
+            c->draw_frame_vaddr = tv;
+            c->draw_frame_size = ts;
+            c->draw_frame_target_present = 1;
+        }
     } else if (strcmp(key, "glass_scope_targets") == 0) {
         if (((*seen) & (1ull << 49)) ||
             !ld_grid_parse_aot_targets_max(val, c->glass_scope_vaddr, c->glass_scope_size, 5, 65536)) {
