@@ -40,6 +40,18 @@ static inline int ld_icon_bounds(const float *m,float l,float t,float r,float b,
     }
     return ld_icon_rect_ok(*out);
 }
+/* ClipGeometry subtracts the current SaveLayer origin times the homogeneous
+ * row from its global matrix. Coverage remains global; frozen replay is local. */
+static inline int ld_icon_clip_local_matrix(const float global[16],float ox,float oy,float local[16]){
+    if(!ld_icon_affine(global)||!isfinite(ox)||!isfinite(oy))return 0;
+    memcpy(local,global,64);
+    for(unsigned c=0;c<4;c++){
+        unsigned k=c*4u;
+        local[k]=fmaf(-ox,local[k+3],local[k]);
+        local[k+1]=fmaf(-oy,local[k+3],local[k+1]);
+    }
+    return ld_icon_affine(local);
+}
 static inline uint64_t ld_icon_scissor_xy(int32_t x,int32_t y){return (uint32_t)x|((uint64_t)(uint32_t)y<<32);}
 static inline struct ld_icon_clip_rect ld_icon_local_rect(struct ld_icon_clip_rect r,float x,float y){return (struct ld_icon_clip_rect){r.l-x,r.t-y,r.r-x,r.b-y};}
 static inline int ld_icon_clip_scissor_checked(const struct ld_icon_clip_proof *p,const float *m,float x,float y,float w,float h,float gx,float gy,float pad,int64_t pw,int64_t ph,uint64_t lt,uint64_t rb,uint64_t *new_lt,uint64_t *new_rb,int *reason){
@@ -102,28 +114,76 @@ struct ld_icon_rect_witness_tag {
     struct ld_icon_clip_rect raw;
     uint8_t buffers[0x40], tail[0x5c];
 };
+/* The root bank retains the fast path. Nested FillRect witnesses are sparse
+ * (the drawer viewport usually adds one). Bound the same-frame pool rather
+ * than allocating per icon or keeping a large bank for every possible depth. */
+#define LD_ICON_NESTED_RECT_SLOTS 32u
+struct ld_icon_nested_rect_tag {
+    struct ld_icon_rect_witness_tag tag;
+    unsigned depth,index;
+};
 struct ld_icon_rect_witness_scope {
     void *canvas;
     uint64_t valid;
     struct ld_icon_rect_witness_tag tags[64];
+    uint32_t nested_valid;
+    unsigned nested_ready;
+    struct ld_icon_nested_rect_tag nested[LD_ICON_NESTED_RECT_SLOTS];
 };
 static __thread struct ld_icon_rect_witness_scope *g_ld_icon_rect_witness;
 static inline void ld_icon_rect_witness_prune(struct ld_icon_rect_witness_scope *s,unsigned index){
     if(s&&index<64)s->valid&=(UINT64_C(1)<<index)-1u;
 }
-static inline int ld_icon_rect_witness_record(struct ld_icon_rect_witness_scope *s,unsigned index,const uint8_t *entry,struct ld_icon_clip_rect raw){
-    if(!s||!s->canvas||index>=64||!entry||!ld_icon_rect_ok(raw)||entry[0x118]!=1||ld_icon_clip_u32(entry,0xc4)!=1||
+static inline void ld_icon_rect_witness_prune_depth(struct ld_icon_rect_witness_scope *s,unsigned depth,unsigned index){
+    if(!s)return;
+    if(!depth)ld_icon_rect_witness_prune(s,index);
+    else for(uint32_t bits=s->nested_valid;bits;bits&=bits-1u){
+        unsigned i=(unsigned)__builtin_ctz(bits);uint32_t bit=UINT32_C(1)<<i;
+        if(s->nested[i].depth==depth&&s->nested[i].index>=index)s->nested_valid&=~bit;
+    }
+}
+/* Push/pop invalidate all descendants regardless of allocator/address reuse.
+ * Root replay remains valid through a nested pass lifetime. */
+static inline void ld_icon_rect_witness_invalidate_from(struct ld_icon_rect_witness_scope *s,unsigned depth){
+    if(!s)return;
+    if(!depth)s->valid=0;
+    for(uint32_t bits=s->nested_valid;bits;bits&=bits-1u){
+        unsigned i=(unsigned)__builtin_ctz(bits);uint32_t bit=UINT32_C(1)<<i;
+        if(s->nested[i].depth>=depth)s->nested_valid&=~bit;
+    }
+}
+static inline int ld_icon_rect_witness_fill(struct ld_icon_rect_witness_tag *t,const uint8_t *entry,struct ld_icon_clip_rect raw){
+    if(!entry||!ld_icon_rect_ok(raw)||entry[0x118]!=1||ld_icon_clip_u32(entry,0xc4)!=1||
        (!ld_icon_clip_u64(entry,8)&&!ld_icon_clip_u64(entry,0x18)))return 0;
-    struct ld_icon_rect_witness_tag *t=&s->tags[index];
-    t->raw=raw;memcpy(t->buffers,entry,sizeof t->buffers);memcpy(t->tail,entry+0xc4,sizeof t->tail);
+    t->raw=raw;memcpy(t->buffers,entry,sizeof t->buffers);memcpy(t->tail,entry+0xc4,sizeof t->tail);return 1;
+}
+static inline int ld_icon_rect_witness_record(struct ld_icon_rect_witness_scope *s,unsigned index,const uint8_t *entry,struct ld_icon_clip_rect raw){
+    if(!s||!s->canvas||index>=64||!ld_icon_rect_witness_fill(&s->tags[index],entry,raw))return 0;
     s->valid|=UINT64_C(1)<<index;return 1;
+}
+static inline int ld_icon_rect_witness_record_depth(struct ld_icon_rect_witness_scope *s,unsigned depth,unsigned index,const uint8_t *entry,struct ld_icon_clip_rect raw){
+    if(!depth)return ld_icon_rect_witness_record(s,index,entry,raw);
+    if(!s||!s->canvas||!s->nested_ready||depth>=8||index>=64)return 0;
+    ld_icon_rect_witness_prune_depth(s,depth,index);
+    uint32_t free_bits=~s->nested_valid;
+    if(!free_bits)return 0;
+    unsigned i=(unsigned)__builtin_ctz(free_bits);
+    if(i>=LD_ICON_NESTED_RECT_SLOTS)return 0;
+    struct ld_icon_nested_rect_tag *t=&s->nested[i];
+    if(!ld_icon_rect_witness_fill(&t->tag,entry,raw))return 0;
+    t->depth=depth;t->index=index;s->nested_valid|=UINT32_C(1)<<i;return 1;
 }
 static inline int ld_icon_rect_witness_match(const void *canvas,unsigned depth,unsigned index,const uint8_t *entry,
        struct ld_icon_clip_rect previous,struct ld_icon_clip_rect *bound){
     struct ld_icon_rect_witness_scope *s=g_ld_icon_rect_witness;
-    if(depth!=0||!s||s->canvas!=canvas||index>=64||!(s->valid&(UINT64_C(1)<<index)))return 0;
-    const struct ld_icon_rect_witness_tag *t=&s->tags[index];
-    if(memcmp(t->buffers,entry,sizeof t->buffers)||memcmp(t->tail,entry+0xc4,sizeof t->tail))return 0;
+    if(!s||s->canvas!=canvas||index>=64||depth>=8)return 0;
+    const struct ld_icon_rect_witness_tag *t=NULL;
+    if(!depth){if(s->valid&(UINT64_C(1)<<index))t=&s->tags[index];}
+    else if(s->nested_ready)for(uint32_t bits=s->nested_valid;bits;bits&=bits-1u){
+        unsigned i=(unsigned)__builtin_ctz(bits);
+        if(s->nested[i].depth==depth&&s->nested[i].index==index){t=&s->nested[i].tag;break;}
+    }
+    if(!t||memcmp(t->buffers,entry,sizeof t->buffers)||memcmp(t->tail,entry+0xc4,sizeof t->tail))return 0;
     struct ld_icon_clip_rect actual=ld_icon_clip_read_rect(entry,0x108);
     struct ld_icon_clip_rect expected=ld_icon_clip_intersect(t->raw,previous);
     if(!ld_icon_rect_equal(expected,actual,.01f))return 0;
@@ -131,7 +191,7 @@ static inline int ld_icon_rect_witness_match(const void *canvas,unsigned depth,u
     return ld_icon_rect_ok(*bound);
 }
 /* Earlier subpasses retain their cumulative clip and are composited as
- * ancestors. Admit only rectangular coverage with no replay GPU geometry. */
+ * ancestors. Admit only rectangular coverage (GPU replay needs an exact FillRect witness). */
 static inline int ld_icon_clip_outer(const void *canvas,unsigned depth,const void *sub,uint64_t inherited,struct ld_icon_clip_rect *last,uint64_t *height){
     uintptr_t cov=0,replay=0;unsigned nc=0,nr=0;
     if(!ld_icon_clip_vector(sub,0x18,0x20,64,&cov,&nc)||!nc||
@@ -232,13 +292,8 @@ static inline int ld_icon_clip_snapshot_depth_checked(const void *canvas,unsigne
      * SetLastClipRoundRect4 preserves the original global matrix in the
      * arena. Match the actual replay, not a child transform performed later.
      * Native origin removal subtracts origin * homogeneous row per column. */
-    float frozen[16],expected[16];memcpy(frozen,last+0xc8,64);memcpy(expected,out->matrix,64);
-    for(unsigned c=0;c<4;c++){
-        unsigned k=c*4u;
-        expected[k]=fmaf(-out->ox,expected[k+3],expected[k]);
-        expected[k+1]=fmaf(-out->oy,expected[k+3],expected[k+1]);
-    }
-    if(!ld_icon_affine(frozen))LD_ICON_CLIP_DENY(30);
+    float frozen[16],expected[16];memcpy(frozen,last+0xc8,64);
+    if(!ld_icon_clip_local_matrix(out->matrix,out->ox,out->oy,expected)||!ld_icon_affine(frozen))LD_ICON_CLIP_DENY(30);
     for(unsigned k=0;k<16;k++)if(!isfinite(expected[k])||fabsf(frozen[k]-expected[k])>.001f)LD_ICON_CLIP_DENY(30);
     /* Native Save (including elided SaveLayer) copies clip identity and
      * logical coverage height, but recomputes the stencil draw depth. Tie

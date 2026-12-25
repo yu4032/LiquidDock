@@ -56,6 +56,50 @@ static void test_stack(void){
     wr64(canvas,0x128,(uintptr_t)pages);assert(!ld_icon_clip_snapshot(canvas,&p));wr64(canvas,0x128,(uintptr_t)(pages+1));
     assert(ld_icon_clip_snapshot(canvas,&p));
 }
+/* Nonzero drawer scroll activates a real ShaderMask subpass. Its viewport
+ * FillRect can create GPU replay geometry, even though it is a rectangle.
+ * The leaf is still an independently proved icon and has ample target room. */
+static void test_drawer_nested_viewport(void){
+    _Alignas(8) uint8_t canvas[0x190]={0},sub[0x60]={0},root_cov[0x20]={0},cov[0x60]={0},replay[0x240]={0},rec[0x260]={0},origin[0x138]={0};
+    uintptr_t pages[]={(uintptr_t)rec};
+    const struct ld_icon_clip_rect root={0,0,800,600},base={20,30,780,570},viewport={100,30,780,570},leaf={200,200,367,367};
+    vector(canvas,0xf8,sub,sizeof sub);vector(canvas,0x178,origin,sizeof origin);
+    float oxoy[2]={20,30};memcpy(origin+0x128,oxoy,8);
+    vector(sub,0x18,root_cov,sizeof root_cov);coverage(root_cov,root,0);
+    vector(sub+0x30,0x18,cov,sizeof cov);vector(sub+0x30,0,replay,sizeof replay);
+    coverage(cov,base,0);coverage(cov+0x20,viewport,1);coverage(cov+0x40,leaf,2);
+    replay_rec(replay,viewport,20);replay_rec(replay+0x120,leaf,21);wr64(replay,8,1);
+    vector(canvas,0x120,pages,sizeof pages);wr64(canvas,0x140,1);
+    const float m[16]={1,0,0,0,0,1,0,0,0,0,1,0,200,200,0,1},rect[4]={0,0,167,167},radii[2]={12,12};
+    float frozen[16];memcpy(frozen,m,64);frozen[12]-=20;frozen[13]-=30;
+    memcpy(rec,m,64);memcpy(rec+0x8c,m,64);memcpy(replay+0x120+0xc8,frozen,64);
+    memcpy(rec+0x7c,rect,16);rec[0x63]=1;memcpy(rec+0x64,radii,8);wr32(rec,0x40,21);wr64(rec,0x48,2);
+    struct ld_icon_clip_proof proof;int reason=0;
+    struct ld_icon_rect_witness_scope witness={.canvas=canvas,.nested_ready=1};
+    struct ld_icon_rect_witness_scope *old=g_ld_icon_rect_witness;g_ld_icon_rect_witness=&witness;
+    assert(!ld_icon_clip_snapshot_depth_checked(canvas,2,&proof,&reason)&&reason==33);
+    /* Same actual root/viewport proof, now witnessed at depth 1, not root. */
+    assert(ld_icon_rect_witness_record_depth(&witness,1,0,replay,viewport));
+    assert(ld_icon_clip_snapshot_depth_checked(canvas,2,&proof,&reason));
+    uint64_t lt=0,rb=0;
+    assert(ld_icon_clip_scissor_checked(&proof,frozen,0,0,167,167,167,167,24,760,540,xy(180,170),xy(347,337),&lt,&rb,&reason));
+    assert(lt==xy(156,146)&&rb==xy(371,361));
+    /* A new mask at exactly the same allocator address must not inherit its
+     * predecessor's tag, even when every replay byte was reused. */
+    ld_icon_rect_witness_invalidate_from(&witness,1);
+    assert(!ld_icon_clip_snapshot_depth_checked(canvas,2,&proof,&reason)&&reason==33);
+    assert(ld_icon_rect_witness_record_depth(&witness,1,0,replay,viewport));
+    struct ld_icon_clip_rect outer;uint64_t height;
+    /* Same mask viewport now serves as an ancestor of a real child pass. */
+    assert(ld_icon_clip_outer(canvas,1,sub+0x30,0,&outer,&height));
+    wr64(replay,8,2);assert(!ld_icon_clip_snapshot_depth_checked(canvas,2,&proof,&reason));wr64(replay,8,1);
+    ld_icon_rect_witness_prune_depth(&witness,1,0);
+    assert(!ld_icon_clip_snapshot_depth_checked(canvas,2,&proof,&reason));
+    /* Mismatching depth and an unproven nonrectangular replay never admit. */
+    assert(ld_icon_rect_witness_record_depth(&witness,0,0,replay,viewport));
+    assert(!ld_icon_clip_snapshot_depth_checked(canvas,2,&proof,&reason));
+    g_ld_icon_rect_witness=old;
+}
 /* Stock Vulkan root transforms include all proper quarter turns. A rotated
  * dp clip and pass-local identity entity must agree on all four physical
  * corners; alternatively the draw itself can carry the same transform. */
@@ -154,6 +198,7 @@ int main(void){
     test_constant_homogeneous_animation();
     test_proper_quarter_turns();
     test_stack();
+    test_drawer_nested_viewport();
     test_inherited_save_depth();
     puts("PASS icon exact local clip admission and scoped padded bounds");
 }
