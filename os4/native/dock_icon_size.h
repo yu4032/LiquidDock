@@ -43,6 +43,7 @@ static uint32_t g_ws_sc_vsync_cont_off[2] __attribute__((used)) = { 0x47u, 0x47u
 static __thread int64_t g_sc_dim_cont[LD_WS_SHADOW_MAX];
 static __thread uint8_t g_sc_dim_cont_valid[LD_WS_SHADOW_MAX];
 static int g_sc_dim_active __attribute__((used));
+static int g_sc_vsync_active __attribute__((used));
 static int g_dock_icon_scale_installed __attribute__((used));
 
 static inline double ld_dock_icon_ratio(int *is_laptop_out, int *dock_pct_out)
@@ -204,6 +205,13 @@ __attribute__((used)) static void ld_pre_sc_dim_site(struct ld_ws_ctx *c, size_t
     if (!c || idx >= 4u) return;
     int64_t container = 0;
     if (!ld_sc_read_container(c, g_ws_sc_info_off[idx], g_ws_sc_cont_off[idx], &container)) return;
+#ifdef LD_ICON_GLASS_H
+    if (g_icon_glass_radius_installed) {
+        ld_icon_observe_ctrl_raw((uintptr_t)c->x[1], g_ws_sc_info_off[idx],
+                                 c->x[22], c->x[28],
+                                 ld_sc_dim_is_dock_container(container) != 0);
+    }
+#endif
     g_sc_dim_cont[slot] = container;
     g_sc_dim_cont_valid[slot] = 1u;
 }
@@ -249,6 +257,14 @@ __attribute__((used)) static void ld_pre_sc_vsync_site(struct ld_ws_ctx *c, size
     int64_t container = 0;
     if (!ld_sc_read_container(c, g_ws_sc_vsync_info_off[idx],
                               g_ws_sc_vsync_cont_off[idx], &container)) return;
+#ifdef LD_ICON_GLASS_H
+    if (g_icon_glass_radius_installed) {
+        ld_icon_observe_ctrl_raw((uintptr_t)c->x[1], g_ws_sc_vsync_info_off[idx],
+                                 c->x[22], c->x[28],
+                                 ld_sc_dim_is_dock_container(container) != 0);
+    }
+#endif
+    if (!__atomic_load_n(&g_sc_dim_active, __ATOMIC_ACQUIRE)) return;
     int is_dock = 0, is_laptop = 0, pct = 100;
     double ratio = ld_sc_select_ratio(container, &is_dock, &is_laptop, &pct);
     if (ratio == 1.0) return;
@@ -368,8 +384,8 @@ LD_DIS_GATED_SC_DIM(repl_sc_dim_0, repl_sc_dim_0_inner, g_sc_dim_active, g_orig_
 LD_DIS_GATED_SC_DIM(repl_sc_dim_1, repl_sc_dim_1_inner, g_sc_dim_active, g_orig_sc_dim_1)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_2, repl_sc_dim_2_inner, g_sc_dim_active, g_orig_sc_dim_2)
 LD_DIS_GATED_SC_DIM(repl_sc_dim_3, repl_sc_dim_3_inner, g_sc_dim_active, g_orig_sc_dim_3)
-LD_DIS_GATED_SC_VSYNC(repl_sc_vsync_0, repl_sc_vsync_0_inner, g_sc_dim_active, g_orig_sc_vsync_0)
-LD_DIS_GATED_SC_VSYNC(repl_sc_vsync_1, repl_sc_vsync_1_inner, g_sc_dim_active, g_orig_sc_vsync_1)
+LD_DIS_GATED_SC_DIM(repl_sc_vsync_0, repl_sc_vsync_0_inner, g_sc_vsync_active, g_orig_sc_vsync_0)
+LD_DIS_GATED_SC_DIM(repl_sc_vsync_1, repl_sc_vsync_1_inner, g_sc_vsync_active, g_orig_sc_vsync_1)
 
 /* Verify ShortCutCommonMixin.launcherIconWidth/Height prologue and decode
  * ctrl_info_off, info_container_off & cached field offset. */
@@ -438,7 +454,8 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
 {
     static int attempted;
     if (attempted || !api || !api->hook || !lib) return;
-    if (!g_home_options.icon_size_enabled) return;
+    int need_rx_harvest = (g_home_options.glass_icons && g_home_options.glass_icon_corner > 0.0) ? 1 : 0;
+    if (!g_home_options.icon_size_enabled && !need_rx_harvest) return;
     attempted = 1;
     if (!g_home_options.dock_icon_size_target_present || g_home_options.dock_icon_size_target_count < 1) {
         ld_blog("dock_icon_size: target not present, skipped");
@@ -446,7 +463,8 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
     }
     int ok = 0;
     uintptr_t rt0 = 0;
-    if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.dock_icon_size_vaddr[0], &rt0) &&
+    if (g_home_options.icon_size_enabled &&
+        ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.dock_icon_size_vaddr[0], &rt0) &&
         executable_range(rt0, 16u) &&
         api->hook((void *)rt0, (void *)repl_dock_icon_scale, &g_orig_dock_icon_scale) == 0 &&
         g_orig_dock_icon_scale) {
@@ -476,7 +494,12 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
         uint32_t info_off = 0x157u, cont_off = 0x47u, field_off = 0u;
         if (ld_decode_sc_dim_prologue(fn, fsz, &info_off, &cont_off, &field_off) &&
             sc_idx < 4u) {
-            if (executable_range(fn, 16u) &&
+            if (!g_home_options.icon_size_enabled) {
+                g_ws_sc_info_off[sc_idx] = info_off;
+                g_ws_sc_cont_off[sc_idx] = cont_off;
+                g_ws_sc_field_off[sc_idx] = field_off;
+                sc_idx++;
+            } else if (executable_range(fn, 16u) &&
                 api->hook((void *)fn, sc_repls[sc_idx], sc_origs[sc_idx]) == 0 &&
                 *sc_origs[sc_idx]) {
                 g_ws_sc_info_off[sc_idx] = info_off;
@@ -512,7 +535,7 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
              * skip it explicitly so it does not consume an item_repls slot. */
             calc_scaled_skipped = 1;
             continue;
-        } else if (executable_range(fn, 16u) && item_idx < 2u) {
+        } else if (g_home_options.icon_size_enabled && executable_range(fn, 16u) && item_idx < 2u) {
             if (api->hook((void *)fn, item_repls[item_idx], item_origs[item_idx]) == 0 &&
                 *item_origs[item_idx]) {
                 pin_installed_hook(fn);
@@ -526,6 +549,7 @@ static void ld_dock_icon_size_install(const struct native_api *api, const ld_lib
                     g_home_options.dock_icon_size_percent != 100 ||
                     g_home_options.ws_dock_icon_size_percent != 100)) ? 1 : 0;
     __atomic_store_n(&g_sc_dim_active, any_pct, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sc_vsync_active, (any_pct || need_rx_harvest) ? 1 : 0, __ATOMIC_RELEASE);
     g_dock_icon_scale_installed = ok;
     ld_blog("dock_icon_size: installed %d prologue hooks (item=%zu sc=%zu calc_skip=%d vsync=%zu info=[0x%x,0x%x,0x%x,0x%x] vinfo=[0x%x,0x%x] cont=0x%x)",
             ok, item_idx, sc_idx, calc_scaled_skipped, vsync_idx,

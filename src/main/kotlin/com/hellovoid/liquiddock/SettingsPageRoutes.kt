@@ -25,7 +25,7 @@ internal fun canonicalSettingsParent(page: Page): Page? = when (page) {
     Page.GboardAll -> Page.Gboard
     Page.HandleMenuAll -> Page.HandleMenuCustomization
     Page.WidgetComponents -> Page.GlassWidgets
-    Page.DockEdge, Page.IconEdge, Page.WidgetEdge, Page.FolderEdge,
+    Page.DockEdge, Page.IconEdge, Page.WidgetEdge, Page.FolderEdge, Page.PopupEdge,
     Page.HandleMenuEdge, Page.GboardEdge, Page.SearchboxEdge,
     Page.SecurityCenterEdge -> Page.GlassEdge
 }
@@ -39,6 +39,7 @@ internal val glassEdgePageScopes = linkedMapOf(
     Page.IconEdge to GlassEdgeEffects.ICON,
     Page.WidgetEdge to GlassEdgeEffects.WIDGET,
     Page.FolderEdge to GlassEdgeEffects.FOLDER,
+    Page.PopupEdge to GlassEdgeEffects.POPUP,
     Page.HandleMenuEdge to GlassEdgeEffects.HANDLE_MENU,
     Page.GboardEdge to GlassEdgeEffects.GBOARD,
     Page.SearchboxEdge to GlassEdgeEffects.SEARCHBOX,

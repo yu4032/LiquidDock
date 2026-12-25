@@ -1,7 +1,6 @@
 #include "native_api.h"
 #include "hook_page_pin.h"
 #include "superellipse_blur.h"
-#include "glass_superellipse.h"
 #include "process_gate.h"
 #include "sha256_region.h"
 
@@ -50,6 +49,11 @@ static volatile int g_diag_logging; /* settings log switch for optional diagnost
 static volatile int g_grid_rows;
 static volatile int g_count_cols,g_count_rows;
 static struct ld_grid_conf g_home_options;
+#include "icon_sf_renderer.h"
+/* Folder capture tracing reads the published native settings. */
+#include "preview_lattice.h"
+#include "preview_motion_native.h"
+#include "glass_superellipse.h"
 static double ld_ws_icon_ratio(int *out_pct);
 #include "divider_paint.h"
 static volatile unsigned g_pad_trace[5] __attribute__((used));
@@ -66,6 +70,7 @@ static void (*g_orig_rust_orientation)(void *);
 
 #include "folder_grid.h"
 #include "icon_glass.h"
+#include "preview_diag.h"
 #include "folder_size.h"
 #include "maml_widget_materials.h"
 #include "widget_resize.h"
@@ -184,6 +189,12 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "glass_filter.h"
 #include "glass_filter_fingerprints.h"
 #include "glass_filter_hook.h"
+#include "preview_lattice_bridge.h"
+#include "preview_render_owner.h"
+#include "drawer_mask_ops.h"
+#include "preview_initial_owner.h"
+#include "preview_motion_ui.h"
+#include "ws_glass_motion_ui.h"
 #include "glass_scope.h"
 static void *g_orig_home_pipeline __attribute__((used));
 __attribute__((used)) static void ld_post_home_pipeline(struct ld_ws_ctx *ws)
@@ -256,7 +267,7 @@ static void load_grid_config(void)
     g_grid_cols = conf.cols;
     g_grid_rows = conf.rows;
     g_home_options=conf;
-    g_diag_logging=conf.debug_logging;
+    __atomic_store_n(&g_diag_logging, conf.debug_logging, __ATOMIC_RELAXED);
     LOGI("grid config %dx%d source=%s", conf.cols, conf.rows, source);
     ld_blog("grid config %dx%d source=%s", conf.cols, conf.rows, source);
     if (conf.cols > 0 && conf.rows > 0) {
@@ -294,14 +305,17 @@ static void repl_rust_orientation(void *grid) {
     }
     g_orig_rust_orientation(grid);
 }
-static void update_layout_ready(void) {
-    /* GridConfig can be constructed before RustLib.init. Publish the Dart
-     * lattice independently; keep Rust transpose/persistence gated separately. */
-    int dart_ready=g_grid_cols>0 && g_grid_rows>0 && g_orig_pad_counts
+static int layout_dart_observers_ready(void) {
+    return g_orig_pad_counts
         && g_page_fields.layout && g_hook_pin_ok && g_layout_mid_ready
         && g_orig_orientation && g_orig_filter_return && g_orig_load_items
         && g_orig_save_batch && g_orig_save_single && g_orig_delete_item
         && g_orig_process_screen && g_orig_widget_lattice && g_orig_no_vacant;
+}
+static void update_layout_ready(void) {
+    /* GridConfig can be constructed before RustLib.init. Publish the Dart
+     * lattice independently; keep Rust transpose/persistence gated separately. */
+    int dart_ready=g_grid_cols>0 && g_grid_rows>0 && layout_dart_observers_ready();
     if(dart_ready && !g_profile_selected) {
         if(ld_layout_select_profile(LD_LAYOUT_FILE,g_grid_cols,g_grid_rows)) {
             (void)ld_layout_select_profile(LD_WS_LAYOUT_FILE,g_grid_cols,g_grid_rows);
@@ -321,6 +335,275 @@ static void update_layout_ready(void) {
 
 #include "icon_materials_install.h"
 #include "madvise_guard.h"
+
+/* This is called under the existing install lock, including after the engine
+ * arrives. Its independent outcome explains missing native/parent events. */
+static void ld_preview_diag_report_hooks(void)
+{
+    if (!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) return;
+    unsigned mask= (!!g_home_options.glass_enabled) |
+        ((!!g_home_options.soft_glass_enabled)<<1) |
+        ((!!g_home_options.large_folder_glass)<<2) |
+        ((!!g_glass_scope_installed)<<3) |
+        ((g_orig_folder_light_gate!=NULL &&
+          g_scope_folder_light_start==g_preview_diag_parent_site)<<4) |
+        ((g_orig_unwrap_glass!=NULL)<<5) |
+        ((g_orig_acquire_blur!=NULL)<<6) |
+        ((g_ld_gse_orig_dhm!=NULL)<<7) |
+        ((!!__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))<<8) |
+        ((!!__atomic_load_n(&g_preview_diag_ready,__ATOMIC_ACQUIRE))<<9) |
+        ((g_orig_preview_render_owner!=NULL)<<10);
+    static unsigned prev=~0u,reports;
+    if (mask==prev || reports>=8u) return;
+    prev=mask;
+    ++reports;
+    LD_PREVIEW_RECORD("preview diag hook-status glass=%u soft=%u folder_glass=%u scope=%u light_gate_exact=%u unwrap=%u acquire=%u draw=%u prismal=%u child_observer=%u owner_observer=%u",
+        (mask>>0)&1u,(mask>>1)&1u,(mask>>2)&1u,(mask>>3)&1u,(mask>>4)&1u,
+        (mask>>5)&1u,(mask>>6)&1u,(mask>>7)&1u,(mask>>8)&1u,(mask>>9)&1u,(mask>>10)&1u);
+}
+
+
+/* Track the original verified process-screen body, not its patched prologue.
+ * Accessed only while g_install_lock is held. */
+static uintptr_t g_layout_process_target;
+
+/* Non-null alone is not sufficient evidence of a successful API patch.
+ * Preserve a returned trampoline for pass-through, but never publish custom
+ * grid state after an inconsistent result or partial code modification. */
+static bool layout_hook_uncertain(int rc, void *original, uintptr_t site,
+                                  const uint32_t *words, size_t bytes)
+{
+    if (rc == 0 && original) return false;
+    return rc == 0 || original || !executable_range(site, bytes) ||
+           memcmp(words, (const void *)site, bytes) != 0;
+}
+
+static void install_layout_continuation(const struct native_api *api)
+{
+    static uintptr_t mid_site, resume_site;
+    static uint32_t mid_words[5];
+    static bool blocked;
+    if (g_orig_process_mid || blocked || !g_orig_process_screen ||
+        !g_layout_process_target || !g_hook_pin_ok) return;
+    uintptr_t target = g_layout_process_target;
+    if (!mid_site) {
+        size_t t_lim = ld_executable_extent(target, 0x304u);
+        for (size_t k = 0; ; k++) {
+            size_t off;
+            if (k == 0) {
+                off = 0x218u;
+            } else {
+                off = 0x180u + (k - 1) * 4u;
+                if (off > 0x300u) break;
+                if (off == 0x218u) continue;
+            }
+            if (off + 4u > t_lim) continue;
+            uint32_t w_prev = *(const uint32_t *)(target + off - 4u);
+            uint32_t w_cbz = *(const uint32_t *)(target + off);
+            if (w_prev == 0xb840b020u && (w_cbz & 0xff00001fu) == 0x34000000u) {
+                int32_t imm19 = (int32_t)((w_cbz >> 5) & 0x7ffffu);
+                if (imm19 & 0x40000) imm19 -= 0x80000;
+                int64_t delta = (int64_t)imm19 << 2;
+                if (delta >= 0x40 && delta <= 0x400) {
+                    mid_site = target + off;
+                    resume_site = (uintptr_t)((intptr_t)mid_site + delta);
+                    break;
+                }
+            }
+        }
+        if (!mid_site || !resume_site || !executable_range(mid_site - 4u, sizeof mid_words) ||
+            !executable_range(resume_site, 16u)) {
+            mid_site = resume_site = 0;
+            ld_blog("layout continuation verification failed near target=%p", (void *)target);
+            return;
+        }
+        memcpy(mid_words, (const void *)(mid_site - 4u), sizeof mid_words);
+    }
+    /* A failed attempt must not be retried on altered instructions or a
+     * success result that did not yield the expected trampoline. */
+    if (!executable_range(mid_site - 4u, sizeof mid_words) ||
+        !executable_range(resume_site, 16u) ||
+        memcmp(mid_words, (const void *)(mid_site - 4u), sizeof mid_words)) {
+        blocked = true;
+        ld_blog("layout continuation retry rejected: target changed");
+        return;
+    }
+    g_process_resume = resume_site;
+    int result = api->hook((void *)mid_site, (void *)repl_process_mid, &g_orig_process_mid);
+    g_layout_mid_ready = result == 0 && g_orig_process_mid != NULL;
+    if (g_layout_mid_ready) pin_installed_hook(mid_site);
+    else if (layout_hook_uncertain(result, g_orig_process_mid, mid_site - 4u,
+                                   mid_words, sizeof mid_words)) {
+        blocked = true;
+        g_hook_pin_ok = 0;
+    }
+    ld_blog("layout continuation installed at %p (resume=%p) result=%d",
+            (void *)mid_site, (void *)g_process_resume, result);
+}
+
+/* On an installation failure, retry only the same pristine site. Never
+ * attempt a second patch after an uncertain/partial API result. */
+struct ld_layout_hook_attempt {
+    uintptr_t site;
+    uint32_t words[4];
+    bool blocked;
+};
+
+static int retry_layout_hook(const struct native_api *api, struct ld_layout_hook_attempt *attempt,
+                             uintptr_t target, void *replacement, void **original)
+{
+    if (attempt->blocked || *original || !executable_range(target, sizeof attempt->words))
+        return -1;
+    if (attempt->site && (target != attempt->site ||
+            memcmp(attempt->words, (const void *)target, sizeof attempt->words))) {
+        attempt->blocked = true;
+        ld_blog("layout observer retry rejected: target changed");
+        return -1;
+    }
+    if (!attempt->site) {
+        attempt->site = target;
+        memcpy(attempt->words, (const void *)target, sizeof attempt->words);
+    }
+    int rc = api->hook((void *)target, replacement, original);
+    if (rc == 0 && *original) attempt->blocked = true;
+    else if (layout_hook_uncertain(rc, *original, target, attempt->words, sizeof attempt->words)) {
+        attempt->blocked = true;
+        g_hook_pin_ok = 0;
+    }
+    return rc;
+}
+
+static void install_layout_observers(const struct native_api *api, ld_lib_info *lib, bool strict)
+{
+    /* Observe active geometry; startup positions use the DTO load boundary. */
+    static struct ld_layout_hook_attempt filter_attempt, orientation_attempt;
+    int result;
+    void *backup;
+    uintptr_t filter = g_orig_filter_return ? 0 : ld_resolve_sym_or_aot(
+        lib, g_home_options.layout_extra_targets_present,
+        g_home_options.layout_extra_vaddr[0], g_home_options.layout_extra_size[0],
+        LD_FILTER_VADDR, ld_filter_words,
+        sizeof ld_filter_words / sizeof(uint32_t), "filter_grid");
+    if (filter && !g_orig_filter_return) {
+        uintptr_t fsite = 0;
+        size_t fsz = (g_home_options.layout_extra_targets_present && g_home_options.layout_extra_size[0] >= 0x2c0u)
+            ? g_home_options.layout_extra_size[0] : 0x400u;
+        if (sizeof ld_filter_words / sizeof(uint32_t) >= (0x2a4u / 4u + 4u)) {
+            const uint32_t *fpat = &ld_filter_words[0x2a4u / 4u];
+            size_t f_lim = ld_executable_extent(filter, fsz);
+            for (size_t off = 0; off + 16u <= f_lim; off += 4u) {
+                if (ld_aot_match_words((const uint32_t *)(filter + off), fpat, 4u)) {
+                    fsite = filter + off;
+                    break;
+                }
+            }
+        }
+        if (fsite && executable_range(fsite, 16)) {
+            result = retry_layout_hook(api, &filter_attempt, fsite, (void *)repl_filter_grid, &g_orig_filter_return);
+            if (result == 0 && g_orig_filter_return) pin_installed_hook(fsite);
+            ld_blog("read-only grid selection installed at %p result=%d", (void *)fsite, result);
+        } else {
+            ld_blog("read-only grid selection skipped: site pattern not found in %p", (void *)filter);
+        }
+    }
+    struct { uintptr_t vaddr; const void *words; size_t size; void *replace; void **orig; } observers[] = {
+        {LD_DELETE_ITEM_VADDR, ld_delete_item_words, sizeof ld_delete_item_words, (void *)repl_delete_item, &g_orig_delete_item},
+        {LD_SAVE_BATCH_VADDR, ld_save_batch_words, sizeof ld_save_batch_words, (void *)repl_save_batch, &g_orig_save_batch},
+        {LD_SAVE_SINGLE_VADDR, ld_save_single_words, sizeof ld_save_single_words, (void *)repl_save_single, &g_orig_save_single},
+        {LD_LOAD_ITEMS_VADDR, ld_load_items_words, sizeof ld_load_items_words, (void *)repl_load_items, &g_orig_load_items},
+        {LD_WIDGET_LATTICE_VADDR, ld_widget_lattice_words, sizeof ld_widget_lattice_words, (void *)repl_widget_lattice, &g_orig_widget_lattice},
+        {LD_NO_VACANT_VADDR, ld_no_vacant_words, sizeof ld_no_vacant_words, (void *)repl_free_place, &g_orig_no_vacant},
+        {LD_PROCESS_SCREEN_VADDR, ld_process_screen_words, sizeof ld_process_screen_words, (void *)repl_process_screen, &g_orig_process_screen},
+    };
+    const size_t n_obs = sizeof observers / sizeof *observers;
+    static struct ld_layout_hook_attempt attempts[sizeof observers / sizeof *observers];
+    uintptr_t obs_targets[sizeof observers / sizeof *observers] = {0};
+    /* Phase 1: resolve all targets before patching any prologue so twin/shared scans see clean code. */
+    for (size_t i = 0; i < n_obs; i++) {
+        if (*observers[i].orig) continue;
+        if (attempts[i].blocked) continue;
+        uintptr_t target = 0;
+        if (g_home_options.layout_targets_present &&
+            (observers[i].vaddr == LD_DELETE_ITEM_VADDR || observers[i].vaddr == LD_SAVE_SINGLE_VADDR)) {
+            size_t sym_idx = (observers[i].vaddr == LD_DELETE_ITEM_VADDR) ? 0 : 1;
+            uintptr_t sym_rt = 0;
+            size_t word_count = observers[i].size / sizeof(uint32_t);
+            if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.layout_vaddr[sym_idx], &sym_rt) &&
+                executable_range(sym_rt, observers[i].size) &&
+                ld_aot_match_words((const uint32_t *)sym_rt, (const uint32_t *)observers[i].words, word_count)) {
+                target = sym_rt;
+                ld_blog("layout observer %lx resolved via symbol at %p (vaddr 0x%lx)",
+                        (unsigned long)observers[i].vaddr, (void *)target,
+                        (unsigned long)g_home_options.layout_vaddr[sym_idx]);
+            }
+        }
+        if (!target && g_home_options.layout_extra_targets_present) {
+            int extra_idx = -1;
+            if (observers[i].vaddr == LD_SAVE_BATCH_VADDR) extra_idx = 1;
+            else if (observers[i].vaddr == LD_LOAD_ITEMS_VADDR) extra_idx = 2;
+            else if (observers[i].vaddr == LD_WIDGET_LATTICE_VADDR) extra_idx = 3;
+            else if (observers[i].vaddr == LD_NO_VACANT_VADDR) extra_idx = 4;
+            else if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR) extra_idx = 5;
+            if (extra_idx == 3 || extra_idx == 4) {
+                /* Leaf functions (isLegalXY / _usesNoVacantMode) have no stp x29,x30 prologue. */
+                target = ld_resolve_sym_or_aot(
+                    lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
+                    g_home_options.layout_extra_size[extra_idx],
+                    observers[i].vaddr, (const uint32_t *)observers[i].words,
+                    observers[i].size / sizeof(uint32_t), "layout extra");
+            } else if (extra_idx >= 0) {
+                target = ld_resolve_sym_prologue_or_aot(
+                    lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
+                    g_home_options.layout_extra_size[extra_idx],
+                    observers[i].vaddr, (const uint32_t *)observers[i].words,
+                    observers[i].size / sizeof(uint32_t), "layout extra");
+            }
+        }
+        if (!target) {
+            target = ld_find_aot_pattern(lib, observers[i].vaddr,
+                                         (const uint32_t *)observers[i].words,
+                                         observers[i].size / sizeof(uint32_t));
+        }
+        if (!target) {
+            ld_blog("layout observer %zu (%lx) not found/ambiguous; safely skipped",
+                    i, (unsigned long)observers[i].vaddr);
+            continue;
+        }
+        if (!executable_range(target, 16)) {
+            ld_blog("layout observer %zu (%lx) not executable at %p; safely skipped",
+                    i, (unsigned long)observers[i].vaddr, (void *)target);
+            continue;
+        }
+        obs_targets[i] = target;
+    }
+    /* Phase 2: install hooks on all resolved targets. */
+    for (size_t i = 0; i < n_obs; i++) {
+        uintptr_t target = obs_targets[i];
+        if (!target || *observers[i].orig) continue;
+        result = retry_layout_hook(api, &attempts[i], target, observers[i].replace, observers[i].orig);
+        if (result == 0 && *observers[i].orig) pin_installed_hook(target);
+        ld_blog("layout observer %lx installed at %p result=%d", (unsigned long)observers[i].vaddr, (void *)target, result);
+        if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR && result == 0 && g_orig_process_screen)
+            g_layout_process_target = target;
+    }
+    install_layout_continuation(api);
+    uintptr_t orientation = g_orig_orientation ? 0 : ld_resolve_sym_or_aot(
+        lib, g_home_options.layout_extra_targets_present,
+        g_home_options.layout_extra_vaddr[6], g_home_options.layout_extra_size[6],
+        LD_ORIENTATION_VADDR, ld_orientation_words,
+        sizeof ld_orientation_words / sizeof(uint32_t), "orientation");
+    if (orientation && !g_orig_orientation && *(const uint32_t *)orientation == 0xa9bf79fdu) {
+        backup = NULL;
+        result = retry_layout_hook(api, &orientation_attempt, orientation, (void *)repl_orientation_observed, &backup);
+        if (backup) g_orig_orientation = backup;
+        if (result == 0 && backup) {
+            pin_installed_hook(orientation);
+            ld_blog("orientation layout transaction installed at %p safety=%d", (void *)orientation, strict);
+        }
+    }
+}
+
+#include "icon_sf_return_source.h"
 
 static void install_grid_hook_unlocked(const struct native_api *api)
 {
@@ -390,9 +673,24 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_rotation_provider_install(api, &lib);
     ld_install_mirror_shortcut(api, &lib);
     /* Retry independent rendering/feature modules on every entry regardless of g_installed. */
+    ld_preview_lattice_install(api,&lib);
+    ld_preview_owner_install(api,&lib);
+    ld_preview_initial_owner_install(api,&lib);
+    if(g_home_options.glass_enabled&&g_home_options.glass_icons&&
+       !__atomic_load_n(&g_prismal_drawer_replay_query,__ATOMIC_ACQUIRE)&&
+       ld_drawer_mask_owner_install(api,&lib)){
+        struct ld_hyper_engine_info drawer_eng;
+        if(ld_hyper_engine_locate(&drawer_eng)&&ld_drawer_mask_ops_install(api,&drawer_eng)){
+            __atomic_store_n(&g_drawer_mask_after_save,ld_prismal_drawer_after_save,__ATOMIC_RELEASE);
+            __atomic_store_n(&g_drawer_mask_after_restore,ld_prismal_drawer_after_restore,__ATOMIC_RELEASE);
+            __atomic_store_n(&g_prismal_drawer_replay_query,ld_drawer_mask_replay_active,__ATOMIC_RELEASE);
+        }
+    }
+    ld_preview_diag_install(api,&lib);
     ld_folder_grid_install(api,&lib,g_home_options.folder_grid_cols,g_home_options.folder_grid_rows);
     ld_folder_size_install(api,&lib,&g_home_options);
     ld_install_icon_materials(api,&lib);
+    ld_rf_install_source(api,&lib);
     ld_install_os4_glass_filter_and_scope(api,&lib);
     ld_widget_inventory_reset_once();
     (void)ld_maml_install(api);
@@ -403,6 +701,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_w1x1_menu_install(api,&lib);
     ld_ws_resolve_page_fields(&lib);
     ld_workstation_install(api,&lib);
+    ld_ws_motion_ui_install(api,&lib);
     ld_dock_geometry_install_shared(api,&lib);
     ld_install_phone_dock_glass(api,&lib);
     int any_glass = g_home_options.glass_enabled || g_home_options.soft_glass_enabled;
@@ -429,20 +728,47 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         g_home_options.widget_4x2_bg_offset_x, g_home_options.widget_4x2_bg_offset_y,
         g_home_options.widget_4x4_bg_offset_x, g_home_options.widget_4x4_bg_offset_y);
     ld_superellipse_blur_install(se_on);
+    ld_rf_renderer_install(api, g_home_options.glass_enabled && g_home_options.glass_icons);
     ld_glass_superellipse_install(api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                   (float)g_home_options.large_folder_corner,
                                   (float)g_home_options.large_folder_2x1_corner,
                                   (float)g_home_options.prismal.widget_corner,
                                   (float)g_home_options.prismal.small_folder_corner);
     ld_glass_filter_hook_install(api);
+    if(!__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
+       __atomic_load_n(&g_prismal_drawer_replay_query,__ATOMIC_ACQUIRE)&&
+       g_ld_drawer_parent_engine_base&&__atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE)&&
+       g_orig_canvas_savelayer&&g_orig_compose_textures&&g_orig_acquire_blur&&
+       __atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE)&&ld_rf_root_hooks_ready()&&
+       __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE)){
+        __atomic_store_n(&g_prismal_drawer_capture_ready,1,__ATOMIC_RELEASE);
+        ld_blog("drawer parent capture ready: exact mask operation + root resolve");
+    }
+    ld_preview_diag_report_hooks();
     ld_he_release_debugdata_cache();
     ld_home_margins_install(api,&lib);
     ld_folder_layout_sync_install(api,&lib);
     ld_folder_open_fix_install(api,&lib);
     ld_folder_swipe_page_install(api,&lib);
+    if(__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)&&
+       __atomic_load_n(&g_fsp_enabled,__ATOMIC_ACQUIRE)&&
+       !__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE)&&
+       ld_preview_motion_native_install(api,__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE))&&
+       ld_preview_motion_ui_install(api,&lib)) {
+        __atomic_store_n(&g_preview_motion_enabled,1,__ATOMIC_RELEASE);
+        ld_blog("preview motion enabled: actual UI pose → submitted LayerTree → exact clone");
+    }
     ld_wdm_install(api, &lib, &g_home_options);
     ld_dock_icon_size_install(api,&lib);
-    if (g_installed) { update_layout_ready(); return; }
+    if (g_installed) {
+        /* Count authority is installed, but an earlier pass may have missed
+         * a required observer. Retry only the missing layout pieces. */
+        if (g_grid_cols > 0 && g_grid_rows > 0 && g_hook_pin_ok &&
+            !layout_dart_observers_ready())
+            install_layout_observers(api, &lib, strict);
+        update_layout_ready();
+        return;
+    }
 
     uintptr_t entry = ld_resolve_sym_or_aot(
         &lib, g_home_options.home_opt_targets_present,
@@ -723,7 +1049,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                 (const uint32_t *)home_hooks[i].words, home_hooks[i].size,
                 home_hooks[i].replace, home_hooks[i].orig);
     }
-    if(!g_grid_cols || !g_grid_rows) return;
+    if(!g_grid_cols || !g_grid_rows || !g_hook_pin_ok) { update_layout_ready(); return; }
     uintptr_t pad_site = 0;
     size_t pad_sz = (g_home_options.home_opt_targets_present && g_home_options.home_opt_size[0] >= 0x90u)
         ? g_home_options.home_opt_size[0] : 0x180u;
@@ -743,10 +1069,16 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     }
     void *site = (void *)pad_site;
     void *backup = NULL;
-    int result = api->hook(site, (void *)repl_pad_rowcol_counts, &backup);
+    static struct ld_layout_hook_attempt count_attempt;
+    int result = retry_layout_hook(api, &count_attempt, (uintptr_t)site, (void *)repl_pad_rowcol_counts, &backup);
     if (result != 0 || !backup) {
         LOGE("PadRowColHandler hook failed result=%d backup=%p", result, backup);
         ld_blog("PadRowColHandler hook failed result=%d", result);
+        if (backup) {
+            g_orig_pad_counts = backup;
+            g_installed = true;
+        }
+        update_layout_ready();
         return;
     }
 
@@ -755,164 +1087,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     g_installed = true;
     LOGI("PadRowColHandler count authority installed");
     ld_blog("PadRowColHandler count authority installed");
-    /* Observe active geometry; startup positions use the DTO load boundary. */
-    uintptr_t filter = ld_resolve_sym_or_aot(
-        &lib, g_home_options.layout_extra_targets_present,
-        g_home_options.layout_extra_vaddr[0], g_home_options.layout_extra_size[0],
-        LD_FILTER_VADDR, ld_filter_words,
-        sizeof ld_filter_words / sizeof(uint32_t), "filter_grid");
-    if (filter && !g_orig_filter_return) {
-        uintptr_t fsite = 0;
-        size_t fsz = (g_home_options.layout_extra_targets_present && g_home_options.layout_extra_size[0] >= 0x2c0u)
-            ? g_home_options.layout_extra_size[0] : 0x400u;
-        if (sizeof ld_filter_words / sizeof(uint32_t) >= (0x2a4u / 4u + 4u)) {
-            const uint32_t *fpat = &ld_filter_words[0x2a4u / 4u];
-            size_t f_lim = ld_executable_extent(filter, fsz);
-            for (size_t off = 0; off + 16u <= f_lim; off += 4u) {
-                if (ld_aot_match_words((const uint32_t *)(filter + off), fpat, 4u)) {
-                    fsite = filter + off;
-                    break;
-                }
-            }
-        }
-        if (fsite && executable_range(fsite, 16)) {
-            result = api->hook((void *)fsite, (void *)repl_filter_grid, &g_orig_filter_return);
-            if (result == 0 && g_orig_filter_return) pin_installed_hook(fsite);
-            ld_blog("read-only grid selection installed at %p result=%d", (void *)fsite, result);
-        } else {
-            ld_blog("read-only grid selection skipped: site pattern not found in %p", (void *)filter);
-        }
-    }
-    struct { uintptr_t vaddr; const void *words; size_t size; void *replace; void **orig; } observers[] = {
-        {LD_DELETE_ITEM_VADDR, ld_delete_item_words, sizeof ld_delete_item_words, (void *)repl_delete_item, &g_orig_delete_item},
-        {LD_SAVE_BATCH_VADDR, ld_save_batch_words, sizeof ld_save_batch_words, (void *)repl_save_batch, &g_orig_save_batch},
-        {LD_SAVE_SINGLE_VADDR, ld_save_single_words, sizeof ld_save_single_words, (void *)repl_save_single, &g_orig_save_single},
-        {LD_LOAD_ITEMS_VADDR, ld_load_items_words, sizeof ld_load_items_words, (void *)repl_load_items, &g_orig_load_items},
-        {LD_WIDGET_LATTICE_VADDR, ld_widget_lattice_words, sizeof ld_widget_lattice_words, (void *)repl_widget_lattice, &g_orig_widget_lattice},
-        {LD_NO_VACANT_VADDR, ld_no_vacant_words, sizeof ld_no_vacant_words, (void *)repl_free_place, &g_orig_no_vacant},
-        {LD_PROCESS_SCREEN_VADDR, ld_process_screen_words, sizeof ld_process_screen_words, (void *)repl_process_screen, &g_orig_process_screen},
-    };
-    const size_t n_obs = sizeof observers / sizeof *observers;
-    uintptr_t obs_targets[sizeof observers / sizeof *observers] = {0};
-    /* Phase 1: resolve all targets before patching any prologue so twin/shared scans see clean code. */
-    for (size_t i = 0; i < n_obs; i++) {
-        if (*observers[i].orig) continue;
-        uintptr_t target = 0;
-        if (g_home_options.layout_targets_present &&
-            (observers[i].vaddr == LD_DELETE_ITEM_VADDR || observers[i].vaddr == LD_SAVE_SINGLE_VADDR)) {
-            size_t sym_idx = (observers[i].vaddr == LD_DELETE_ITEM_VADDR) ? 0 : 1;
-            uintptr_t sym_rt = 0;
-            size_t word_count = observers[i].size / sizeof(uint32_t);
-            if (ld_vaddr_to_runtime(&lib, (uintptr_t)g_home_options.layout_vaddr[sym_idx], &sym_rt) &&
-                executable_range(sym_rt, observers[i].size) &&
-                ld_aot_match_words((const uint32_t *)sym_rt, (const uint32_t *)observers[i].words, word_count)) {
-                target = sym_rt;
-                ld_blog("layout observer %lx resolved via symbol at %p (vaddr 0x%lx)",
-                        (unsigned long)observers[i].vaddr, (void *)target,
-                        (unsigned long)g_home_options.layout_vaddr[sym_idx]);
-            }
-        }
-        if (!target && g_home_options.layout_extra_targets_present) {
-            int extra_idx = -1;
-            if (observers[i].vaddr == LD_SAVE_BATCH_VADDR) extra_idx = 1;
-            else if (observers[i].vaddr == LD_LOAD_ITEMS_VADDR) extra_idx = 2;
-            else if (observers[i].vaddr == LD_WIDGET_LATTICE_VADDR) extra_idx = 3;
-            else if (observers[i].vaddr == LD_NO_VACANT_VADDR) extra_idx = 4;
-            else if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR) extra_idx = 5;
-            if (extra_idx == 3 || extra_idx == 4) {
-                /* Leaf functions (isLegalXY / _usesNoVacantMode) have no stp x29,x30 prologue. */
-                target = ld_resolve_sym_or_aot(
-                    &lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
-                    g_home_options.layout_extra_size[extra_idx],
-                    observers[i].vaddr, (const uint32_t *)observers[i].words,
-                    observers[i].size / sizeof(uint32_t), "layout extra");
-            } else if (extra_idx >= 0) {
-                target = ld_resolve_sym_prologue_or_aot(
-                    &lib, 1, g_home_options.layout_extra_vaddr[extra_idx],
-                    g_home_options.layout_extra_size[extra_idx],
-                    observers[i].vaddr, (const uint32_t *)observers[i].words,
-                    observers[i].size / sizeof(uint32_t), "layout extra");
-            }
-        }
-        if (!target) {
-            target = ld_find_aot_pattern(&lib, observers[i].vaddr,
-                                         (const uint32_t *)observers[i].words,
-                                         observers[i].size / sizeof(uint32_t));
-        }
-        if (!target) {
-            ld_blog("layout observer %zu (%lx) not found/ambiguous; safely skipped",
-                    i, (unsigned long)observers[i].vaddr);
-            continue;
-        }
-        if (!executable_range(target, 16)) {
-            ld_blog("layout observer %zu (%lx) not executable at %p; safely skipped",
-                    i, (unsigned long)observers[i].vaddr, (void *)target);
-            continue;
-        }
-        obs_targets[i] = target;
-    }
-    /* Phase 2: install hooks on all resolved targets. */
-    for (size_t i = 0; i < n_obs; i++) {
-        uintptr_t target = obs_targets[i];
-        if (!target || *observers[i].orig) continue;
-        result = api->hook((void *)target, observers[i].replace, observers[i].orig);
-        if (result == 0 && *observers[i].orig) pin_installed_hook(target);
-        ld_blog("layout observer %lx installed at %p result=%d", (unsigned long)observers[i].vaddr, (void *)target, result);
-        if (observers[i].vaddr == LD_PROCESS_SCREEN_VADDR && result == 0) {
-            uintptr_t mid_site = 0;
-            uintptr_t resume_site = 0;
-            size_t t_lim = ld_executable_extent(target, 0x304u);
-            for (size_t k = 0; ; k++) {
-                size_t off;
-                if (k == 0) {
-                    off = 0x218u;
-                } else {
-                    off = 0x180u + (k - 1) * 4u;
-                    if (off > 0x300u) break;
-                    if (off == 0x218u) continue;
-                }
-                if (off + 4u > t_lim) continue;
-                uint32_t w_prev = *(const uint32_t *)(target + off - 4u);
-                uint32_t w_cbz = *(const uint32_t *)(target + off);
-                if (w_prev == 0xb840b020u && (w_cbz & 0xff00001fu) == 0x34000000u) {
-                    int32_t imm19 = (int32_t)((w_cbz >> 5) & 0x7ffffu);
-                    if (imm19 & 0x40000) imm19 -= 0x80000;
-                    int64_t delta = (int64_t)imm19 << 2;
-                    if (delta >= 0x40 && delta <= 0x400) {
-                        mid_site = target + off;
-                        resume_site = (uintptr_t)((intptr_t)mid_site + delta);
-                        break;
-                    }
-                }
-            }
-            if (mid_site && resume_site &&
-                executable_range(mid_site, 16u) && executable_range(resume_site, 16u)) {
-                g_process_resume = resume_site;
-                int mid_result = api->hook((void *)mid_site, (void *)repl_process_mid, &g_orig_process_mid);
-                g_layout_mid_ready = mid_result == 0 && g_orig_process_mid != NULL;
-                if (g_layout_mid_ready) pin_installed_hook(mid_site);
-                ld_blog("layout continuation installed at %p (resume=%p) result=%d",
-                        (void *)mid_site, (void *)g_process_resume, mid_result);
-            } else {
-                g_layout_mid_ready = 0;
-                ld_blog("layout continuation verification failed near target=%p", (void *)target);
-            }
-        }
-    }
-    uintptr_t orientation = ld_resolve_sym_or_aot(
-        &lib, g_home_options.layout_extra_targets_present,
-        g_home_options.layout_extra_vaddr[6], g_home_options.layout_extra_size[6],
-        LD_ORIENTATION_VADDR, ld_orientation_words,
-        sizeof ld_orientation_words / sizeof(uint32_t), "orientation");
-    if (orientation && !g_orig_orientation && *(const uint32_t *)orientation == 0xa9bf79fdu) {
-        backup = NULL;
-        result = api->hook((void *)orientation, (void *)repl_orientation_observed, &backup);
-        if (result == 0 && backup) {
-            g_orig_orientation = backup;
-            pin_installed_hook(orientation);
-            ld_blog("orientation layout transaction installed at %p safety=%d", (void *)orientation, strict);
-        }
-    }
+    if (g_grid_cols > 0 && g_grid_rows > 0 && g_hook_pin_ok)
+        install_layout_observers(api, &lib, strict);
     update_layout_ready();
 }
 
@@ -972,6 +1148,7 @@ static void on_library_loaded(const char *name, void *handle)
             int se_on = (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) && g_home_options.prismal.continuous_corners;
             ld_prismal_glass_install_ex(g_api, g_home_options.glass_enabled,
                                         &g_home_options.prismal);
+            ld_prismal_publish_scoped_opts(&g_home_options.prismal, g_home_options.prismal_scopes);
             int soft_corner_on = !g_home_options.glass_enabled && g_home_options.soft_glass_enabled &&
                                  (g_home_options.large_folder_corner > 0.0 ||
                                   g_home_options.large_folder_2x1_corner > 0.0 ||
@@ -982,13 +1159,16 @@ static void on_library_loaded(const char *name, void *handle)
                                             g_home_options.prismal.continuous_corners);
             ld_soft_glass_corner_install(g_api, soft_corner_on);
             ld_superellipse_blur_install(se_on);
+            ld_rf_renderer_install(g_api, g_home_options.glass_enabled && g_home_options.glass_icons);
             ld_glass_superellipse_install(g_api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                           (float)g_home_options.large_folder_corner,
                                           (float)g_home_options.large_folder_2x1_corner,
                                           (float)g_home_options.prismal.widget_corner,
                                           (float)g_home_options.prismal.small_folder_corner);
             ld_glass_filter_hook_install(g_api);
+            ld_preview_diag_report_hooks();
             ld_he_release_debugdata_cache();
+            ld_write_hook_status(); /* engine may load after libapp; refresh capability */
             pthread_mutex_unlock(&g_install_lock);
         }
         else if(!strcmp(base,"librust_maml_sdk.so")) {
@@ -1012,6 +1192,28 @@ static void on_library_loaded(const char *name, void *handle)
     }
 }
 
+/* Worker-only atomic snapshot: survives bootlog rollover and requires no
+ * raster-thread filesystem I/O. Keep it small and replace, never append. */
+static void ld_write_icon_shadow_diag(uint64_t *written){
+    uint64_t now=__atomic_load_n(&g_icon_shadow_diag.generation,__ATOMIC_ACQUIRE);
+    if(now==*written)return;
+    char data[LD_ICON_SHADOW_DIAG_TEXT_MAX],tmp[192];uint64_t captured=0;
+    struct timespec ts={0};(void)clock_gettime(CLOCK_MONOTONIC,&ts);
+    uint64_t ms=(uint64_t)ts.tv_sec*1000u+(uint64_t)ts.tv_nsec/1000000u;
+    size_t n=ld_icon_shadow_format(&g_icon_shadow_diag,data,sizeof data,(int)getpid(),ms,&captured);
+    if(!n)return;
+    const char *path="/sdcard/Android/media/com.hellovoid.liquiddock/liquiddock-icon-shadow-diagnostics.log";
+    int k=snprintf(tmp,sizeof tmp,"%s.%d.tmp",path,(int)getpid());
+    if(k<0||(size_t)k>=sizeof tmp)return;
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0664);
+    if(fd<0)return;
+    size_t done=0;
+    while(done<n){ssize_t m=write(fd,data+done,n-done);if(m<0&&errno==EINTR)continue;if(m<=0)break;done+=(size_t)m;}
+    int closed=close(fd);
+    if(done==n&&!closed&&!rename(tmp,path))*written=captured;
+    else unlink(tmp);
+}
+
 static void *trace_thread(void *unused)
 {
     (void)unused;
@@ -1022,8 +1224,12 @@ static void *trace_thread(void *unused)
     unsigned last_hm_scopes = __atomic_load_n(&g_hm_scope_mask, __ATOMIC_RELAXED);
     unsigned last_hm_dirs = __atomic_load_n(&g_hm_dir_mask, __ATOMIC_RELAXED);
     unsigned idle_ticks = 0;
+    uint64_t shadow_written=UINT64_MAX;
     for (;;) {
         int dirty = 0;
+        int shadow_diag=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)&&
+                        g_home_options.glass_enabled&&g_home_options.glass_icons;
+        if(shadow_diag)ld_write_icon_shadow_diag(&shadow_written);
         int cur_hm_state = __atomic_load_n(&g_hm_status, __ATOMIC_RELAXED);
         int cur_hm_hit_seen = __atomic_load_n(&g_hm_context_hits, __ATOMIC_RELAXED) > 0 ? 1 : 0;
         unsigned cur_hm_scopes = __atomic_load_n(&g_hm_scope_mask, __ATOMIC_RELAXED);
@@ -1074,7 +1280,7 @@ static void *trace_thread(void *unused)
             idle_ticks++;
         }
         if (idle_ticks < 6u) usleep(500000);
-        else if (idle_ticks < 12u) sleep(2);
+        else if (idle_ticks < 12u || shadow_diag) {sleep(2);if(idle_ticks>=12u)idle_ticks=12u;}
         else break;
     }
     return NULL;
@@ -1104,6 +1310,7 @@ on_library_loaded_t native_init(struct native_api *api)
     pthread_mutex_lock(&g_install_lock);
     ld_prismal_glass_install_ex(g_api, g_home_options.glass_enabled,
                                 &g_home_options.prismal);
+    ld_prismal_publish_scoped_opts(&g_home_options.prismal, g_home_options.prismal_scopes);
     ld_soft_glass_se_install(g_api, !g_home_options.glass_enabled &&
                                     g_home_options.soft_glass_enabled &&
                                     g_home_options.prismal.continuous_corners);

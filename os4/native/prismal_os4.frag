@@ -34,7 +34,7 @@ layout(set = 0, binding = 64, std140) uniform UBO {
     vec2  uInvResolution;            // 0x80
     vec2  uScale;                    // 0x88
     uint  uUseMaskTex;               // 0x90
-    uint  p_flags;                   // 0x94 (bit0=contCorners, bit1=useBlur, bit2=showNormals, bit3=hasSharpTex)
+    uint  p_flags;                   // 0x94 (bit0=contCorners, bit1=useBlur, bit2=showNormals, bit3=hasSharpTex, bit4=inMotion, bit5=previewGrid, bit6=previewContinuousCorners, bit7=previewMotionAlpha, bit8=previewDualGrid)
     float p_fresnelReflect;          // 0x98
     float p_invariantFresnelR0;      // 0x9c
     vec2  p_invariantLightXY;        // 0xa0
@@ -49,13 +49,26 @@ layout(set = 0, binding = 64, std140) uniform UBO {
     vec4  p_backlitParams;           // 0x110 (backlitWidthPx, backlitStrength, backlitSideStart, backlitSideSpan)
     vec4  p_castShadowColor;         // 0x120 (r, g, b, a)
     vec4  p_castShadowParams;        // 0x130 (radiusPx, offsetYPx, lightFollow, _)
-    vec4  p_reserved[2];             // 0x140..0x15f
-    int   colorSpaceConvertMode;     // 0x160
+    // Classic: bitwise IEEE float center.xy/pitch.xy/size.xy; dimensions/mask.
+    // Dual: main origin SN16*2, pitch UN16, size UN16, dims/masks+alpha;
+    // main mask, mini origin SN16*2, mini pitch UN16, mini size UN16.
+    // Keep UINT declarations for arbitrary packed words (including NaN patterns).
+    uvec4 p_previewGrid0;            // 0x140
+    uvec2 p_previewSize;             // 0x150
+    uvec2 p_previewPacked;           // 0x158
+    int   colorSpaceConvertMode;     // 0x160 (engine owned)
+    uint  p_previewGeometry;         // 0x164: radius/edge (unsigned 11.5 px pair)
+    uint  p_previewOptics;           // 0x168: lens/reach (unsigned 11.5 px pair)
+    uint  p_previewShadowColor;      // 0x16c: RGBA8
+    uint  p_previewShadowParams;     // 0x170: 12-bit radius / signed Y (1/8 px), lightFollow UNORM8
+    uint  p_previewLight;            // 0x174 (front/opposite/highlight packed 10 bits)
+    uint  p_previewOutline;          // 0x178 (8.8 px width / unorm16 strength)
+    uint  p_previewDirection;        // 0x17c (unorm16 xy mapped to [-1,1])
 } ubo;
 
 layout(set = 0, binding = 65) uniform sampler2D u_blurredTexture;
 layout(set = 0, binding = 66) uniform sampler2D u_backgroundTexture;
-layout(set = 0, binding = 67) uniform sampler2D uSdfTex;
+// Binding 67 is reserved by the native ABI; Prismal uses an analytic SDF.
 
 float sdLegacyRoundedRect(vec2 coord, vec2 halfSize, float radius) {
     vec2 cornerCoord = abs(coord) - (halfSize - vec2(radius));
@@ -170,22 +183,9 @@ float sdLegacyRoundBox(vec2 p, vec2 b, float r, float k) {
     return c + length(ql) - r;
 }
 
-float sdRoundBox(vec2 p, vec2 b, float r, float k, bool cont) {
-    return cont ? sdContinuousGlass(p, b, r) : sdLegacyRoundBox(p, b, r, k);
-}
-
 float getHeightFromDist(float dist, float tw) {
     float t = clamp(-dist / tw, 0.0, 1.0);
     return sqrt(max(0.0, 2.0 * t - t * t));
-}
-
-vec2 computeGradientHeight(vec2 pPx, vec2 halfSz, float cr, float k, float tw, bool cont) {
-    vec2 s = vec2(cont ? max(k, 1.0) : 1.0);
-    float hpx = getHeightFromDist(sdRoundBox(pPx + vec2(s.x, 0.0), halfSz, cr, k, cont), tw);
-    float hnx = getHeightFromDist(sdRoundBox(pPx - vec2(s.x, 0.0), halfSz, cr, k, cont), tw);
-    float hpy = getHeightFromDist(sdRoundBox(pPx + vec2(0.0, s.y), halfSz, cr, k, cont), tw);
-    float hny = getHeightFromDist(sdRoundBox(pPx - vec2(0.0, s.y), halfSz, cr, k, cont), tw);
-    return vec2(hpx - hnx, hpy - hny) * 0.5 / s;
 }
 
 vec3 applyVibrancy(vec3 rgb, float sat) {
@@ -321,6 +321,78 @@ vec3 optical27SevenTap(vec2 screenUv, vec2 offset, vec2 push, bool useBlur, bool
     return accum * vec3(0.5, 1.0 / 3.0, 0.5);
 }
 
+// Candidate distances use actual pixels; physical exterior support includes
+// the complete rim and cast-shadow reach, not just the child's AA boundary.
+float previewShadowSupport(float radius, float offsetY, float follow) {
+    return radius > 0.0 ? radius * (2.0 + .42 * follow) + abs(offsetY) : 0.0;
+}
+float previewBoxDistance(vec2 pos,vec2 halfSize) {
+    vec2 q=abs(pos)-halfSize;
+    return length(max(q,vec2(0.0))) + min(max(q.x,q.y),0.0);
+}
+bool previewCell(vec2 innerUV, vec2 innerSize, vec2 origin, vec2 pitch,
+                 vec2 childSize, uint cols, uint rows, uint occupied,
+                 float exteriorSupport,out vec2 childPos,out float distance) {
+    childPos = vec2(0.0);distance=1e20;
+    if (!(cols > 0u && rows > 0u && cols <= 32u && rows <= 32u &&
+          cols * rows <= 32u && occupied != 0u &&
+          all(greaterThan(pitch, vec2(0.0))) &&
+          all(greaterThan(childSize, vec2(4.0))))) return false;
+    vec2 cellFloat = floor((innerUV - origin) / pitch + 0.5);
+    // Clamp at the grid perimeter: decoration may extend beyond the final
+    // row/column (but is still clipped to the real parent glass boundary).
+    ivec2 lim=ivec2(cols-1u,rows-1u);
+    ivec2 cell=ivec2(clamp(cellFloat,vec2(0.0),vec2(lim)));
+    uint index=uint(cell.y)*cols+uint(cell.x);
+    vec2 halfSize=childSize*.5;
+    float aa=clamp(min(halfSize.x,halfSize.y)*.025,.75,1.4);
+    float support=max(exteriorSupport+aa,aa);
+    if ((occupied & (1u << index)) != 0u) {
+        childPos=(innerUV-(origin+vec2(cell)*pitch))*innerSize;
+        if(exteriorSupport<=0.0) {
+            vec2 q=abs(childPos)-halfSize;
+            distance=max(q.x,q.y);
+            return distance<=aa;
+        }
+        distance=previewBoxDistance(childPos,halfSize);
+        return distance<=support;
+    }
+    // Empty slots are not casters. An occupied neighbor may nevertheless
+    // have real halo/outline support in this gap. Only check the bounded
+    // neighboring cells when exterior decoration is enabled. Style caps
+    // limit total exterior reach to less than half a real child dimension.
+    if (exteriorSupport<=0.0) return false;
+    for(int j=-1;j<=1;++j) for(int i=-1;i<=1;++i) {
+        ivec2 q=cell+ivec2(i,j);
+        if(any(lessThan(q,ivec2(0)))||any(greaterThan(q,lim)))continue;
+        uint idx=uint(q.y)*cols+uint(q.x);
+        if((occupied & (1u<<idx))==0u)continue;
+        vec2 pos=(innerUV-(origin+vec2(q)*pitch))*innerSize;
+        float candidate=previewBoxDistance(pos,halfSize);
+        if(candidate<distance){distance=candidate;childPos=pos;}
+    }
+    return distance<=support;
+}
+
+// Shadow is mathematically a translated SDF. This matches the sign and
+// first-order projection of the ordinary icon caster while avoiding hard
+// nearest-*unshifted*-cell seams. Same tint across occupied cells; one
+// nearest shifted caster per lattice, max across lattices (no double alpha).
+float previewLatticeShadow(vec2 uv,vec2 innerSize,vec2 origin,vec2 pitch,
+        vec2 size,uint cols,uint rows,uint mask,float corner,float radius,
+        float offsetY,float follow,vec2 light,bool continuous) {
+    if(radius<=0.0||mask==0u)return 0.0;
+    vec2 shadowShift=light*radius*.42*follow+vec2(0.0,offsetY);
+    vec2 pos;float distance;
+    float haloReach=radius*2.0;
+    if(!previewCell(uv+shadowShift/innerSize,innerSize,origin,pitch,size,
+            cols,rows,mask,haloReach,pos,distance))return 0.0;
+    if(distance>haloReach)return 0.0;
+    float sd=sdRoundedRectRealistic(pos,size*.5,corner,continuous);
+    float halo=1.0-smoothstep(0.0,max(haloReach,.001),max(sd,0.0));
+    return halo*halo;
+}
+
 void main() {
     bool contCorners = (ubo.p_flags & 1u) != 0u;
     bool useBlur     = (ubo.p_flags & 2u) != 0u;
@@ -334,7 +406,7 @@ void main() {
     vec2 halfSz = innerSize * 0.5;
     float minDim = min(halfSz.x, halfSz.y);
     float pxNorm = clamp(minDim / 108.0, 0.36, 1.0) + smoothstep(88.0, 220.0, minDim) * 0.45;
-    float smallGlass = smoothstep(128.0, 46.0, minDim * 2.0);
+    float smallGlass = (1.0 - smoothstep(46.0, 128.0, minDim * 2.0));
     float cr = min(max(ubo.uGeoPxSize.z, 1.0), minDim);
 
     // Match prismal_fragment.glsl coordinates:
@@ -397,7 +469,7 @@ void main() {
     float os4EdgeT = clamp(edgeDist / max(os4EdgeWidthPx, 1.0), 0.0, 1.0);
     float os4EdgeMask = os4EdgeBand(edgeDist, os4EdgeWidthPx, edgeAa);
 
-    float reflShell = smoothstep(clamp(minDim * 0.09 * opticalEdgeScale, 1.8, 18.0), 0.0, edgeDist)
+    float reflShell = (1.0 - smoothstep(0.0, clamp(minDim * 0.09 * opticalEdgeScale, 1.8, 18.0), edgeDist))
             * smoothstep(-3.0, 0.0, distMask);
     reflShell *= mix(0.78, 0.42, smallGlass);
 
@@ -545,7 +617,7 @@ void main() {
     vec2 gradH = mix(gradHSig, gCap, domeW);
 
     vec3 N = normalize(vec3(-gradH.x * ubo.p_normalStrength, -gradH.y * ubo.p_normalStrength, 1.0));
-    float menBlend = smoothstep(tw * 0.42 * opticalEdgeScale, 0.0, edgeDist) * smoothstep(-4.0, 0.0, distMask) * 0.62;
+    float menBlend = (1.0 - smoothstep(0.0, tw * 0.42 * opticalEdgeScale, edgeDist)) * smoothstep(-4.0, 0.0, distMask) * 0.62;
     menBlend *= mix(1.0, 0.15, smallGlass);
     if (menBlend > 0.001) {
         float menW = clamp(edgeDist / tw, 0.0, 1.0);
@@ -558,7 +630,7 @@ void main() {
     float cosVN = clamp(N.z, 0.0, 1.0);
     float r0 = ubo.p_invariantFresnelR0;
     float silW = clamp(minDim * 0.12 * opticalEdgeScale, 2.5, 34.0);
-    float edgeSil = smoothstep(silW, 0.0, edgeDist) * smoothstep(-4.5, 0.0, distMask);
+    float edgeSil = (1.0 - smoothstep(0.0, silW, edgeDist)) * smoothstep(-4.5, 0.0, distMask);
     float tiltW = clamp(length(N.xy) * 2.4, 0.0, 1.0);
     float grazingW = clamp(edgeSil * 0.94 + tiltW * 0.55, 0.0, 1.0);
     float cosVNrim = mix(cosVN, max(0.04, cosVN * 0.22 + 0.07 * tiltW), grazingW);
@@ -583,7 +655,138 @@ void main() {
     if ((-sdKy) < refractionHeight) {
         dLens = circleMapRealistic(1.0 - (-min(sdKy, 0.0) / refractionHeight)) * (-ubo.p_lensRefractionPx);
     }
-    vec2 baseOffset = kyToUv * (dLens * lensDir);
+    // The large-folder preview lens shares the existing parent backdrop.
+    // One indexed occupied body per fragment, plus bounded shifted caster
+    // support when enabled. Zero additional samples, passes, texture
+    // allocations or background captures. UI supplies real geometry;
+    // the shader never manufactures grid occupancy. All coordinates exclude
+    // external shadow padding before mapping into the parent pixel domain.
+    vec2 previewBendPx = vec2(0.0);
+    float previewBody = 0.0;
+    float previewRim = 0.0;
+    float previewFacing = 0.0;
+    float previewOutline = 0.0;
+    float previewShadow = 0.0;
+    vec4 previewShadowColor = vec4(0.0);
+    // Motion alpha is independent of native parent opacity. The upper 16
+    // bits are meaningful only when the CPU supplies the bit7 witness.
+    bool compactPreview = (ubo.p_flags & 256u) != 0u;
+    uint previewDimensions = compactPreview ? ubo.p_previewGrid0.w : ubo.p_previewPacked.x;
+    float previewAlpha = (ubo.p_flags & 128u) != 0u
+        ? float(previewDimensions >> 16u) / 65535.0 : 1.0;
+    if ((ubo.p_flags & 32u) != 0u && !outOfUnit && opacity > 0.001 && previewAlpha > 0.0) {
+        uint cols = compactPreview ? (previewDimensions & 31u) + 1u : previewDimensions & 255u;
+        uint rows = compactPreview ? ((previewDimensions >> 5u) & 31u) + 1u : (previewDimensions >> 8u) & 255u;
+        uint mainMask = compactPreview ? ubo.p_previewSize.x : ubo.p_previewPacked.y;
+        vec2 origin = compactPreview ? unpackSnorm2x16(ubo.p_previewGrid0.x) * 2.0 : uintBitsToFloat(ubo.p_previewGrid0.xy);
+        vec2 pitch = compactPreview ? unpackUnorm2x16(ubo.p_previewGrid0.y) : uintBitsToFloat(ubo.p_previewGrid0.zw);
+        vec2 childSize = (compactPreview ? unpackUnorm2x16(ubo.p_previewGrid0.z) : uintBitsToFloat(ubo.p_previewSize)) * innerSize;
+        vec2 innerUV = (cKy + halfSz) / innerSize;
+        float previewRadiusPx=float(ubo.p_previewGeometry&65535u)/32.0;
+        float previewEdgePx=float(ubo.p_previewGeometry>>16u)/32.0;
+        float previewLensPx=float(ubo.p_previewOptics&65535u)/32.0;
+        float previewReachPx=float(ubo.p_previewOptics>>16u)/32.0;
+        float previewShadowRadiusPx=float(ubo.p_previewShadowParams&4095u)/8.0;
+        int shadowOffsetBits=int((ubo.p_previewShadowParams>>12u)&4095u);
+        float previewShadowOffsetPx=float(shadowOffsetBits>=2048?shadowOffsetBits-4096:shadowOffsetBits)/8.0;
+        float previewShadowFollow=float(ubo.p_previewShadowParams>>24u)/255.0;
+        previewShadowColor=unpackUnorm4x8(ubo.p_previewShadowColor);
+        float outlineStrength=float(ubo.p_previewOutline>>16u)/65535.0;
+        float outlineBase=float(ubo.p_previewOutline&65535u)/256.0;
+        float exteriorSupport=outlineStrength>0.0?outlineBase:0.0;
+        // Body and outline select by actual unshifted occupied geometry.
+        // Shadows are resolved separately and cannot steal a visible body.
+        vec2 mainSize=childSize;
+        uint miniMask=0u;vec2 miniOrigin=vec2(0),miniPitch=vec2(0),miniSize=vec2(0);
+        float miniScale=0.0;
+        vec2 childPos;float mainDistance;
+        bool found = previewCell(innerUV, innerSize, origin, pitch, childSize,
+                                 cols, rows, mainMask, exteriorSupport,childPos,mainDistance);
+        float mainMin = min(childSize.x, childSize.y) * 0.5;
+        bool useMini = false;
+        if (compactPreview && cols * rows <= 32u && mainMin > 2.0) {
+            miniMask = (previewDimensions >> 10u) & 15u;
+            miniOrigin = unpackSnorm2x16(ubo.p_previewSize.y) * 2.0;
+            miniPitch = unpackUnorm2x16(ubo.p_previewPacked.x);
+            miniSize = unpackUnorm2x16(ubo.p_previewPacked.y) * innerSize;
+            if (all(lessThanEqual(miniSize, childSize))) {
+                miniScale=min(miniSize.x,miniSize.y)*.5/mainMin;
+            }else miniMask=0u;
+            if (miniMask!=0u && (!found || mainDistance>=0.0)) {
+                vec2 miniPos;float miniDistance;
+                bool miniFound=previewCell(innerUV, innerSize, miniOrigin, miniPitch, miniSize,
+                                    2u, 2u, miniMask,exteriorSupport*miniScale,miniPos,miniDistance);
+                if (miniFound && (!found || miniDistance < mainDistance)) {
+                    childPos=miniPos;
+                    childSize=miniSize;
+                    useMini=true;found=true;
+                }
+            }
+        }
+        if (found) {
+            vec2 childHalf = childSize * 0.5;
+            float childMin = min(childHalf.x, childHalf.y);
+            float childStyleScale = useMini ? clamp(childMin / mainMin, 0.0, 1.0) : 1.0;
+            float childRadius = clamp(previewRadiusPx * childStyleScale, 0.0, childMin);
+            vec2 childGrad;
+            float childSd;
+            if ((ubo.p_flags & 64u) != 0u && childRadius > 0.001) {
+                vec2 reach = continuousGlassReach(childRadius, childHalf);
+                vec2 cgR = min(vec2(childRadius) + reach, childHalf);
+                vec2 cgN = vec2(2.0) + 0.7198 * reach / max(0.2893*childRadius, 1e-6);
+                childSd = sdContinuousGlassPre(childPos, childHalf, cgR, cgN, childGrad);
+            } else {
+                childSd = sdLegacyRoundedRect(childPos, childHalf, childRadius);
+                childGrad = gradLegacyRoundedRect(childPos, childHalf, childRadius);
+            }
+            float childAA = clamp(childMin * 0.025, 0.75, 1.4);
+            previewBody = 1.0 - smoothstep(-childAA, childAA, childSd);
+            // Local icon edge and outline widths are already scaled
+            // against the real normal workspace icon. AA remains a
+            // physical-pixel coverage, never a fixed large-folder rim.
+            float highlightScale = float((ubo.p_previewLight >> 20u) & 1023u) * (3.0/1023.0);
+            float rimWidth = clamp(previewEdgePx * childStyleScale * highlightScale, 0.0, childMin * 0.36);
+            if (rimWidth > 0.001)
+                previewRim = (1.0 - smoothstep(0.0, rimWidth + childAA, abs(childSd))) * previewBody;
+            float outlinePx = outlineBase * childStyleScale;
+            if (outlinePx > 0.0 && outlineStrength > 0.0) {
+                float outlineEntry=smoothstep(-childAA*.70,childAA*.20,childSd);
+                float outlineExit=1.0-smoothstep(max(outlinePx-childAA*.5,childAA*.5),
+                                                  outlinePx+childAA*.5,childSd);
+                previewOutline = outlineStrength * outlineEntry * outlineExit;
+            }
+            vec2 childNormal = normalize(childGrad + vec2(1e-5));
+            vec2 lightXY = vec2(float(ubo.p_previewDirection & 65535u),
+                               float(ubo.p_previewDirection >> 16u)) * (2.0/65535.0) - 1.0;
+            previewFacing = clamp(dot(childNormal, lightXY), -1.0, 1.0);
+            if (previewBody > 0.001) {
+                float childReach = max(0.0, previewReachPx * childStyleScale);
+                if (childReach > 0.001) {
+                    float childDepth = clamp(-childSd / childReach, 0.0, 1.0);
+                    float lensCap = min(max(previewLensPx * childStyleScale, 0.0), childMin * 1.70);
+                    previewBendPx = -childNormal * lensCap *
+                            circleMapRealistic(1.0 - childDepth) * previewBody;
+                }
+            }
+        }
+        // Complete shifted halo is evaluated only where no actual opaque
+        // child body covers it. The AABB test rejects far fragments before
+        // the rounded SDF. No effect when CAST shadow switch is disabled.
+        if(previewBody<.999 && previewShadowColor.a>0.0 &&
+           previewShadowSupport(previewShadowRadiusPx,previewShadowOffsetPx,previewShadowFollow)>0.0) {
+            vec2 light=vec2(float(ubo.p_previewDirection&65535u),float(ubo.p_previewDirection>>16u))*(2.0/65535.0)-1.0;
+            bool continuous=(ubo.p_flags&64u)!=0u;
+            float mainHalo=previewLatticeShadow(innerUV,innerSize,origin,pitch,mainSize,
+                    cols,rows,mainMask,previewRadiusPx,previewShadowRadiusPx,previewShadowOffsetPx,previewShadowFollow,light,continuous);
+            float miniHalo=0.0;
+            if(miniMask!=0u&&miniScale>0.0)miniHalo=previewLatticeShadow(innerUV,innerSize,miniOrigin,miniPitch,miniSize,
+                    2u,2u,miniMask,previewRadiusPx*miniScale,previewShadowRadiusPx*miniScale,
+                    previewShadowOffsetPx*miniScale,previewShadowFollow,light,continuous);
+            previewShadow = previewShadowColor.a * max(mainHalo,miniHalo) * (1.0-previewBody);
+        }
+    }
+
+    vec2 baseOffset = kyToUv * (dLens * lensDir + previewBendPx * previewAlpha);
     vec2 uvCenter = backdropUv(screenUv, baseOffset);
     float avgDim = (glassSize.x + glassSize.y) * 0.5;
 
@@ -766,6 +969,25 @@ void main() {
     }
 
     ringShadedGlass = mix(ringShadedGlass, ubo.p_baseColor.rgb, ubo.p_baseColor.a);
+
+    // A subdued local directional glint and optional icon-outline band.
+    // No constant white body wash or forced dark rim; the independent icon
+    // settings control these effects. Blend the complete local child shading
+    // once using motion alpha; the parent's opacity and texture samples are
+    // unchanged. Apply alpha after clamps so strong glints fade continuously.
+    if (previewRim > 0.001 || previewOutline > 0.001 || previewShadow > 0.001) {
+        float front = float(ubo.p_previewLight & 1023u) * (4.0/1023.0);
+        float opposite = float((ubo.p_previewLight >> 10u) & 1023u) * (4.0/1023.0);
+        float light = max(previewFacing,0.0)*front + max(-previewFacing,0.0)*opposite*0.55;
+        float glint = clamp(previewRim * light * 0.55, 0.0, 0.22);
+        float lit = clamp(0.5+previewFacing*0.5,0.0,1.0);
+        vec3 previewShadedGlass = mix(ringShadedGlass, optical27Grade(previewShadowColor.rgb,vec3(.96),vec3(0)),previewShadow);
+        previewShadedGlass = mix(previewShadedGlass, vec3(0.10),
+                              clamp(previewOutline*(1.0-lit)*0.28,0.0,0.18));
+        previewShadedGlass = mix(previewShadedGlass, vec3(1.0),
+                              clamp(glint + previewOutline*lit*0.45,0.0,0.30));
+        ringShadedGlass = mix(ringShadedGlass, previewShadedGlass, previewAlpha);
+    }
 
     if (showNormals) {
         vec3 os4DebugNormal = normalize(mix(N, os4EdgeNormal3, os4EdgeMask));

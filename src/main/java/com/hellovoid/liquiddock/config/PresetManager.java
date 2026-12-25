@@ -246,6 +246,7 @@ public final class PresetManager {
         source.put(ConfigSchema.Glass.OUTER_SHADOW_ENABLED.name(), Boolean.TRUE);
         source.put(ConfigSchema.Glass.BACKLIT_ENABLED.name(), Boolean.TRUE);
         source.put(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE.name(), Boolean.FALSE);
+        source.put(ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name(), 100);
         source.put("liquid_security_center_glass", Boolean.FALSE);
         source.put("liquid_security_center_extra_panels_glass", Boolean.FALSE);
         source.put("liquid_systemui_handle_menu_glass", Boolean.FALSE);

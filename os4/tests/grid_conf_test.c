@@ -142,7 +142,67 @@ int main(void)
         fabs(glass.prismal.backlit_width - 1.2) > 1e-6) {
         puts("FAIL: valid prismal config rejected or misparsed"); return 1;
     }
+    const char *icon_scope_conf = "glass_enabled=1\n"
+        "prismal_outer_shadow_enabled=1\nprismal_outer_shadow_radius=5.0\n"
+        "prismal_icon_outer_shadow_enabled=0\nprismal_icon_backlit_enabled=0\n"
+        "prismal_scope_icon_outer_shadow_enabled=1\nprismal_scope_icon_backlit_enabled=1\n"
+        "prismal_scope_icon_outer_shadow_radius=7.5\nprismal_scope_icon_backlit_width=1.2\nend=1\n";
+    if (!ld_grid_conf_parse(icon_scope_conf, strlen(icon_scope_conf), &glass) ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_ICON].outer_shadow_enabled ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_ICON].backlit_enabled ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_ICON].icon_outer_shadow_enabled != -1 ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_ICON].icon_backlit_enabled != -1 ||
+        fabs(glass.prismal_scopes[LD_GLASS_SCOPE_ICON].outer_shadow_radius - 7.5) > 1e-6 ||
+        fabs(glass.prismal_scopes[LD_GLASS_SCOPE_ICON].backlit_width - 1.2) > 1e-6 ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_DOCK].outer_shadow_enabled ||
+        fabs(glass.prismal_scopes[LD_GLASS_SCOPE_DOCK].outer_shadow_radius - 5.0) > 1e-6 ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_DOCK].icon_backlit_enabled != -1) {
+        puts("FAIL: scoped icon fields must beat old switches and remain isolated"); return 1;
+    }
+    const char *legacy_icon_conf = "glass_enabled=1\n"
+        "prismal_icon_backlit_enabled=0\nprismal_icon_outer_shadow_enabled=0\nend=1\n";
+    if (!ld_grid_conf_parse(legacy_icon_conf, strlen(legacy_icon_conf), &glass) ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_ICON].backlit_enabled ||
+        glass.prismal_scopes[LD_GLASS_SCOPE_ICON].outer_shadow_enabled ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_WIDGET].backlit_enabled ||
+        !glass.prismal_scopes[LD_GLASS_SCOPE_WIDGET].outer_shadow_enabled) {
+        puts("FAIL: old icon switches are not migrated into icon scope"); return 1;
+    }
+    const char *old_sampling = "glass_enabled=1\nprismal_disable_stationary_downsample=1\nend=1\n";
+    if (!ld_grid_conf_parse(old_sampling,strlen(old_sampling),&glass) ||
+        !glass.prismal.disable_stationary_downsample || glass.prismal.stationary_sampling_scale != 1.0) {
+        puts("FAIL: old override does not default to full resolution"); return 1;
+    }
+    const char *sampling = "soft_glass_enabled=1\nprismal_disable_stationary_downsample=1\n"
+        "prismal_stationary_sampling_scale=0.65\nprismal_icon_downsample=0\nend=1\n";
+    if (!ld_grid_conf_parse(sampling,strlen(sampling),&glass) ||
+        !glass.soft_glass_enabled || !glass.prismal.disable_stationary_downsample || glass.prismal.icon_downsample ||
+        fabs(glass.prismal.stationary_sampling_scale-0.65)>1e-6 ||
+        fabs(glass.prismal_scopes[LD_GLASS_SCOPE_ICON].stationary_sampling_scale-0.65)>1e-6) {
+        puts("FAIL: stationary sampling scale rejected or misparsed"); return 1;
+    }
+    const char *sampling_off = "prismal_disable_stationary_downsample=0\nprismal_stationary_sampling_scale=0.25\nend=1\n";
+    if (!ld_grid_conf_parse(sampling_off,strlen(sampling_off),&glass) ||
+        glass.prismal.disable_stationary_downsample || glass.prismal.stationary_sampling_scale != 0.25 ||
+        !glass.prismal.icon_downsample) {
+        puts("FAIL: sampling toggle and stored scale not independent"); return 1;
+    }
+    const char *ws_pause_legacy = "glass_enabled=1\nend=1\n";
+    if (!ld_grid_conf_parse(ws_pause_legacy,strlen(ws_pause_legacy),&glass) ||
+        !glass.prismal.ws_allapps_pause_glass) {
+        puts("FAIL: missing AllApps pause option must preserve current default"); return 1;
+    }
+    const char *ws_pause_off = "glass_enabled=1\nprismal_ws_allapps_pause_glass=0\nend=1\n";
+    if (!ld_grid_conf_parse(ws_pause_off,strlen(ws_pause_off),&glass) ||
+        glass.prismal.ws_allapps_pause_glass) {
+        puts("FAIL: configured AllApps pause off ignored"); return 1;
+    }
     const char *bad_prismal[] = {
+        "prismal_ws_allapps_pause_glass=2\nend=1\n",
+        "prismal_stationary_sampling_scale=0.24\nend=1\n",
+        "prismal_stationary_sampling_scale=1.01\nend=1\n",
+        "prismal_stationary_sampling_scale=nan\nend=1\n",
+        "prismal_stationary_sampling_scale=0.5\nprismal_stationary_sampling_scale=0.6\nend=1\n",
         "glass_enabled=1\nprismal_unknown=1.0\nend=1\n",
         "glass_enabled=1\nprismal_ior=2.5\nend=1\n",
         "glass_enabled=1\nprismal_blur=61.0\nend=1\n",

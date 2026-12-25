@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +49,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -72,17 +76,13 @@ private object ModuleLogStore {
         val sb = StringBuilder()
         for (item in sources) {
             val fileName = item.fileName ?: continue
-            val file = File(mediaDir, fileName)
-            val content = runCatching {
-                if (file.isFile && file.canRead()) file.readText() else ""
-            }.getOrDefault("")
-            if (content.isNotBlank()) {
-                if (sources.size > 1) {
+            for ((name, content) in ModuleLogFiles.read(mediaDir, fileName)) {
+                if (sources.size > 1 || ModuleLogFiles.names(fileName).size > 1) {
                     if (sb.isNotEmpty()) sb.append("\n")
                     sb.append("===== ").append(item.label)
-                        .append(" (").append(fileName).append(") =====\n")
+                        .append(" (").append(name).append(") =====\n")
                 }
-                sb.append(content.trimEnd()).append("\n")
+                sb.append(content).append("\n")
             }
         }
         return sb.toString().trimEnd()
@@ -97,19 +97,19 @@ private object ModuleLogStore {
             lines.takeLast(MAX_PREVIEW_LINES).joinToString("\n")
     }
 
-    fun clear(source: LogSource) {
+    fun clear(source: LogSource): Boolean {
         val targets = if (source == LogSource.All) {
             listOf(LogSource.Native, LogSource.Java, LogSource.Boots)
         } else {
             listOf(source)
         }
+        var succeeded = true
         for (item in targets) {
             val fileName = item.fileName ?: continue
-            runCatching {
-                val file = File(mediaDir, fileName)
-                if (file.exists()) file.writeText("")
-            }
+            val cleared = ModuleLogFiles.clear(mediaDir, fileName)
+            succeeded = succeeded && cleared
         }
+        return succeeded
     }
 }
 
@@ -122,34 +122,39 @@ internal fun ModuleLogsPage(
     val layoutDirection = LocalLayoutDirection.current
     var selectedSource by remember { mutableStateOf(LogSource.All) }
     var refreshTick by remember { mutableIntStateOf(0) }
-    var logText by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var previewText by remember(selectedSource) { mutableStateOf("") }
 
     LaunchedEffect(selectedSource, refreshTick) {
-        logText = ModuleLogStore.read(selectedSource)
+        val source = selectedSource
+        previewText = withContext(Dispatchers.IO) {
+            ModuleLogStore.previewTail(ModuleLogStore.read(source))
+        }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val textToSave = ModuleLogStore.read(selectedSource)
-        if (textToSave.isBlank()) {
-            Toast.makeText(activity, "当前没有可导出的日志", Toast.LENGTH_SHORT).show()
-            return@rememberLauncherForActivityResult
+        val source = selectedSource
+        scope.launch {
+            val message = withContext(Dispatchers.IO) {
+                val textToSave = ModuleLogStore.read(source)
+                if (textToSave.isBlank()) {
+                    "当前没有可导出的日志"
+                } else {
+                    val ok = runCatching {
+                        activity.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(textToSave.toByteArray(Charsets.UTF_8))
+                        } != null
+                    }.getOrDefault(false)
+                    if (ok) "日志已导出" else "导出失败"
+                }
+            }
+            Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
         }
-        val ok = runCatching {
-            activity.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(textToSave.toByteArray(Charsets.UTF_8))
-            } != null
-        }.getOrDefault(false)
-        Toast.makeText(
-            activity,
-            if (ok) "日志已导出" else "导出失败",
-            Toast.LENGTH_SHORT,
-        ).show()
     }
 
-    val previewText = remember(logText) { ModuleLogStore.previewTail(logText) }
     val listPadding = PaddingValues(
         start = padding.calculateStartPadding(layoutDirection),
         top = padding.calculateTopPadding(),
@@ -202,9 +207,16 @@ internal fun ModuleLogsPage(
                             fontWeight = FontWeight.Medium,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             modifier = Modifier.clickable {
-                                ModuleLogStore.clear(selectedSource)
-                                refreshTick++
-                                Toast.makeText(activity, "已清空当前日志", Toast.LENGTH_SHORT).show()
+                                val source = selectedSource
+                                scope.launch {
+                                    val cleared = withContext(Dispatchers.IO) { ModuleLogStore.clear(source) }
+                                    refreshTick++
+                                    Toast.makeText(
+                                        activity,
+                                        if (cleared) "已清空当前日志" else "部分日志清空失败",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
                             },
                         )
                     }
@@ -289,13 +301,19 @@ internal fun ModuleLogsPage(
         ) {
             Button(
                 onClick = {
-                    val latest = ModuleLogStore.read(selectedSource).ifBlank { logText }
-                    if (latest.isBlank()) {
-                        Toast.makeText(activity, "当前没有可复制的日志", Toast.LENGTH_SHORT).show()
-                    } else {
-                        val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("LiquidDock4 Logs", latest))
-                        Toast.makeText(activity, "日志已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                    val source = selectedSource
+                    scope.launch {
+                        val latest = withContext(Dispatchers.IO) { ModuleLogStore.read(source) }
+                        val message = if (latest.isBlank()) {
+                            "当前没有可复制的日志"
+                        } else {
+                            val copied = runCatching {
+                                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("LiquidDock4 Logs", latest))
+                            }.isSuccess
+                            if (copied) "日志已复制到剪贴板" else "复制失败，请尝试导出日志"
+                        }
+                        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
                     }
                 },
                 modifier = Modifier.weight(1f),

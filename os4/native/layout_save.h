@@ -16,6 +16,10 @@ static void ld_capture_saved_items_slot(int slot, const struct ld_layout_item *i
         !count || g_grid_cols <= 0 || g_grid_rows <= 0) return;
     const char *path = ld_layout_slot_path(slot);
     pthread_mutex_lock(&g_layout_io_lock);
+    if (ld_layout_startup_rejected_locked(slot)) {
+        pthread_mutex_unlock(&g_layout_io_lock);
+        return;
+    }
     if (!g_pending_layout_valid[slot] ||
         g_pending_layout_mem[slot].columns != g_grid_cols ||
         g_pending_layout_mem[slot].rows != g_grid_rows) {
@@ -162,18 +166,21 @@ __attribute__((used)) static void ld_save_single(struct ld_dart_context *c) {
 }
 
 __attribute__((used)) static void ld_delete_item(struct ld_dart_context *c) {
-    int64_t id = INT64_MIN;
-    if (!(c->x[2] & 1)) id = (int64_t)c->x[2] / 2;
-    else if ((ld_heap_u32(c->x[2], (size_t)-1) >> 12 & 0xfffff) == LD_CID_MINT) id = ld_heap_i64(c->x[2], 7);
-    if (id >= 0) {
-        struct ld_layout_item item = {.id = id, .screen = -1};
-        int dir_hint = ld_save_dir_hint();
-        if (ld_is_workstation_layout_active()) {
-            ld_capture_saved_items_slot(LD_SLOT_WS_DESK, &item, 1, dir_hint);
-            ld_capture_saved_items_slot(LD_SLOT_WS_ALLAPPS, &item, 1, dir_hint);
-        } else {
-            ld_capture_saved_items_slot(LD_SLOT_NORMAL_HOME, &item, 1, dir_hint);
-        }
+    /* 1383: MiuiWidgetManager.removeAppWidget copies ItemInfo, manager
+     * forwards that DTO as x2 to LauncherModel.deleteItemDatabase, then
+     * RustLibApiImpl serializes the full record. x2 is NOT a tagged ID. */
+    int64_t id=0,container=0;
+    if(!ld_read_dto_identity(c,c->x[2],&id,&container)) return;
+    struct ld_layout_item item = {.id = id, .screen = -1};
+    int dir_hint = ld_save_dir_hint();
+    int is_ws=ld_is_workstation_layout_active();
+    ld_blog("layout delete request id=%lld container=%lld workstation=%d",
+            (long long)id,(long long)container,is_ws);
+    if (is_ws) {
+        ld_capture_saved_items_slot(LD_SLOT_WS_DESK, &item, 1, dir_hint);
+        ld_capture_saved_items_slot(LD_SLOT_WS_ALLAPPS, &item, 1, dir_hint);
+    } else if(container!=-104) {
+        ld_capture_saved_items_slot(LD_SLOT_NORMAL_HOME, &item, 1, dir_hint);
     }
 }
 LD_DART_OBSERVER(repl_save_batch, ld_save_batch, g_orig_save_batch)

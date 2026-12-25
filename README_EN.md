@@ -138,9 +138,13 @@ An LSPosed module for **HyperOS 4** and **HyperOS 3** tablets that brings Liquid
 
 ## Building from Source
 
+Install Java 17, Android SDK (compileSdk 37) and NDK 28.2.13676358; set `ANDROID_HOME` and `ANDROID_NDK_HOME`.
+
 ```bash
 bash scripts/build_os4_apk.sh debug
 ```
+
+Debug APKs use the same public test key as CI. The `release` variant produces an unsigned APK for [isolated release signing](docs/release-signing.md). Linux host tests: `bash scripts/test_os4_host.sh`.
 
 ## Credits
 

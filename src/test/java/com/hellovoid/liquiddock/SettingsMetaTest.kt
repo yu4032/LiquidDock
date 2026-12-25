@@ -172,6 +172,17 @@ class SettingsMetaTest {
         assertEquals(Page.LiquidSampling, catalog.single {
             it.key == com.hellovoid.liquiddock.config.ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE.name()
         }.page)
+        val slider = pages.getValue(Page.LiquidSampling).blocks.filterIsInstance<SettingsBlock.Row>().single {
+            it.key == com.hellovoid.liquiddock.config.ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name()
+        }
+        assertEquals(25, slider.number!!.min)
+        assertEquals(100, slider.number!!.default)
+        assertTrue(slider.requires.contains(com.hellovoid.liquiddock.config.ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE to true))
+        assertEquals(Page.LiquidSampling, catalog.single { it.key == slider.key }.page)
+        assertFalse(customGlassSearchRows(Page.SoftGlass).any { it.key == slider.key })
+        assertTrue(pages.getValue(Page.LiquidSampling).requires.contains(
+            com.hellovoid.liquiddock.config.ConfigSchema.Glass.ENABLED to true))
+        assertEquals(Page.LiquidSampling, filterSettingsSearch(catalog, "下采样倍率").single { it.key == slider.key }.page)
         assertTrue(pages.getValue(Page.Recents).indexOfKey(
             com.hellovoid.liquiddock.config.ConfigSchema.Recents.BACKGROUND_BLUR_PERCENT.name()) >= 0)
     }

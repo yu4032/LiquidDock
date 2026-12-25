@@ -34,6 +34,11 @@
 #ifndef LD_GLASS_SUPERELLIPSE_H
 #define LD_GLASS_SUPERELLIPSE_H
 
+#include "icon_shadow_diag.h"
+#include "glass_sampling_policy.h"
+#include "ws_glass_motion.h"
+static int (*g_ws_motion_draw_skip_fn)(void*,uintptr_t,int,float);
+#include <time.h>
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
@@ -42,6 +47,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "bootlog.h"
+#include "preview_owner_table.h"
 #include "hyper_engine_resolver.h"
 #include "native_api.h"
 
@@ -124,8 +130,112 @@ static volatile int g_ld_gse_lf_dim_count;
 static __thread int g_ld_gse_tls_kind_known;
 /* A popup filter may temporarily override the geometric kind, but only in
  * a draw which will restore it. Nested draws each own their original kind. */
-struct ld_gse_draw_kind { enum ld_glass_kind kind; int known; };
-static __thread const struct ld_gse_draw_kind *g_ld_gse_draw_kind;
+struct ld_gse_folder_trace {
+    int seen, scope, unwraps, acquisitions, compositions;
+    int32_t rate, group;
+    int64_t model, unwrap_model, acquire_model;
+    uintptr_t filter, context, unwrap_filter, acquire_filter;
+    unsigned window_blur, snap, wp;
+    float observed_rect[4];
+};
+#define LD_GSE_ICON_IDENTITY 1
+struct ld_gse_draw_kind {
+    enum ld_glass_kind kind;
+    int known;
+    void *canvas; /* synchronous native draw only; never retained */
+    int icon_identity;
+    int drawer_identity; /* exact ordinary drawer ancestry, conflict is sticky */
+    void *drawer_rate_filter; /* borrowed for this DrawHyperMaterial only */
+    int32_t drawer_saved_rate;
+    /* Same top record as the attested engine, not an ancestor clip. */
+    float effective_opacity;
+    int opacity_known;
+    unsigned icon_identity_reasons; /* debug-only classification, never used to admit */
+#ifdef LD_ICON_SF_RENDERER_H
+    int rf_match, rf_identity, rf_decided;
+    float rf_alpha;
+#endif
+    struct ld_gse_folder_trace folder;
+};
+static __thread struct ld_gse_draw_kind *g_ld_gse_draw_kind;
+
+/* Synchronous draw-local observations. The exact model/filter association
+ * feeds preview material selection; counters and capture log are optional
+ * diagnostics. Neither persists a UI-mode flag. */
+static inline int ld_gse_preview_active(void) {
+#ifdef LD_PREVIEW_LATTICE_H
+    return __atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE);
+#else
+    return 0;
+#endif
+}
+static inline void ld_gse_note_folder_filter(uintptr_t filter, int raw_scope, int32_t rate,
+        unsigned window_blur, int32_t group, int from_unwrap)
+{
+    if (!g_ld_gse_draw_kind) return;
+    struct ld_gse_folder_trace *t = &g_ld_gse_draw_kind->folder;
+    t->seen = 1;
+    int64_t model=ld_preview_owner_get(filter);
+    if (!t->unwraps && !t->acquisitions) t->model=model;
+    else if(t->model!=model) t->model=0; /* ambiguous nested owners */
+    t->filter = filter;
+    t->scope = raw_scope;
+    t->rate = rate;
+    t->window_blur = window_blur;
+    t->group = group;
+    if (from_unwrap) {++t->unwraps;t->unwrap_model=model;t->unwrap_filter=filter;}
+    else {++t->acquisitions;t->acquire_model=model;t->acquire_filter=filter;}
+}
+
+static inline void ld_gse_note_folder_compose(uintptr_t context, int snap, int wp)
+{
+    if (!g_ld_gse_draw_kind || !g_ld_gse_draw_kind->folder.seen) return;
+    struct ld_gse_folder_trace *t = &g_ld_gse_draw_kind->folder;
+    ++t->compositions;
+    t->context = context;
+    t->snap |= !!snap;
+    t->wp |= !!wp;
+}
+
+static inline void ld_gse_log_folder_trace(const struct ld_gse_folder_trace *t, const void *canvas)
+{
+    if (!t->seen) return;
+    /* In the diagnostic build, distinguish group and candidate draw rect.
+     * Neither proves a model ID; this is the selected native clip record. */
+    static __thread struct ld_gse_folder_trace last;
+    if (last.seen && last.scope == t->scope && last.rate == t->rate &&
+        last.window_blur == t->window_blur && last.unwraps == t->unwraps &&
+        last.acquisitions == t->acquisitions && last.compositions == t->compositions &&
+        last.snap == t->snap && last.wp == t->wp && last.group == t->group && last.model == t->model &&
+        last.unwrap_model==t->unwrap_model && last.acquire_model==t->acquire_model &&
+        (last.unwrap_filter==last.acquire_filter)==(t->unwrap_filter==t->acquire_filter) &&
+        !memcmp(last.observed_rect, t->observed_rect, sizeof t->observed_rect)) return;
+    last = *t;
+    /* Alternating folder owners and subpixel animation changes defeat a
+     * last-sample comparison. Preserve distinct linked/unlinked evidence
+     * without producing a raster-rate persistent log. */
+    static struct ld_icon_diag_burst budget;
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts))return;
+    uint64_t ms=(uint64_t)ts.tv_sec*1000u+(uint64_t)ts.tv_nsec/1000000u;
+    if(!ld_icon_diag_burst_claim(&budget,t->model>0,ms,500u,32u))return;
+    ld_blog("folder capture: filter=%p canvas=%p ctx=%p scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u no_downsample=%d rect=%.3f,%.3f,%.3f,%.3f model_id=%lld unwrap_id=%lld acquire_id=%lld same_filter=%d",
+            (void *)t->filter, canvas, (void *)t->context,
+            t->scope, t->rate, t->window_blur, t->group, t->unwraps,
+            t->acquisitions, t->compositions, t->snap, t->wp,
+            g_home_options.prismal.disable_stationary_downsample,
+            t->observed_rect[0], t->observed_rect[1],
+            t->observed_rect[2], t->observed_rect[3], (long long)t->model,
+            (long long)t->unwrap_model,(long long)t->acquire_model,
+            t->unwrap_filter&&t->unwrap_filter==t->acquire_filter);
+#ifdef LOGI
+    /* Keep the optional logcat and persistent capture records consistent. */
+    LOGI("preview diag folder-draw scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u rect=%.3f,%.3f,%.3f,%.3f model_id=%lld",
+         t->scope, t->rate, t->window_blur, t->group, t->unwraps, t->acquisitions,
+         t->compositions, t->snap, t->wp, t->observed_rect[0], t->observed_rect[1],
+         t->observed_rect[2], t->observed_rect[3], (long long)t->model);
+#endif
+}
 static inline void ld_gse_set_filter_popup(int popup)
 {
     if (!g_ld_gse_draw_kind) return;
@@ -373,16 +483,30 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
     void *self, void *a1, void *a2, void *a3,
     void *a4, void *a5, void *a6, void *a7, float a8)
 {
+    uintptr_t caller=(uintptr_t)__builtin_return_address(0);
+    /* True is the native handled result: SaveLayer still pushes its stock
+     * canvas state and paints all children without backdrop capture. */
+    int (*skip_motion)(void*,uintptr_t,int,float)=__atomic_load_n(&g_ws_motion_draw_skip_fn,__ATOMIC_ACQUIRE);
+    if(skip_motion&&skip_motion(a1,caller,0,1.f))return (void*)(uintptr_t)1;
     enum ld_glass_kind prev_kind = g_ld_gse_tls_kind;
     int prev_known = g_ld_gse_tls_kind_known;
     enum ld_glass_kind glass_kind = LD_GLASS_KIND_NONE;
     int kind_known = 0;
+#ifdef LD_ICON_SF_RENDERER_H
+    int rf_match=0;
+#endif
+    float observed_rect[4] = {0};
+    float effective_opacity = 1.0f;
+    int opacity_known = 0;
     {
         unsigned call = __atomic_fetch_add(&g_ld_gse_calls, 1u, __ATOMIC_RELAXED);
         uintptr_t canvas = (uintptr_t)self;
         uint8_t *rec = NULL;
         unsigned kind = 0;
         uint64_t base_idx = 0, count = 0;
+#ifdef LD_ICON_SF_RENDERER_H
+        int rf_top_record=0;
+#endif
         float rect[4] = {0, 0, 0, 0};
         float rad[2] = {0, 0};
         float quad[4] = {0, 0, 0, 0};
@@ -401,11 +525,26 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
                     uint64_t page = pages[idx >> 4];
                     if (!page) continue;
                     uint8_t *cand = (uint8_t *)page + (unsigned)(idx & 0xfu) * LD_GSE_REC_SIZE;
+                    if (step == 0 && (__atomic_load_n(&g_ld_ws_icon_fade_sampling_ready,__ATOMIC_ACQUIRE)||
+                        __atomic_load_n(&g_ws_glass_motion_engine,__ATOMIC_ACQUIRE)) &&
+                        __atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)) {
+                        /* 1383 DrawHyperMaterial c3dcd8..dc and Acquire
+                         * c45fc4/c46094 use this top-record alpha times s0. */
+                        float clip_alpha;
+                        memcpy(&clip_alpha,cand + 0x58u,sizeof clip_alpha);
+                        if (clip_alpha >= 0.f && clip_alpha <= 1.f && a8 >= 0.f && a8 <= 1.f) {
+                            effective_opacity = clip_alpha * a8;
+                            opacity_known = 1;
+                        }
+                    }
                     unsigned ckind = cand[LD_GSE_OFF_KIND];
                     float crad[2] = {0, 0};
                     memcpy(crad, cand + LD_GSE_OFF_RADII, sizeof crad);
                     if (step == 0 || (ckind == 1 && (crad[0] > 0.5f || crad[1] > 0.5f))) {
                         rec = cand;
+#ifdef LD_ICON_SF_RENDERER_H
+                        rf_top_record=(step==0);
+#endif
                         kind = ckind;
                         memcpy(rect, rec + LD_GSE_OFF_RECT, sizeof rect);
                         memcpy(rad, crad, sizeof rad);
@@ -418,6 +557,8 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
             }
         }
 
+        if(opacity_known&&effective_opacity<1.f&&skip_motion&&skip_motion(a1,caller,1,effective_opacity))
+            return (void*)(uintptr_t)1;
         (void)call;
         (void)base_idx;
         (void)count;
@@ -426,6 +567,15 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
             float wg_c = g_ld_gse_widget_corner;
             glass_kind = ld_gse_classify_rect(w, h, rad[0], rad[1], dock, wg_c);
             kind_known = 1;
+#ifdef LD_ICON_SF_RENDERER_H
+            if (rf_top_record && glass_kind==LD_GLASS_KIND_SMALL_ICON &&
+                g_rf_root_draw && g_rf_root_draw->valid && g_rf_root_draw->canvas==self) {
+                float clip_matrix[16],current_matrix[16];
+                memcpy(clip_matrix,rec+0x8cu,sizeof clip_matrix);
+                memcpy(current_matrix,rec,sizeof current_matrix);
+                rf_match=ld_rf_draw_matches(self,rect,clip_matrix,current_matrix);
+            }
+#endif
             if (!g_ld_gse_logonly) {
                 float min_dim = fminf(w, h);
                 float max_dim = fmaxf(w, h);
@@ -485,15 +635,26 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
         g_ld_gse_tls_kind = glass_kind;
         g_ld_gse_tls_kind_known = kind_known;
         (void)patched;
+        if ((g_home_options.debug_logging || ld_gse_preview_active()) && rec)
+            memcpy(observed_rect, rect, sizeof observed_rect);
     }
 
-    const struct ld_gse_draw_kind draw_kind = {glass_kind, kind_known};
-    const struct ld_gse_draw_kind *previous_draw = g_ld_gse_draw_kind;
+    struct ld_gse_draw_kind draw_kind = {.kind = glass_kind, .known = kind_known, .canvas=self,
+        .effective_opacity=effective_opacity,.opacity_known=opacity_known};
+#ifdef LD_ICON_SF_RENDERER_H
+    draw_kind.rf_match=rf_match;
+#endif
+    if (g_home_options.debug_logging || ld_gse_preview_active())
+        memcpy(draw_kind.folder.observed_rect, observed_rect, sizeof observed_rect);
+    struct ld_gse_draw_kind *previous_draw = g_ld_gse_draw_kind;
     g_ld_gse_draw_kind = &draw_kind;
     void *ret = NULL;
     if (g_ld_gse_orig_dhm)
         ret = ((ld_gse_dhm_fn)g_ld_gse_orig_dhm)(self, a1, a2, a3,
                                                  a4, a5, a6, a7, a8);
+    if(draw_kind.drawer_rate_filter)
+        memcpy((uint8_t*)draw_kind.drawer_rate_filter+0x34u,&draw_kind.drawer_saved_rate,4);
+    if (g_home_options.debug_logging) ld_gse_log_folder_trace(&draw_kind.folder, self);
     g_ld_gse_draw_kind = previous_draw;
     g_ld_gse_tls_kind = prev_kind;
     g_ld_gse_tls_kind_known = prev_known;
@@ -510,7 +671,11 @@ static void ld_glass_superellipse_install(const struct native_api *api, int enab
     g_ld_gse_widget_corner = widget_corner;
     g_ld_gse_small_folder_corner = small_folder_corner;
     int need_hook = enabled || track_popup || large_folder_corner > 0.0f || large_folder_2x1_corner > 0.0f ||
-                    widget_corner > 0.0f || small_folder_corner > 0.0f;
+                    widget_corner > 0.0f || small_folder_corner > 0.0f ||
+                    (g_home_options.glass_enabled && g_home_options.glass_icons);
+#ifdef LD_ICON_SF_RENDERER_H
+    need_hook |= ld_rf_root_hooks_ready();
+#endif
     static int state;
     if (state || !api || !api->hook) return;
     if (!need_hook && access(LD_GSE_MARKER, F_OK) != 0) return;
@@ -543,6 +708,9 @@ static void ld_glass_superellipse_install(const struct native_api *api, int enab
     if (api->hook((void *)dhm, (void *)ld_gse_draw_hyper_material, &backup) == 0
         && backup) {
         g_ld_gse_orig_dhm = (ld_gse_dhm_fn)backup;
+#ifdef LD_ICON_SF_RENDERER_H
+        ld_rf_renderer_bind_dhm(dhm);
+#endif
         state = 1;
         ld_blog("glass superellipse: installed dhm=%p (off=0x%lx) compute=%p (off=0x%lx) walk=%p logonly=%d",
                 (void *)dhm, (unsigned long)(dhm - eng.elf_base),

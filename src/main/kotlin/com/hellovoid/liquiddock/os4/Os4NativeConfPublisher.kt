@@ -41,9 +41,10 @@ object Os4NativeConfPublisher {
         if (Os4NativeGlassOptions.configLines(options.glassWidgetOverrides, "glass_native_widget_") == null) return null
         if (Os4NativeGlassOptions.configLines(options.glassLargeFolderOverrides, "glass_native_large_folder_") == null) return null
         val anyGlass = options.glassEnabled || options.softGlassEnabled
-        if (anyGlass && options.glassLargeFolder &&
-            (!options.glassLargeFolderCorner.isFinite() || options.glassLargeFolderCorner !in 0.0..128.0) ||
-            (!options.glassLargeFolder2x1Corner.isFinite() || options.glassLargeFolder2x1Corner !in 0.0..128.0)) return null
+        // Both corners are serialized whenever either material is enabled, even when
+        // large-folder glass itself is off.
+        if (anyGlass && listOf(options.glassLargeFolderCorner, options.glassLargeFolder2x1Corner)
+                .any { !it.isFinite() || it !in 0.0..128.0 }) return null
         if (grid && (!options.landscape.isValid() || !options.portrait.isValid())) return null
         if (options.dock.enabled && !options.dock.isValid()) return null
         if (options.divider.enabled && !options.divider.isValid()) return null
@@ -55,6 +56,15 @@ object Os4NativeConfPublisher {
                 }
                 val spec = Os4MainScreenOptions.prismalSpecsByKey[k] ?: return null
                 if (!v.isFinite() || v !in spec.min..spec.max) return null
+            }
+        }
+        if (options.glassEnabled) {
+            for ((scope, overrides) in options.prismalScopeOverrides) {
+                if (scope !in LauncherPrismalScopes.edgeScopes) return null
+                for ((key, value) in overrides) {
+                    val spec = Os4MainScreenOptions.prismalSpecsByKey[key] ?: return null
+                    if (!value.isFinite() || value !in spec.min..spec.max) return null
+                }
             }
         }
         if (anyGlass && options.glassIcons &&
@@ -109,15 +119,13 @@ object Os4NativeConfPublisher {
                     }
                 }
             } else if (options.softGlassEnabled && options.prismalOverrides.isNotEmpty()) {
-                for (k in listOf(
-                    "prismal_continuous_corners",
-                    "prismal_widget_corner",
-                    "prismal_small_folder_corner",
-                )) {
+                for (k in Os4MainScreenOptions.softPrismalKeys) {
                     val v = options.prismalOverrides[k] ?: continue
                     val spec = Os4MainScreenOptions.prismalSpecsByKey[k] ?: continue
                     if (spec.isBool) {
-                        if (v >= 0.5) append(k).append("=1\n")
+                        if (v >= 0.5 || k == "prismal_disable_stationary_downsample") {
+                            append(k).append('=').append(if (v >= 0.5) 1 else 0).append('\n')
+                        }
                     } else {
                         append(k).append('=').append(Os4NativeGlassOptions.format(v)).append('\n')
                     }

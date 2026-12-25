@@ -9,6 +9,7 @@ static volatile int g_ws_is_laptop_mode=0;
 static void *g_orig_orientation;
 void ld_blog(const char *format,...) { (void)format; }
 #include "../native/layout_runtime.h"
+#include "../native/layout_load.h"
 static uint64_t (*heap)[64];
 static uintptr_t object(int i) { heap[i][0]=0x5c<<12; return (uintptr_t)&heap[i][0]+1; }
 static void word(uintptr_t p,size_t o,uint32_t n) { memcpy((void *)(p+o),&n,4); }
@@ -69,6 +70,62 @@ int main(void) {
  memcpy(m.items[0],source,sizeof source); memcpy(m.items[1],target,sizeof target); assert(ld_layout_save(LD_LAYOUT_FILE,&m));
  struct ld_dart_context c={0}; c.x[1]=obj[0]; c.x[2]=obj[1]; c.x[3]=8; c.x[5]=4; c.x[28]=obj[0]>>32;
  g_layout_hooks_ready=1; g_process_resume=0x1234; g_orig_process_mid=(void *)0x2222;
+ /* A nonempty partial page batch can precede any startup DTO observation.
+  * Never replace a known complete snapshot from that subset. */
+ struct ld_layout_memory before_partial=m, after_partial;
+ word(obj[2],11,2);
+ ld_observe_process(&c);
+ assert(!g_restore_ready);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&after_partial));
+ assert(!memcmp(&before_partial,&after_partial,sizeof before_partial));
+ word(obj[2],11,4);
+ /* A rejected startup DTO may be followed by a valid but incomplete
+  * orientation page list. It must not become the new durable layout. */
+ uintptr_t dto_list=object(18), dto_array=object(19), dtos[]={object(20),object(21),object(22)};
+ heap[18][0]=LD_CID_GROWABLE_LIST<<12; heap[19][0]=LD_CID_ARRAY<<12;
+ word(dto_list,0xf,(uint32_t)dto_array); word(dto_list,0xb,4);
+ for(int i=0;i<3;i++) {
+  heap[20+i][0]=0xf26<<12;
+  word(dto_array,0xf+4*i,(uint32_t)dtos[i]);
+  word(dtos[i],7,(uint32_t)(source[i].id*2));
+  word(dtos[i],0x1f,(uint32_t)(source[i].screen*2));
+  word(dtos[i],0x23,(uint32_t)(source[i].x*2));
+  word(dtos[i],0x27,(uint32_t)(source[i].y*2));
+  word(dtos[i],0x17,(uint32_t)(source[i].sx*2));
+  word(dtos[i],0x1b,(uint32_t)(source[i].sy*2));
+  word(dtos[i],0x2b,(uint32_t)(-100*2));
+ }
+ struct ld_dart_context load_ctx=c; load_ctx.x[2]=dto_list;
+ g_load_columns=4; g_load_rows=8; g_load_direction=0;
+ struct ld_layout_memory before_rejected=m, after_rejected;
+ ld_load_items(&load_ctx);
+ assert(!g_load_prepared);
+ word(obj[2],11,2); /* only one of two runtime pages has arrived */
+ ld_observe_process(&c);
+ assert(!g_restore_ready);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&after_rejected));
+ assert(!memcmp(&before_rejected,&after_rejected,sizeof before_rejected));
+ ld_process_mid(&c); assert(g_process_mid_next==g_orig_process_mid);
+
+ /* Complete startup evidence clears the guard for this slot. */
+ word(dto_list,0xb,6); word(obj[2],11,4);
+ ld_load_items(&load_ctx);
+ assert(g_load_prepared);
+ g_initial_restore=0; g_initial_restore_mask=0; /* startup completed */
+ /* Full HOME must not persist a requested target or bypass vendor transform
+  * when a changed model is readonly. The surviving cells must remain intact. */
+ struct ld_layout_memory before_ro,after_ro;
+ assert(ld_layout_load(LD_LAYOUT_FILE,&before_ro));
+ g_ld_dart_ro_state=2;g_ld_dart_ro_count=1;
+ g_ld_dart_ro_start[0]=obj[15]-1;g_ld_dart_ro_end[0]=obj[15]+0x100;
+ ld_observe_process(&c);ld_process_mid(&c);
+ assert(!g_restore_ready&&g_process_mid_next==g_orig_process_mid);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&after_ro)&&!memcmp(&before_ro,&after_ro,sizeof before_ro));
+ for(int i=0;i<3;i++){
+  assert(ld_heap_i64(obj[12+i],0xb)==source[i].x&&ld_heap_i64(obj[12+i],0x13)==source[i].y);
+  assert(ld_heap_i64(obj[15+i],0x37)==source[i].x&&ld_heap_i64(obj[15+i],0x3f)==source[i].y);
+ }
+ g_ld_dart_ro_count=0;
  assert(!g_restore_ready); ld_observe_process(&c); assert(g_restore_ready);
  for(int i=0;i<3;i++) {
   assert(ld_heap_i64(obj[12+i],11)==target[i].x && ld_heap_i64(obj[12+i],19)==target[i].y);
@@ -279,6 +336,110 @@ int main(void) {
    uintptr_t cell=object(19+2*i);
    assert(ld_heap_i64(cell,0xb)==i%8 && ld_heap_i64(cell,0x13)==i/8);
   }
+ }
+ /* CI265 rotation had 24 live roots and a known 25th 4x2 widget temporarily
+  * absent. A proven subset must not run the stock four-column transform. */
+ {
+  g_grid_cols=8;g_grid_rows=4;g_ws_is_laptop_mode=0;g_loaded_ws_known=1;g_loaded_is_ws=0;
+  g_initial_restore=g_initial_restore_mask=0;g_layout_hooks_ready=1;
+  g_runtime_columns=4;g_runtime_rows=8;g_runtime_direction=g_rotation_direction=1;
+  g_layout_startup_rejected[LD_SLOT_NORMAL_HOME]=0;
+  struct ld_layout_memory full={.columns=8,.rows=4,.active_direction=0,.count={25,25}};
+  c.x[3]=4;c.x[5]=8;
+  integer(obj[0],7,8);integer(obj[0],15,4);
+  word(obj[2],11,2);word(obj[8],11,48);
+  for(int i=0;i<25;i++) {
+   /* Widget on page 1, with 24 visible 1x1 siblings. */
+   struct ld_layout_item a={102+i,1,i%8,i/8,1,1},b={102+i,1,i%4,i/4,1,1};
+   if(i>=16 && i<24){a.x=(i-16)%4;a.y=2+(i-16)/4;}
+   if(i==24){a=(struct ld_layout_item){126,1,4,2,4,2};b=(struct ld_layout_item){126,1,0,6,4,2};}
+   full.items[0][i]=a;full.items[1][i]=b;
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   word(obj[10],15+i*4,(uint32_t)cell);word(cell,7,(uint32_t)model);
+   integer(cell,0xb,a.x);integer(cell,0x13,a.y);integer(model,7,a.id);
+   integer(model,0x1f,a.sx);integer(model,0x27,a.sy);
+   integer(model,0x2f,1);integer(model,0x37,a.x);integer(model,0x3f,a.y);integer(model,0x47,-100);
+  }
+  /* Missing widget isn't in the live list. Don't invent it or move pages. */
+  assert(ld_layout_memory_valid(&full));assert(ld_layout_save(LD_LAYOUT_FILE,&full));
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(g_restore_ready && g_process_mid_next==(void*)g_process_resume);
+  struct ld_layout_memory retained;
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained));
+  assert(retained.active_direction==1 && retained.count[0]==25 && retained.count[1]==25);
+  assert(!memcmp(retained.items,full.items,sizeof full.items));
+  for(int i=0;i<24;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   assert(ld_heap_i64(cell,0xb)==full.items[1][i].x && ld_heap_i64(cell,0x13)==full.items[1][i].y);
+   assert(ld_heap_i64(model,0x37)==full.items[1][i].x && ld_heap_i64(model,0x3f)==full.items[1][i].y);
+   assert(ld_heap_i64(model,0x2f)==1);
+  }
+  /* Rotate back while the same widget is still detached. Its remembered
+   * geometry and every page remain intact rather than shrinking to 24 IDs. */
+  integer(obj[0],7,4);integer(obj[0],15,8);c.x[3]=8;c.x[5]=4;
+  g_runtime_columns=8;g_runtime_rows=4;g_runtime_direction=g_rotation_direction=0;
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(g_restore_ready&&g_process_mid_next==(void*)g_process_resume);
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.active_direction==0);
+  assert(retained.count[0]==25&&retained.count[1]==25&&!memcmp(retained.items,full.items,sizeof full.items));
+  for(int i=0;i<24;i++){
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   assert(ld_heap_i64(cell,0xb)==full.items[0][i].x&&ld_heap_i64(cell,0x13)==full.items[0][i].y);
+   assert(ld_heap_i64(model,0x37)==full.items[0][i].x&&ld_heap_i64(model,0x3f)==full.items[0][i].y);
+  }
+  /* A confirmed move can arrive after the last complete snapshot. In the
+   * 8x4→4x8 rotation, 24 roots plus the reserved 4x2 rectangle still form a
+   * complete valid old-grid layout. Preserve this live edit and the missing
+   * root's slot, without allowing the stock 4-column occupancy pass. */
+  struct ld_layout_item edited[25];memcpy(edited,full.items[0],sizeof edited);
+  edited[2].x=full.items[0][7].x;edited[7].x=full.items[0][2].x;
+  assert(ld_layout_valid(edited,25,8,4));
+  for(int i=0;i<24;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   integer(cell,0xb,edited[i].x);integer(cell,0x13,edited[i].y);
+   integer(model,0x37,edited[i].x);integer(model,0x3f,edited[i].y);
+  }
+  integer(obj[0],7,8);integer(obj[0],15,4);c.x[3]=4;c.x[5]=8;
+  g_runtime_columns=4;g_runtime_rows=8;g_runtime_direction=g_rotation_direction=1;
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(g_restore_ready&&g_process_mid_next==(void*)g_process_resume);
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.active_direction==1);
+  assert(retained.count[0]==25&&retained.count[1]==25);
+  assert(!memcmp(retained.items[0],edited,sizeof edited));
+  assert(!memcmp(retained.items[1],full.items[1],25*sizeof(struct ld_layout_item)));
+  /* A rotation in the other direction must restore the newly observed edit. */
+  integer(obj[0],7,4);integer(obj[0],15,8);c.x[3]=8;c.x[5]=4;
+  g_runtime_columns=8;g_runtime_rows=4;g_runtime_direction=g_rotation_direction=0;
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(g_restore_ready&&g_process_mid_next==(void*)g_process_resume);
+  for(int i=0;i<24;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   assert(ld_heap_i64(cell,0xb)==edited[i].x&&ld_heap_i64(cell,0x13)==edited[i].y);
+   assert(ld_heap_i64(model,0x37)==edited[i].x&&ld_heap_i64(model,0x3f)==edited[i].y);
+  }
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.active_direction==0);
+  /* Identity and page/span membership still must match. A profile must not
+   * be reconciled with an unrelated root or a moved/resized detached root. */
+  struct ld_layout_memory candidate=retained;
+  struct ld_layout_item bad_live[24],bad_target[24];
+  memcpy(bad_live,edited,sizeof bad_live);
+  for(int bad=0;bad<3;bad++) {
+   memcpy(bad_live,edited,sizeof bad_live);candidate=retained;
+   if(bad==0) bad_live[0].id=987654;
+   if(bad==1) bad_live[0].screen=99;
+   if(bad==2) bad_live[0].sx=2;
+   assert(!ld_layout_rotation_subset(&candidate,bad_live,24,1,8,4,4,8,bad_target));
+   assert(!memcmp(&candidate,&retained,sizeof retained));
+  }
+  /* Do not turn an overlap with the detached widget into a valid snapshot. */
+  integer(obj[0],7,8);integer(obj[0],15,4);c.x[3]=4;c.x[5]=8;
+  g_runtime_columns=4;g_runtime_rows=8;g_runtime_direction=g_rotation_direction=1;
+  uintptr_t model=object(18),cell=object(19);
+  integer(cell,0xb,4);integer(cell,0x13,2);integer(model,0x37,4);integer(model,0x3f,2);
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(!g_restore_ready&&g_process_mid_next==g_orig_process_mid);
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.active_direction==0);
+  assert(!memcmp(retained.items[0],edited,sizeof edited));
  }
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  (void)g_orig_orientation; (void)g_layout_mid_ready;

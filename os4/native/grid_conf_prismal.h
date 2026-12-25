@@ -147,6 +147,7 @@ static inline const struct ld_prismal_conf_entry *ld_prismal_conf_table(size_t *
         {"prismal_backlit_softness", offsetof(struct ld_prismal_options, backlit_softness), 0, 0.05, 2.0},
         {"prismal_disable_stationary_downsample", offsetof(struct ld_prismal_options, disable_stationary_downsample), 1, 0, 1},
         {"prismal_icon_downsample", offsetof(struct ld_prismal_options, icon_downsample), 1, 0, 1},
+        {"prismal_ws_allapps_pause_glass", offsetof(struct ld_prismal_options, ws_allapps_pause_glass), 1, 0, 1},
         {"prismal_icon_fixed_wallpaper", offsetof(struct ld_prismal_options, icon_fixed_wallpaper), 1, 0, 1},
         {"prismal_widget_corner", offsetof(struct ld_prismal_options, widget_corner), 0, 0.0, 128.0},
         {"prismal_small_folder_corner", offsetof(struct ld_prismal_options, small_folder_corner), 0, 0.0, 128.0},
@@ -162,6 +163,7 @@ static inline const struct ld_prismal_conf_entry *ld_prismal_conf_table(size_t *
         {"prismal_icon_outer_shadow_enabled", offsetof(struct ld_prismal_options, icon_outer_shadow_enabled), 1, 0, 1},
         {"prismal_motion_downsample", offsetof(struct ld_prismal_options, motion_downsample), 1, 0, 1},
         {"prismal_icon_return_fade", offsetof(struct ld_prismal_options, icon_return_fade), 1, 0, 1},
+        {"prismal_stationary_sampling_scale", offsetof(struct ld_prismal_options, stationary_sampling_scale), 0, 0.25, 1.0},
     };
     *out_n = sizeof(tbl) / sizeof(tbl[0]);
     return tbl;
@@ -228,6 +230,32 @@ static inline void ld_prismal_inherit_unset(struct ld_prismal_options *dst,
     }
     dst->large_folder_corner = base->large_folder_corner;
     dst->large_folder_2x1_corner = base->large_folder_2x1_corner;
+}
+
+/* Compatibility with old publishers which emitted two special global icon
+ * switches. Generic, explicit icon-scope fields take precedence. Never let an
+ * old switch override another component's inherited edge material. */
+static inline void ld_prismal_normalize_icon_switches(
+        struct ld_prismal_options scopes[LD_GLASS_SCOPE_COUNT],
+        const struct ld_prismal_options *base, const uint64_t icon_seen[2])
+{
+    struct ld_prismal_options *icon = &scopes[LD_GLASS_SCOPE_ICON];
+    size_t n = 0;
+    const struct ld_prismal_conf_entry *tbl = ld_prismal_conf_table(&n);
+    for (size_t i = 0; i < n; ++i) {
+        size_t word = i >> 6;
+        if (word >= 2u || (icon_seen[word] & (1ull << (i & 63u)))) continue;
+        if (tbl[i].off == offsetof(struct ld_prismal_options, backlit_enabled) &&
+            base->icon_backlit_enabled >= 0)
+            icon->backlit_enabled = base->icon_backlit_enabled;
+        if (tbl[i].off == offsetof(struct ld_prismal_options, outer_shadow_enabled) &&
+            base->icon_outer_shadow_enabled >= 0)
+            icon->outer_shadow_enabled = base->icon_outer_shadow_enabled;
+    }
+    for (int i = 0; i < LD_GLASS_SCOPE_COUNT; ++i) {
+        scopes[i].icon_backlit_enabled = -1;
+        scopes[i].icon_outer_shadow_enabled = -1;
+    }
 }
 
 /* Plain decimal only (no exponent, whitespace, NaN or infinity). */

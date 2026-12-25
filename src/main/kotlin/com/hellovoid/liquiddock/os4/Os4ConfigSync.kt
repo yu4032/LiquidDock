@@ -57,7 +57,10 @@ object Os4ConfigSync {
     fun prepareForManualLauncherRestart(context: Context, requireNative: Boolean = false): Boolean {
         when (publicationPolicy(context.applicationContext)) {
             Os4LauncherIdentityPolicy.Publication.NOT_APPLICABLE -> return !requireNative
-            Os4LauncherIdentityPolicy.Publication.BLOCKED -> return false
+            Os4LauncherIdentityPolicy.Publication.BLOCKED -> {
+                Log.w(TAG, "Manual restart blocked by Launcher identity policy")
+                return false
+            }
             Os4LauncherIdentityPolicy.Publication.REQUIRED -> Unit
         }
         manualRestartEpoch.incrementAndGet() // older queued/in-flight publishers cannot restart HOME
@@ -71,8 +74,14 @@ object Os4ConfigSync {
         forcePublish: Boolean = false,
     ): Boolean {
         val app = context.applicationContext
-        if (!supportsPublisher(app)) return false
-        val current = readLauncherStamp(app) ?: return false
+        if (!supportsPublisher(app)) {
+            Log.w(TAG, "Sync blocked by Launcher identity policy")
+            return false
+        }
+        val current = readLauncherStamp(app) ?: run {
+            Log.w(TAG, "Sync blocked: Launcher stamp unavailable")
+            return false
+        }
         val restartEpoch = manualRestartEpoch.get()
         val future = worker.submit<Boolean> {
             val persisted = app.getSharedPreferences("os4_sync_state", Context.MODE_PRIVATE)
@@ -226,6 +235,18 @@ object Os4ConfigSync {
                     if (resolvedTargets.getStreamAddTarget.isNotEmpty()) {
                         append("getstream_add_target=").append(resolvedTargets.getStreamAddTarget).append('\n')
                     }
+                    if (resolvedTargets.beginFrameTarget.isNotEmpty()) {
+                        append("begin_frame_target=").append(resolvedTargets.beginFrameTarget).append('\n')
+                    }
+                    if (resolvedTargets.drawFrameTarget.isNotEmpty()) {
+                        append("draw_frame_target=").append(resolvedTargets.drawFrameTarget).append('\n')
+                    }
+                    if (resolvedTargets.getxFindTarget.isNotEmpty()) {
+                        append("getx_find_target=").append(resolvedTargets.getxFindTarget).append('\n')
+                    }
+                    if (resolvedTargets.wsDockScaleTarget.isNotEmpty()) {
+                        append("ws_dock_scale_target=").append(resolvedTargets.wsDockScaleTarget).append('\n')
+                    }
                     if (resolvedTargets.glassScopeTargets.isNotEmpty()) {
                         append("glass_scope_targets=").append(resolvedTargets.glassScopeTargets).append('\n')
                     }
@@ -332,6 +353,9 @@ object Os4ConfigSync {
         val published = Os4RootConfWriter.write(context, resolved ?: "")
         Log.i(TAG, "[$reason] options published=$published cleared=${conf.isNullOrEmpty()}")
         val ready = published && widgetPublished && remoteRulesPublished && conf != null
+        if (!ready) {
+            Log.w(TAG, "[$reason] restart not ready: native=$published widget=$widgetPublished remote=$remoteRulesPublished validOptions=${conf != null}")
+        }
         if (ready && currentStamp != null && currentStamp != prevStamp) {
             syncPrefs.edit().putString("last_synced_launcher_stamp", currentStamp).apply()
         }

@@ -117,7 +117,7 @@ __attribute__((used)) static void ld_pre_build_folder_glass(struct ld_ws_ctx *c)
 }
 
 __attribute__((used)) static void ld_pre_folder_light_gate(struct ld_ws_ctx *c) {
-    (void)c;
+    ld_preview_diag_parent(c->x, g_scope_folder_light_start);
     ld_glass_scope_push(LD_GLASS_SCOPE_LARGE_FOLDER);
 }
 

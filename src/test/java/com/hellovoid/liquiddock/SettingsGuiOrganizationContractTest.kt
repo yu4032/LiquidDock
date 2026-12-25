@@ -32,6 +32,25 @@ class SettingsGuiOrganizationContractTest {
         Page.Data, Page.Logs, Page.About,
     )
 
+    @Test fun componentEdgesExposeAllIndependentFieldsAndAreNavigable() {
+        val os4 = SettingsAvailability(true)
+        val globalLinks = declared.getValue(Page.GlassEdge).blocks.filterIsInstance<SettingsBlock.Link>()
+        for ((page, scope) in mapOf(
+            Page.DockEdge to GlassEdgeEffects.DOCK,
+            Page.IconEdge to GlassEdgeEffects.ICON,
+            Page.WidgetEdge to GlassEdgeEffects.WIDGET,
+            Page.FolderEdge to GlassEdgeEffects.FOLDER,
+            Page.PopupEdge to GlassEdgeEffects.POPUP,
+        )) {
+            val rows = declared.getValue(page).blocks.filterIsInstance<SettingsBlock.Row>()
+            assertEquals(GlassEdgeEffects.KEYS.map { GlassEdgeEffects.key(scope, it) }.toSet(),
+                rows.map { it.key }.toSet())
+            assertTrue(rows.all { !it.os4Unavailable && it.scope == scope })
+            assertTrue(os4.allows(page))
+            assertTrue(globalLinks.any { it.destination == page })
+        }
+    }
+
     @Test fun everyPageHasExactlyOneDeclaredOrCustomGuiOwner() {
         assertEquals(declaredRoutes, declared.keys)
         assertTrue(declaredRoutes.intersect(customRoutes).isEmpty())

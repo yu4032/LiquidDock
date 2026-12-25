@@ -314,10 +314,12 @@ static void ld_folder_toggle_open_title(struct ld_dart_context *c, bool hide)
 }
 
 static volatile int g_fsp_folder_open __attribute__((used));
+static uint64_t g_fsp_folder_open_epoch __attribute__((used));
 
 __attribute__((used)) static void ld_observe_folder_open_title(struct ld_dart_context *c)
 {
-    __atomic_store_n(&g_fsp_folder_open, 1, __ATOMIC_RELEASE);
+    if(!__atomic_exchange_n(&g_fsp_folder_open,1,__ATOMIC_ACQ_REL))
+        __atomic_add_fetch(&g_fsp_folder_open_epoch,1u,__ATOMIC_RELEASE);
     ld_folder_toggle_open_title(c, true);
 }
 

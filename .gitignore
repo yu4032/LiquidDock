@@ -7,6 +7,8 @@ __pycache__/
 *.aab
 *.jks
 *.keystore
+*.p12
+*.pfx
 captures/
 .externalNativeBuild/
 .cxx/

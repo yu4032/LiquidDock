@@ -39,6 +39,7 @@ typedef struct {
     size_t stride;
     size_t id_off;
     size_t container_off;
+    size_t extend_container_off;
     size_t screen_off;
     size_t x_off;
     size_t y_off;
@@ -54,9 +55,6 @@ static void (*g_orig_frb_vec_item_encode)(void *, void *) = NULL;
 static void (*g_orig_frb_vec_item_decode)(void *, void *) = NULL;
 static bool g_frb_adapter_installed = false;
 static bool g_frb_sse_decode_synced = false;
-static volatile int g_frb_start_cols = 0;
-static volatile int g_frb_start_rows = 0;
-static volatile int g_frb_start_dir = -1;
 static volatile int g_frb_start_ws_hint = -1;
 static __thread int t_frb_in_update_batch = 0;
 
@@ -232,17 +230,33 @@ static bool ld_frb_decode_primary_table(uintptr_t disp_rt, uintptr_t rust_base,
     return true;
 }
 
-static bool ld_frb_extract_item_layout(uintptr_t vec_encode_rt, size_t vec_encode_sz,
-                                       uintptr_t item_encode_rt, size_t item_encode_sz,
-                                       ld_frb_item_layout_t *out) {
+/* The generated Rust encoder serializes each Option<i64> as a tag byte,
+ * then conditionally eight bytes of payload. Prove both blocks and their
+ * common serializer target before trusting the second field as the wire
+ * schema's extend_container (after container). Do not derive it by +16.
+ * Any unfamiliar compiler output leaves the Rust Vec adapter disabled. */
+static bool ld_frb_decode_opt_i64_block(const uint32_t *w, size_t n, size_t i,
+                                       size_t stride, size_t *off, int64_t *call) {
+    if(i > n || n-i < 13u || (w[i]&0xffc07fffu)!=0xa9405696u ||
+       w[i+1]!=0x910023e1u || w[i+2]!=0xaa1303e0u ||
+       w[i+3]!=0x52800022u || w[i+4]!=0x390023f6u ||
+       (w[i+5]&0xfc000000u)!=0x94000000u || w[i+6]!=0xf10006dfu ||
+       w[i+7]!=0x540000c1u || w[i+8]!=0x910023e1u ||
+       w[i+9]!=0xaa1303e0u || w[i+10]!=0x52800102u ||
+       w[i+11]!=0xf90007f5u || (w[i+12]&0xfc000000u)!=0x94000000u) return false;
+    uint32_t imm=(w[i]>>15)&0x7fu;
+    if(imm&0x40u) return false; /* LDP imm7 is signed */
+    *off=(size_t)imm*8u;
+    if(*off<16u || *off+16u>stride) return false;
+    int64_t a=(int32_t)(w[i+5]<<6)>>6, b=(int32_t)(w[i+12]<<6)>>6;
+    *call=(int64_t)i+5+a;
+    return *call==(int64_t)i+12+b;
+}
+
+static bool ld_frb_extract_item_layout_words(const uint32_t *vw, size_t vwords,
+        const uint32_t *iw, size_t iwords, ld_frb_item_layout_t *out) {
     memset(out, 0, sizeof(*out));
-    if (!executable_range(vec_encode_rt, vec_encode_sz) ||
-        !executable_range(item_encode_rt, item_encode_sz)) {
-        return false;
-    }
     /* Extract stride from Vec<ItemInfo>::sse_encode: mov w8, #stride / add x22, x22, #stride */
-    const uint32_t *vw = (const uint32_t *)vec_encode_rt;
-    size_t vwords = vec_encode_sz / 4u;
     size_t stride = 0;
     for (size_t i = 0; i < vwords; i++) {
         uint32_t w = vw[i];
@@ -254,13 +268,11 @@ static bool ld_frb_extract_item_layout(uintptr_t vec_encode_rt, size_t vec_encod
     }
     if (!stride) return false;
 
-    /* Extract first 5 Option<i32> offsets (ldr w22, [x20, #off]) and Option<i64> container offset (ldp x22, x21, [x20, #off]) */
-    const uint32_t *iw = (const uint32_t *)item_encode_rt;
-    size_t iwords = item_encode_sz / 4u;
+    /* Extract the seven Option<i32> fields and consecutive serialized i64s. */
     if (iwords > 160u) iwords = 160u;
     size_t i32_offs[7] = {0};
     size_t i32_cnt = 0;
-    size_t cont_off = 0;
+    size_t cont_off = 0, ext_off = 0;
     bool seen_first_i64 = false;
 
     for (size_t i = 0; i < iwords; i++) {
@@ -276,20 +288,29 @@ static bool ld_frb_extract_item_layout(uintptr_t vec_encode_rt, size_t vec_encod
             if (off + 8u <= stride) i32_offs[i32_cnt++] = off;
         }
         /* ldp x22, x21, [x20, #imm7*8] -> 0xa9405696 | (imm7 << 15) */
-        else if ((w & 0xffc07fffu) == 0xa9405696u && i32_cnt >= 5u && cont_off == 0) {
-            size_t off = (size_t)(((w >> 15) & 0x7fu) * 8u);
-            if (off + 16u <= stride) cont_off = off;
+        else if ((w & 0xffc07fffu) == 0xa9405696u && i32_cnt == 7u && cont_off == 0) {
+            int64_t a=0,b=0;
+            if(!ld_frb_decode_opt_i64_block(iw,iwords,i,stride,&cont_off,&a) ||
+               !ld_frb_decode_opt_i64_block(iw,iwords,i+13u,stride,&ext_off,&b) ||
+               a!=b || (cont_off < ext_off+16u && ext_off < cont_off+16u)) return false;
         }
     }
 
-    if (!seen_first_i64 || i32_cnt < 7u || !cont_off) return false;
+    if (!seen_first_i64 || i32_cnt < 7u || !cont_off || !ext_off) return false;
     /* Verify all 7 Option<i32> fields are contiguous 8-byte slots; fields [2..6] are spanX, spanY, screen, cellX, cellY */
     for (size_t k = 1; k < 7u; k++) {
         if (i32_offs[k] != i32_offs[k - 1] + 8u) return false;
     }
 
+    for(size_t k=0;k<7u;k++) {
+        size_t off=i32_offs[k];
+        if(off<16u || (off<cont_off+16u && cont_off<off+8u) ||
+           (off<ext_off+16u && ext_off<off+8u)) return false;
+    }
+
     out->stride = stride;
     out->container_off = cont_off;
+    out->extend_container_off = ext_off;
     out->sx_off = i32_offs[2];
     out->sy_off = i32_offs[3];
     out->screen_off = i32_offs[4];
@@ -299,12 +320,38 @@ static bool ld_frb_extract_item_layout(uintptr_t vec_encode_rt, size_t vec_encod
     return true;
 }
 
+static bool ld_frb_extract_item_layout(uintptr_t vec_encode_rt, size_t vec_encode_sz,
+                                       uintptr_t item_encode_rt, size_t item_encode_sz,
+                                       ld_frb_item_layout_t *out) {
+    memset(out, 0, sizeof(*out));
+    if(!executable_range(vec_encode_rt,vec_encode_sz) ||
+       !executable_range(item_encode_rt,item_encode_sz)) return false;
+    return ld_frb_extract_item_layout_words((const uint32_t *)vec_encode_rt,vec_encode_sz/4u,
+        (const uint32_t *)item_encode_rt,item_encode_sz/4u,out);
+}
+
 static bool ld_frb_read_opt_i64(const uint8_t *item, size_t off, int64_t *val) {
     uint64_t tag = 0;
     memcpy(&tag, item + off, 8);
     if (tag != 1u) return false;
     memcpy(val, item + off + 8u, 8);
     return true;
+}
+
+/* Like the Dart path: an absent/zero/negative extend_container does not
+ * change root membership; only a positive value identifies a child.
+ * An unknown representation must not become a root row or deletion. */
+static bool ld_frb_read_scope(const uint8_t *item, const ld_frb_item_layout_t *L,
+                             int64_t *container, int64_t *ext) {
+    *ext=0;
+    if(!ld_frb_read_opt_i64(item,L->container_off,container)) return false;
+    if(*container!=-100 && *container!=-104) return true;
+    if(!L->extend_container_off || L->stride<16u ||
+       L->extend_container_off>L->stride-16u) return false;
+    uint64_t tag=0;
+    memcpy(&tag,item+L->extend_container_off,8u);
+    if(tag==0u) return true;
+    return ld_frb_read_opt_i64(item,L->extend_container_off,ext);
 }
 
 static bool ld_frb_read_opt_i32_def(const uint8_t *item, size_t off, int32_t def_val, int32_t *val) {
@@ -330,7 +377,7 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
     uint8_t **ptrs = calloc(LD_LAYOUT_MAX_ITEMS, sizeof *ptrs);
     struct ld_layout_memory *memory = calloc(1, sizeof *memory);
     int64_t *ids = calloc(len, sizeof *ids);
-    size_t nids = 0, count = 0;
+    size_t nids = 0, count = 0, excluded = 0;
     int planned = 0;
     int locked = 0;
     if (!source || !target || !ptrs || !memory || !ids) goto done;
@@ -341,12 +388,29 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
         uint64_t disc = 0;
         memcpy(&disc, it, 8);
         if (disc == 2u) { continue; }
-        int64_t id = 0, cont = 0;
+        int64_t id = 0, cont = 0, ext=0;
         int32_t scr = 0, cx = 0, cy = 0, sx = 1, sy = 1;
         if (!ld_frb_read_opt_i64(it, L->id_off, &id) || id < 0) goto done;
-        if (!ld_frb_read_opt_i64(it, L->container_off, &cont)) goto done;
+        if (!ld_frb_read_scope(it,L,&cont,&ext)) {
+            ld_blog("FRB load bail unknown item scope id=%lld cont=%lld",(long long)id,(long long)cont);
+            goto done;
+        }
         ids[nids++] = id;
         if (cont != target_cont) continue;
+        if(ext>0) {
+            /* Child records still account for their IDs in a complete vector,
+             * but never consume root occupancy or have their coordinates changed. */
+            if(excluded++<8u) {
+                int geometry=ld_frb_read_opt_i32_def(it,L->screen_off,-1,&scr) &&
+                    ld_frb_read_opt_i32_def(it,L->x_off,0,&cx) &&
+                    ld_frb_read_opt_i32_def(it,L->y_off,0,&cy) &&
+                    ld_frb_read_opt_i32_def(it,L->sx_off,1,&sx) &&
+                    ld_frb_read_opt_i32_def(it,L->sy_off,1,&sy);
+                ld_blog("FRB excluded child id=%lld cont=%lld ext=%lld geometry=%d screen=%d xy=%d,%d span=%dx%d",
+                    (long long)id,(long long)cont,(long long)ext,geometry,scr,cx,cy,sx,sy);
+            }
+            continue;
+        }
         if (count == LD_LAYOUT_MAX_ITEMS) goto done;
         if (!ld_frb_read_opt_i32_def(it, L->screen_off, -1, &scr) || scr < 0) goto done;
         if (!ld_frb_read_opt_i32_def(it, L->x_off, 0, &cx) ||
@@ -363,14 +427,22 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
         ptrs[count] = it;
         count++;
     }
-    if (count == 0) goto done;
-
+    if(excluded) ld_blog("FRB root membership cont=%lld top_level=%zu excluded_children=%zu accounted_ids=%zu",
+        (long long)target_cont,count,excluded,nids);
     pthread_mutex_lock(&g_layout_io_lock);
     locked = 1;
 
     int have = ld_layout_load(layout_file, memory);
-    if (have && !ld_layout_batch_covers(memory, ids, nids)) goto done;
+    if (!ld_layout_startup_covers_locked(slot, memory, have, g_grid_cols,
+                                         g_grid_rows, ids, nids) || count == 0)
+        goto done;
     int known = have && memory->columns == g_grid_cols && memory->rows == g_grid_rows;
+    if (known) {
+        int checkpoint=ld_layout_checkpoint_stock_repage_locked(slot,layout_file,memory,
+                source,count,direction,g_grid_cols,g_grid_rows);
+        if (checkpoint) ld_blog("FRB load stock repage candidate: checkpoint=%d slot=%d",checkpoint,slot);
+        if (checkpoint<0) goto done;
+    }
     if (!known) {
         memset(memory, 0, sizeof *memory);
         memory->active_direction = -1;
@@ -406,8 +478,13 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
                             memory->count[direction], target);
     }
     if (!ok) {
-        ld_blog("FRB load bail plan cont=%lld count=%zu cols=%d rows=%d dir=%d",
-                (long long)target_cont, count, cols, rows, direction);
+        ld_blog("FRB load bail plan cont=%lld count=%zu excluded=%zu cols=%d rows=%d dir=%d",
+                (long long)target_cont, count, excluded, cols, rows, direction);
+        for(size_t i=0;i<count && i<48u;i++) {
+            const struct ld_layout_item *a=&source[i];
+            ld_blog("FRB raw root id=%lld screen=%lld xy=%d,%d span=%dx%d",
+                (long long)a->id,(long long)a->screen,a->x,a->y,a->sx,a->sy);
+        }
         goto done;
     }
 
@@ -419,6 +496,7 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
         goto done;
     }
     ld_layout_invalidate_pending_locked(slot);
+    ld_layout_clear_quarantine_locked(slot);
     pthread_mutex_unlock(&g_layout_io_lock);
     locked = 0;
 
@@ -444,15 +522,20 @@ done:
 
 static int ld_frb_vec_has_container(uint8_t *base, uint64_t len, int64_t target_cont) {
     const ld_frb_item_layout_t *L = &g_frb_item_layout;
+    int has=0;
     for (uint64_t i = 0; i < len; i++) {
         uint8_t *it = base + i * L->stride;
         uint64_t disc = 0;
         memcpy(&disc, it, 8);
         if (disc == 2u) continue;
-        int64_t cont = 0;
-        if (ld_frb_read_opt_i64(it, L->container_off, &cont) && cont == target_cont) return 1;
+        int64_t cont=0,ext=0;
+        if(!ld_frb_read_scope(it,L,&cont,&ext)) {
+            ld_blog("FRB unknown item scope row=%llu cont=%lld",(unsigned long long)i,(long long)cont);
+            return -1;
+        }
+        if (cont == target_cont && ext<=0) has=1;
     }
-    return 0;
+    return has;
 }
 
 /*
@@ -467,6 +550,7 @@ static int ld_frb_resolve_workspace_mode(uint8_t *base, uint64_t len,
                                          int *out_has_ws_allapps) {
     int has_ws_allapps = ld_frb_vec_has_container(base, len, -104);
     int has_home = ld_frb_vec_has_container(base, len, -100);
+    if(has_ws_allapps<0 || has_home<0) return -1;
     int ws_hint = __atomic_load_n(&g_frb_start_ws_hint, __ATOMIC_ACQUIRE);
     int is_ws = has_ws_allapps ? 1
               : (ws_hint >= 0 ? ws_hint
@@ -486,9 +570,8 @@ static void ld_frb_plan_vec_items(void *vec_ptr) {
     uint64_t data_addr = 0, len = 0;
     memcpy(&data_addr, (const uint8_t *)vec_ptr + 8u, 8);
     memcpy(&len, (const uint8_t *)vec_ptr + 16u, 8);
-    int frb_c = __atomic_load_n(&g_frb_start_cols, __ATOMIC_ACQUIRE);
-    int frb_r = __atomic_load_n(&g_frb_start_rows, __ATOMIC_ACQUIRE);
-    int frb_d = __atomic_load_n(&g_frb_start_dir, __ATOMIC_ACQUIRE);
+    int frb_c=0,frb_r=0;
+    int frb_d=ld_read_frb_load_grid(&frb_c,&frb_r);
     ld_blog("FRB vec_encode len=%llu hooks_ready=%d rt=%dx%d load=%dx%d frb=%dx%d",
             (unsigned long long)len, g_layout_hooks_ready ? 1 : 0,
             g_runtime_columns, g_runtime_rows, g_load_columns, g_load_rows,
@@ -504,6 +587,7 @@ static void ld_frb_plan_vec_items(void *vec_ptr) {
     int has_100 = 0, has_104 = 0, known = 0;
     int ws_hint = __atomic_load_n(&g_frb_start_ws_hint, __ATOMIC_ACQUIRE);
     int is_ws = ld_frb_resolve_workspace_mode(base, len, &known, &has_100, &has_104);
+    if(is_ws<0) return;
     __atomic_store_n(&g_loaded_is_ws, is_ws, __ATOMIC_RELEASE);
     __atomic_store_n(&g_loaded_ws_known, known ? 1 : 0, __ATOMIC_RELEASE);
     ld_blog("FRB layout scope: len=%llu has_-104=%d has_-100=%d mode_hint=%d workstation=%d",
@@ -535,14 +619,17 @@ static void ld_frb_sync_decoded_vec(void *out_vec) {
     memcpy(&len, (const uint8_t *)out_vec + 16u, 8);
     if (!data_addr || len == 0 || len > 4096u) return;
 
-    int frb_c = __atomic_load_n(&g_frb_start_cols, __ATOMIC_ACQUIRE);
-    int frb_r = __atomic_load_n(&g_frb_start_rows, __ATOMIC_ACQUIRE);
-    int frb_d = __atomic_load_n(&g_frb_start_dir, __ATOMIC_ACQUIRE);
+    int frb_c=0,frb_r=0;
+    int frb_d=ld_read_frb_load_grid(&frb_c,&frb_r);
     int cols=g_runtime_columns,rows=g_runtime_rows;
     int direction=ld_configured_grid_direction(cols,rows,g_runtime_direction);
-    if(direction<0) {
-        cols=frb_c; rows=frb_r;
-        direction=ld_configured_grid_direction(cols,rows,frb_d);
+    /* The vendor emits update_item_batch during the startup/rotation load,
+     * before ld_observe_orientation updates the runtime dimensions. Validate
+     * against the active FRB lattice while the initial restore is armed. */
+    if(frb_d>=0 && __atomic_load_n(&g_initial_restore,__ATOMIC_ACQUIRE)!=0) {
+        cols=frb_c; rows=frb_r; direction=frb_d;
+    } else if(direction<0 && frb_d>=0) {
+        cols=frb_c; rows=frb_r; direction=frb_d;
     }
     if(direction<0) direction=ld_resolve_dart_load_grid(&cols,&rows);
     if(direction<0) return;
@@ -551,6 +638,10 @@ static void ld_frb_sync_decoded_vec(void *out_vec) {
     int has_100 = 0, has_104 = 0, known = 0;
     int ws_hint = __atomic_load_n(&g_frb_start_ws_hint, __ATOMIC_ACQUIRE);
     int is_ws = ld_frb_resolve_workspace_mode(base, len, &known, &has_100, &has_104);
+    if(is_ws<0) return;
+    /* A child-only update cannot identify a workspace; retain the active
+     * loaded slot (rather than reclassifying it as a top-level -104 row). */
+    if(!known) is_ws=ld_is_workstation_layout_active();
     ld_blog("FRB decoded scope: len=%llu has_-104=%d has_-100=%d mode_hint=%d workstation=%d known=%d",
             (unsigned long long)len, has_104, has_100, ws_hint, is_ws, known);
     int home_slot = is_ws ? LD_SLOT_WS_DESK : LD_SLOT_NORMAL_HOME;
@@ -571,11 +662,11 @@ static void ld_frb_sync_decoded_vec(void *out_vec) {
         uint64_t disc = 0;
         memcpy(&disc, it, 8);
         if (disc == 2u) continue;
-        int64_t id = 0, cont = 0;
+        int64_t id = 0, cont = 0, ext=0;
         int32_t scr = 0, cx = 0, cy = 0, sx = 1, sy = 1;
         if (!ld_frb_read_opt_i64(it, L->id_off, &id) || id <= 0) continue;
-        if (!ld_frb_read_opt_i64(it, L->container_off, &cont)) continue;
-        if (cont == -100 || cont == -104) {
+        if (!ld_frb_read_scope(it,L,&cont,&ext)) continue;
+        if ((cont == -100 || cont == -104) && ext<=0) {
             if (!ld_frb_read_opt_i32_def(it, L->screen_off, -1, &scr) || scr < 0 ||
                 !ld_frb_read_opt_i32_def(it, L->x_off, 0, &cx) ||
                 !ld_frb_read_opt_i32_def(it, L->y_off, 0, &cy) ||
@@ -586,6 +677,10 @@ static void ld_frb_sync_decoded_vec(void *out_vec) {
             if (cont == -100) home_items[home_count++] = rec;
             else if (cont == -104 && is_ws) ws_items[ws_count++] = rec;
         } else {
+            /* A move into an extended container is a removal from layout
+             * memory, not a deletion from the vendor database. A non-root
+             * -104 row cannot alter the normal HOME slot. */
+            if(cont==-104 && !is_ws) continue;
             struct ld_layout_item del = {.id = id, .screen = -1};
             home_items[home_count++] = del;
             if (is_ws) ws_items[ws_count++] = del;
@@ -624,7 +719,7 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
     if (func_id == g_frb_ids.start_load && ptr && data_len >= 16) {
         int32_t args[4] = {0};
         memcpy(args, ptr, 16);
-        int sc=0,sr=0,sd=-1;
+        int sc=0,sr=0,sd=-1,untrusted_stock_dir=-1;
         int hint=ld_configured_grid_direction(g_runtime_columns,g_runtime_rows,g_runtime_direction);
         if(hint<0) hint=g_load_direction;
         if(g_layout_hooks_ready && g_grid_cols>0 && g_grid_rows>0) {
@@ -648,9 +743,18 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
                 if(sd>=0) { sc=args[2]; sr=args[3]; }
             }
         }
-        __atomic_store_n(&g_frb_start_cols, sc, __ATOMIC_RELEASE);
-        __atomic_store_n(&g_frb_start_rows, sr, __ATOMIC_RELEASE);
-        __atomic_store_n(&g_frb_start_dir, sd, __ATOMIC_RELEASE);
+        if (!g_layout_hooks_ready && g_grid_cols > 0 && g_grid_rows > 0) {
+            int stock_dir = args[0] == 6 && args[1] == 4 ? 0 :
+                            args[0] == 4 && args[1] == 6 ? 1 : -1;
+            if (stock_dir >= 0 &&
+                (args[0] != (stock_dir ? g_grid_rows : g_grid_cols) ||
+                 args[1] != (stock_dir ? g_grid_cols : g_grid_rows))) {
+                untrusted_stock_dir=stock_dir;
+                ld_blog("FRB start_load untrusted stock grid %dx%d: layout hooks not ready",
+                        args[0], args[1]);
+            }
+        }
+        ld_publish_frb_load_grid(sc,sr,sd);
         __atomic_store_n(&g_load_prepared, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_initial_restore, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_initial_restore_mask, 0, __ATOMIC_RELEASE);
@@ -660,6 +764,13 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
         if (__atomic_exchange_n(&g_ws_mode_hint_pending, 0, __ATOMIC_ACQ_REL))
             ws_hint = __atomic_load_n(&g_ws_mode_hint_value, __ATOMIC_ACQUIRE) ? 1 : 0;
         __atomic_store_n(&g_frb_start_ws_hint, ws_hint, __ATOMIC_RELEASE);
+        if (untrusted_stock_dir>=0 && ws_hint==0) {
+            pthread_mutex_lock(&g_layout_io_lock);
+            int checkpoint=ld_layout_checkpoint_before_stock_load_locked(untrusted_stock_dir,
+                         g_grid_cols,g_grid_rows,args[0],args[1]);
+            pthread_mutex_unlock(&g_layout_io_lock);
+            if(checkpoint) ld_blog("FRB untrusted normal home stock start: checkpoint=%d",checkpoint);
+        }
         ld_layout_invalidate_all_pending();
         ld_blog("FRB adapter start_load(id=%d): args=[%d,%d,%d,%d] mode_hint=%d reset load_prepared=0",
                 func_id, args[0], args[1], args[2], args[3], ws_hint);
@@ -747,9 +858,11 @@ static void ld_frb_adapter_init(int (*hook_fn)(void *, void *, void **),
         }
     }
 
-    ld_blog("FRB adapter ready=%d hook_res=%d vec_hook=%d vec_dec_hook=%d layout_valid=%d stride=%zu offs={id=%zu,cont=%zu,scr=%zu,x=%zu,y=%zu,sx=%zu,sy=%zu} ids={start=%d,bind_items=%d,bind_scr=%d,batch=%d,upd=%d,mov=%d}",
+    if(!g_frb_item_layout.valid)
+        ld_blog("FRB ItemInfo container/extend_container ABI unverified; using Dart fallback");
+    ld_blog("FRB adapter ready=%d hook_res=%d vec_hook=%d vec_dec_hook=%d layout_valid=%d stride=%zu offs={id=%zu,cont=%zu,ext=%zu,scr=%zu,x=%zu,y=%zu,sx=%zu,sy=%zu} ids={start=%d,bind_items=%d,bind_scr=%d,batch=%d,upd=%d,mov=%d}",
             r == 0 ? 1 : 0, r, r_vec, r_vec_dec, g_frb_item_layout.valid ? 1 : 0, g_frb_item_layout.stride,
-            g_frb_item_layout.id_off, g_frb_item_layout.container_off, g_frb_item_layout.screen_off,
+            g_frb_item_layout.id_off, g_frb_item_layout.container_off, g_frb_item_layout.extend_container_off, g_frb_item_layout.screen_off,
             g_frb_item_layout.x_off, g_frb_item_layout.y_off, g_frb_item_layout.sx_off, g_frb_item_layout.sy_off,
             g_frb_ids.start_load, g_frb_ids.bind_items_sub, g_frb_ids.bind_screens,
             g_frb_ids.update_item_batch, g_frb_ids.update_item, g_frb_ids.move_item);

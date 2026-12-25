@@ -122,9 +122,11 @@ struct ld_prismal_options {
     int motion_downsample;
     int icon_downsample;
     int icon_return_fade;
+    int ws_allapps_pause_glass;
     int icon_fixed_wallpaper;
     int icon_backlit_enabled;
     int icon_outer_shadow_enabled;
+    double stationary_sampling_scale; /* 0.25..1.0; only used with stationary override */
 };
 
 static inline void ld_prismal_options_defaults(struct ld_prismal_options *p)
@@ -178,9 +180,11 @@ static inline void ld_prismal_options_defaults(struct ld_prismal_options *p)
     p->outer_shadow_r = 0.0; p->outer_shadow_g = 0.0; p->outer_shadow_b = 0.0; p->outer_shadow_a = 8.0;
     p->outer_shadow_light_follow = 0.65;
     p->disable_stationary_downsample = 0;
+    p->stationary_sampling_scale = 1.0;
     p->motion_downsample = 1;
     p->icon_downsample = 1;
     p->icon_return_fade = 0;
+    p->ws_allapps_pause_glass = 1;
     p->icon_fixed_wallpaper = 0;
     p->icon_backlit_enabled = -1;
     p->icon_outer_shadow_enabled = -1;
@@ -315,6 +319,18 @@ struct ld_grid_conf {
     int getstream_add_target_present;
     uint64_t getstream_add_vaddr;
     size_t getstream_add_size;
+    int begin_frame_target_present;
+    uint64_t begin_frame_vaddr;
+    size_t begin_frame_size;
+    int draw_frame_target_present;
+    uint64_t draw_frame_vaddr;
+    size_t draw_frame_size;
+    int getx_find_target_present;
+    uint64_t getx_find_vaddr;
+    size_t getx_find_size;
+    int ws_dock_scale_target_present;
+    uint64_t ws_dock_scale_vaddr;
+    size_t ws_dock_scale_size;
     int glass_scope_targets_present;
     uint64_t glass_scope_vaddr[5];
     size_t glass_scope_size[5];
