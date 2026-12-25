@@ -23,6 +23,7 @@ static uintptr_t g_ld_drawer_parent_engine_base;
  * this negative namespace keeps the same live capture algorithm. */
 #define LD_DRAWER_PARENT_PRIVATE_RATE_BITS UINT32_C(0x804c4402)
 #define LD_DRAWER_PARENT_KEY_CAPACITY 1024u
+#define LD_DRAWER_PARENT_SCOPE_LIMIT 8u
 struct ld_drawer_parent_key {
     int32_t rate; uint32_t pad0;
     uint64_t id;
@@ -40,17 +41,20 @@ static ld_drawer_parent_remove_fn g_ld_drawer_parent_remove;
 struct ld_drawer_parent_key_record {
     void *ctx; /* identity only; never dereferenced when not current */
     struct ld_drawer_parent_key key;
-    unsigned validity; /* 0 reserved, 1 parent capture, 2 blocked */
+    unsigned validity; /* 0 reserved, 1 source proven, 2 retry miss */
+    void *source_target; /* root target identity only */
+    unsigned source_epoch; /* sibling masks change the root backdrop */
 };
 struct ld_drawer_parent_key_tx {
     struct ld_drawer_parent_key key;
-    void *filter;
-    unsigned index,active,prior_valid,did_remap;
+    void *filter,*canvas,*ctx,*root_pass,*root_target;
+    unsigned index,active,prior_valid,did_remap,direct_root;
     int32_t original_rate;
 };
 static __thread struct {
     struct ld_drawer_parent_key_record records[LD_DRAWER_PARENT_KEY_CAPACITY];
-    unsigned count,scope_attempted,disabled;
+    unsigned count,scope_count,disabled;
+    void *frame_ctx; /* current root replay identity only */
     struct ld_drawer_parent_key_tx *tx;
 } g_tls_ld_drawer_parent_keys;
 
@@ -59,6 +63,7 @@ struct ld_drawer_parent_state {
     enum ld_drawer_parent_phase phase;
     void *canvas,*ctx,*parent_pass,*parent_target,*child_pass,*child_target;
     unsigned parent_depth;
+    uint32_t private_rate_bits;
     ld_sp_t texture;
     float origin[2];
     struct ld_drawer_parent_size size;
@@ -129,31 +134,45 @@ static inline void ld_drawer_parent_capture_release(void) {
  * private texture: the next root scope's begin performs native Remove. */
 static inline void ld_drawer_parent_frame_end(void) {
     ld_drawer_parent_capture_release();
-    g_tls_ld_drawer_parent_keys.scope_attempted=0;
+    g_tls_ld_drawer_parent_keys.frame_ctx=NULL;
+    g_tls_ld_drawer_parent_keys.scope_count=0;
     if(g_tls_ld_drawer_parent_keys.tx)g_tls_ld_drawer_parent_keys.disabled=1;
 }
 static inline int ld_drawer_parent_key_equal(const struct ld_drawer_parent_key *a,
         const struct ld_drawer_parent_key *b) {
     return a->rate==b->rate&&a->id==b->id&&a->window==b->window&&a->r1==b->r1&&a->r2==b->r2;
 }
-static inline int ld_drawer_parent_key_prepare_scope(void *ctx) {
-    if(!g_ld_drawer_parent_remove||g_tls_ld_drawer_parent_keys.disabled||
-       g_tls_ld_drawer_parent_keys.scope_attempted||g_tls_ld_drawer_parent_keys.tx)return 0;
-    g_tls_ld_drawer_parent_keys.scope_attempted=1;
-    unsigned keep=0;
-    for(unsigned i=0;i<g_tls_ld_drawer_parent_keys.count;i++){
-        struct ld_drawer_parent_key_record *r=&g_tls_ld_drawer_parent_keys.records[i];
-        if(r->ctx==ctx){
-            /* ctx is the *current* ContentContext. Same-address reuse is
-             * harmless: this private key can only name our own namespace. */
-            g_ld_drawer_parent_remove((uint8_t *)ctx+872u,&r->key);
-        }else{
-            if(keep!=i)g_tls_ld_drawer_parent_keys.records[keep]=*r;
-            ++keep;
+/* A root can replay several category masks. Each has its own native key
+ * namespace, including during page transitions where app op IDs may repeat.
+ * Clean only prior-frame entries on the first scope in this ContentContext;
+ * never release leases for another mask already rendered in this root. */
+static inline int ld_drawer_parent_key_prepare_context(void *ctx) {
+    if(!ctx||!g_ld_drawer_parent_remove||g_tls_ld_drawer_parent_keys.disabled||
+       g_tls_ld_drawer_parent_keys.tx)return 0;
+    if(g_tls_ld_drawer_parent_keys.frame_ctx!=ctx){
+        if(g_tls_ld_drawer_parent_keys.frame_ctx)return 0;
+        g_tls_ld_drawer_parent_keys.frame_ctx=ctx;
+        unsigned keep=0;
+        for(unsigned i=0;i<g_tls_ld_drawer_parent_keys.count;i++){
+            struct ld_drawer_parent_key_record *r=&g_tls_ld_drawer_parent_keys.records[i];
+            if(r->ctx==ctx){
+                /* Only dereference the current ContentContext. Old-address
+                 * reuse is harmless within the private negative namespace. */
+                g_ld_drawer_parent_remove((uint8_t *)ctx+872u,&r->key);
+            }else{
+                if(keep!=i)g_tls_ld_drawer_parent_keys.records[keep]=*r;
+                ++keep;
+            }
         }
+        g_tls_ld_drawer_parent_keys.count=keep;
     }
-    g_tls_ld_drawer_parent_keys.count=keep;
-    return keep<LD_DRAWER_PARENT_KEY_CAPACITY;
+    return 1;
+}
+static inline uint32_t ld_drawer_parent_key_prepare_scope(void *ctx) {
+    if(g_tls_ld_drawer_parent_keys.scope_count>=LD_DRAWER_PARENT_SCOPE_LIMIT||
+       !ld_drawer_parent_key_prepare_context(ctx)||
+       g_tls_ld_drawer_parent_keys.count>=LD_DRAWER_PARENT_KEY_CAPACITY)return 0;
+    return LD_DRAWER_PARENT_PRIVATE_RATE_BITS+g_tls_ld_drawer_parent_keys.scope_count++;
 }
 static inline int ld_drawer_parent_match(const struct ld_drawer_parent_state *s,
         void *canvas,unsigned min_depth,uintptr_t *configs,unsigned *depth) {
@@ -166,7 +185,7 @@ static inline int ld_drawer_parent_match(const struct ld_drawer_parent_state *s,
 }
 static inline int ld_drawer_parent_begin(void *canvas) {
     struct ld_drawer_parent_state *s=&g_tls_ld_drawer_parent;
-    if(s->phase!=LD_DRAWER_PARENT_IDLE||g_tls_ld_drawer_parent_keys.scope_attempted||!g_ld_drawer_parent_flip||
+    if(s->phase!=LD_DRAWER_PARENT_IDLE||!g_ld_drawer_parent_flip||
        !g_ld_drawer_parent_size||!g_ld_drawer_parent_engine_base)return 0;
     uintptr_t configs;unsigned depth;
     float origin[2];
@@ -187,10 +206,13 @@ static inline int ld_drawer_parent_begin(void *canvas) {
     const struct ld_drawer_parent_size sz=g_ld_drawer_parent_size(before.ptr);
     if(sz.width<1||sz.height<1||sz.width>32768||sz.height>32768)return 0;
     void *ctx=ld_drawer_parent_ptr(canvas,0);
-    if(!ld_drawer_parent_pointer(ctx)||!ld_drawer_parent_key_prepare_scope(ctx))return 0;
+    if(!ld_drawer_parent_pointer(ctx))return 0;
+    uint32_t private_rate_bits=ld_drawer_parent_key_prepare_scope(ctx);
+    if(!private_rate_bits)return 0;
     *s=(struct ld_drawer_parent_state){
         .phase=LD_DRAWER_PARENT_PENDING,.canvas=canvas,.ctx=ctx,.parent_pass=parent,
-        .parent_target=target,.parent_depth=depth,.origin={origin[0],origin[1]},.size=sz
+        .parent_target=target,.parent_depth=depth,.private_rate_bits=private_rate_bits,
+        .origin={origin[0],origin[1]},.size=sz
     };
     /* Native advanced-blending caller c2cf80 supplies all-false flags, retaining
      * the pass stack, resolving before reopening and replaying its exact clips. */
@@ -242,45 +264,120 @@ static inline void *ld_drawer_parent_child_target(const struct ld_drawer_parent_
     return target;
 }
 
-/* Reserve before calling original Acquire, even when output fails: native
- * may have inserted a partial entry. A failed/remap-rejected key is blocked
- * for this capture scope but still evicted at the next matching root scope. */
-static inline int ld_drawer_parent_key_before(void *canvas,void *filter,uintptr_t id,
-        uintptr_t optional_engaged,struct ld_drawer_parent_key_tx *tx) {
-    struct ld_drawer_parent_state *s=&g_tls_ld_drawer_parent;
-    uintptr_t configs;unsigned depth;
-    if(!tx||tx->active||g_tls_ld_drawer_parent_keys.tx||g_tls_ld_drawer_parent_keys.disabled||
-       !filter||!id||!(optional_engaged&1u)||s->phase!=LD_DRAWER_PARENT_ACTIVE||
-       !ld_drawer_parent_match(s,canvas,s->parent_depth+1u,&configs,&depth)||
-       ld_drawer_parent_pass(configs,s->parent_depth)!=s->child_pass||
-       ld_drawer_parent_ptr(s->child_pass,8)!=s->child_target||
-       !ld_drawer_parent_child_target(s,configs,depth))return 0;
-    int32_t rate;float r1,r2;
+/* Shared transaction reservation. Mask rates identify immutable parent
+ * snapshots. Direct-root rate is separate: its nonzero op-ID cache may
+ * follow native validity only in the same root target and sibling epoch;
+ * ID0 root cache always misses because the root itself can change. */
+static inline int ld_drawer_key_reserve(void *canvas,void *ctx,void *filter,uintptr_t id,
+        uintptr_t optional_engaged,uint32_t bits,void *root_pass,void *root_target,
+        struct ld_drawer_parent_key_tx *tx) {
+    int32_t rate;float r1,r2;uint8_t window;
+    if(!tx||tx->active||g_tls_ld_drawer_parent_keys.tx||g_tls_ld_drawer_parent_keys.disabled||!filter||!bits)return 0;
     memcpy(&rate,(uint8_t *)filter+0x34u,4);
     memcpy(&r1,(uint8_t *)filter+0x28u,4);memcpy(&r2,(uint8_t *)filter+0x2cu,4);
-    if(rate!=-1||*((uint8_t *)filter+0x38u)!=1||!isfinite(r1)||!isfinite(r2))return 0;
-    const uint32_t bits=LD_DRAWER_PARENT_PRIVATE_RATE_BITS;
-    struct ld_drawer_parent_key key={.id=id,.window=1,
+    window=*((uint8_t *)filter+0x38u);
+    if(rate!=-1||window>1||!isfinite(r1)||!isfinite(r2))return 0;
+    /* Native key retains optional value only if engaged (including zero). */
+    struct ld_drawer_parent_key key={.id=(optional_engaged&1u)?id:0,.window=window,
         .r1=(int32_t)roundf(fminf(fmaxf(r1,0.f),1000.f)),
         .r2=(int32_t)roundf(fminf(fmaxf(r2,0.f),1000.f))};
     memcpy(&key.rate,&bits,4);
     unsigned i;
     for(i=0;i<g_tls_ld_drawer_parent_keys.count;i++){
         const struct ld_drawer_parent_key_record *r=&g_tls_ld_drawer_parent_keys.records[i];
-        if(r->ctx==s->ctx&&ld_drawer_parent_key_equal(&key,&r->key))break;
+        if(r->ctx==ctx&&ld_drawer_parent_key_equal(&key,&r->key))break;
     }
     if(i==g_tls_ld_drawer_parent_keys.count){
         if(i==LD_DRAWER_PARENT_KEY_CAPACITY)return 0;
-        g_tls_ld_drawer_parent_keys.records[i]=(struct ld_drawer_parent_key_record){.ctx=s->ctx,.key=key};
+        g_tls_ld_drawer_parent_keys.records[i]=(struct ld_drawer_parent_key_record){.ctx=ctx,.key=key};
         ++g_tls_ld_drawer_parent_keys.count;
     }
     struct ld_drawer_parent_key_record *r=&g_tls_ld_drawer_parent_keys.records[i];
-    if(r->validity==2)return 0;
-    *tx=(struct ld_drawer_parent_key_tx){.key=key,.filter=filter,.index=i,.active=1,
-        .prior_valid=(r->validity==1),.original_rate=rate};
+    unsigned direct=(root_pass!=NULL);
+    unsigned prior=(r->validity==1)&&(!direct||(key.id!=0&&r->source_target==root_target&&
+            r->source_epoch==g_tls_ld_drawer_parent_keys.scope_count));
+    r->source_target=root_target;r->source_epoch=g_tls_ld_drawer_parent_keys.scope_count;
+    *tx=(struct ld_drawer_parent_key_tx){.key=key,.filter=filter,.canvas=canvas,.ctx=ctx,
+        .root_pass=root_pass,.root_target=root_target,.index=i,.active=1,.direct_root=direct,
+        .prior_valid=prior,.original_rate=rate};
     g_tls_ld_drawer_parent_keys.tx=tx;
     memcpy((uint8_t *)filter+0x34u,&bits,4);
     return 1;
+}
+static inline int ld_drawer_parent_scope_active(void *canvas,void *ctx) {
+    struct ld_drawer_parent_state *s=&g_tls_ld_drawer_parent;
+    uintptr_t configs;unsigned depth;
+    return s->phase==LD_DRAWER_PARENT_ACTIVE&&s->private_rate_bits&&s->ctx==ctx&&
+       ld_drawer_parent_match(s,canvas,s->parent_depth+1u,&configs,&depth)&&
+       ld_drawer_parent_pass(configs,s->parent_depth)==s->child_pass&&
+       ld_drawer_parent_ptr(s->child_pass,8)==s->child_target&&
+       ld_drawer_parent_child_target(s,configs,depth);
+}
+/* A failed/remap-rejected producer may retry through the real native miss
+ * path. It never manually evicts a current-scope lease. */
+static inline int ld_drawer_parent_key_before(void *canvas,void *filter,uintptr_t id,
+        uintptr_t optional_engaged,struct ld_drawer_parent_key_tx *tx) {
+    struct ld_drawer_parent_state *s=&g_tls_ld_drawer_parent;
+    if(!ld_drawer_parent_scope_active(canvas,s->ctx))return 0;
+    return ld_drawer_key_reserve(canvas,s->ctx,filter,id,optional_engaged,s->private_rate_bits,NULL,NULL,tx);
+}
+static inline int ld_drawer_root_scope_active(void *canvas,void *ctx) {
+    uintptr_t configs;unsigned depth;float origin[2];
+    if(g_tls_ld_drawer_parent.phase!=LD_DRAWER_PARENT_IDLE||!ld_drawer_parent_pointer(ctx)||
+       !ld_drawer_parent_stack(canvas,&configs,&depth,origin)||depth!=1u||
+       ld_drawer_parent_ptr(canvas,0)!=ctx)return 0;
+    void *pass=ld_drawer_parent_pass(configs,0);
+    return ld_drawer_parent_pointer(pass)&&ld_drawer_parent_pointer(ld_drawer_parent_ptr(pass,8));
+}
+/* The caller independently proves drawer mode and inactive mask, not merely
+ * a root-sized icon. No snapshot substitution occurs in this path. */
+static inline int ld_drawer_root_key_before(void *canvas,void *filter,uintptr_t id,
+        uintptr_t optional_engaged,struct ld_drawer_parent_key_tx *tx) {
+    if(!ld_drawer_parent_pointer(canvas))return 0;
+    void *ctx=ld_drawer_parent_ptr(canvas,0);
+    if(!ld_drawer_parent_pointer(ctx)||!ld_drawer_root_scope_active(canvas,ctx)||
+       !ld_drawer_parent_key_prepare_context(ctx))return 0;
+    uintptr_t configs;unsigned depth;float origin[2];
+    if(!ld_drawer_parent_stack(canvas,&configs,&depth,origin)||depth!=1u)return 0;
+    void *pass=ld_drawer_parent_pass(configs,0),*target=ld_drawer_parent_ptr(pass,8);
+    return ld_drawer_key_reserve(canvas,ctx,filter,id,optional_engaged,
+            LD_DRAWER_PARENT_PRIVATE_RATE_BITS+LD_DRAWER_PARENT_SCOPE_LIMIT,pass,target,tx);
+}
+static inline int ld_drawer_root_tx_active(const struct ld_drawer_parent_key_tx *tx,
+        void *canvas,void *ctx) {
+    if(!tx||!tx->active||!tx->direct_root||tx->canvas!=canvas||tx->ctx!=ctx||
+       !ld_drawer_root_scope_active(canvas,ctx))return 0;
+    uintptr_t configs;unsigned depth;float origin[2];
+    return ld_drawer_parent_stack(canvas,&configs,&depth,origin)&&depth==1u&&
+        ld_drawer_parent_pass(configs,0)==tx->root_pass&&
+        ld_drawer_parent_ptr(tx->root_pass,8)==tx->root_target;
+}
+/* Actual native Compose producer proves the unmodified source is the root
+ * pass color. Do not label a wallpaper-only or unrelated texture as valid. */
+static inline int ld_drawer_root_observe_compose(void *canvas,void *ctx,const ld_sp_t *snap,
+        const float crop[4]) {
+    struct ld_drawer_parent_key_tx *tx=g_tls_ld_drawer_parent_keys.tx;
+    if(!ld_drawer_root_tx_active(tx,canvas,ctx)||!snap||!snap->ptr||!crop||
+       !ld_drawer_parent_target_owns(tx->root_target,*snap)||!g_ld_drawer_parent_size)return 0;
+    void *vt=ld_drawer_parent_ptr(snap->ptr,0);
+    if((uintptr_t)vt!=g_ld_drawer_parent_engine_base+0x119f270u||
+       (uintptr_t)ld_drawer_parent_ptr(vt,40)!=g_ld_drawer_parent_engine_base+0xdb2860u)return 0;
+    const struct ld_drawer_parent_size sz=g_ld_drawer_parent_size(snap->ptr);
+    if(sz.width<1||sz.height<1||sz.width>32768||sz.height>32768)return 0;
+    for(unsigned i=0;i<4;i++)if(!isfinite(crop[i]))return 0;
+    if(crop[0]<0||crop[1]<0||crop[2]<=crop[0]||crop[3]<=crop[1]||
+       crop[2]>(float)sz.width||crop[3]>(float)sz.height)return 0;
+    tx->did_remap=1;return 1;
+}
+/* Only the exact QueryGlassCache -> TryGet return address c84978 calls
+ * this gate. Skipping a lookup here (fresh native output entry) preserves
+ * all other Query miss/expansion bookkeeping and avoids unproven reuse. */
+static inline int ld_drawer_parent_key_force_miss(const void *cache) {
+    const struct ld_drawer_parent_key_tx *tx=g_tls_ld_drawer_parent_keys.tx;
+    return tx&&tx->active&&!tx->prior_valid&&
+           cache==(const uint8_t *)tx->ctx+872u&&
+           (tx->direct_root?ld_drawer_root_tx_active(tx,tx->canvas,tx->ctx):
+                            ld_drawer_parent_scope_active(tx->canvas,tx->ctx));
 }
 /* Restore the filter before any continuation. Result byte0 is the native
  * Query hit bit; result+88 holds returned native key. 1=parent result,
@@ -315,23 +412,26 @@ static inline int ld_drawer_parent_key_after(struct ld_drawer_parent_key_tx *tx,
  * Compose receives absolute crop coordinates, not child-local coordinates.
  * Replace its x1/backdrop and x4/backdrop_offset only. Leave wallpaper (x2),
  * crop (x3), wallpaper offset/transform (x5/x6) and command/pass untouched.
- * The engine's native dual-source GLSL computes premultiplied parent-over-wallpaper.
- * A missing wallpaper or crop extending outside this parent is not admitted. */
+ * The engine's native dual-source GLSL computes premultiplied parent-over-wallpaper;
+ * the x2-empty Prescale shader samples the parent with the same crop/offset.
+ * Never synthesize wallpaper. Crops outside the parent are not admitted. */
 static inline int ld_drawer_parent_remap(void *canvas,void *ctx,const ld_sp_t *snap,
         const ld_sp_t *wp,const float crop[4],const ld_sp_t **out_snap,const float **out_origin) {
     const struct ld_drawer_parent_state *s=&g_tls_ld_drawer_parent;
     uintptr_t configs;unsigned depth;
     if(!g_tls_ld_drawer_parent_keys.tx||!g_tls_ld_drawer_parent_keys.tx->active||
-       s->phase!=LD_DRAWER_PARENT_ACTIVE||s->ctx!=ctx||!snap||!snap->ptr||
-       !wp||!wp->ptr||!crop||!out_snap||!out_origin||
+       g_tls_ld_drawer_parent_keys.tx->direct_root||
+       s->phase!=LD_DRAWER_PARENT_ACTIVE||s->ctx!=ctx||!snap||
+       !wp||!crop||!out_snap||!out_origin||
        !ld_drawer_parent_match(s,canvas,s->parent_depth+1u,&configs,&depth)||
        ld_drawer_parent_pass(configs,s->parent_depth)!=s->child_pass||
        ld_drawer_parent_ptr(s->child_pass,8)!=s->child_target)return 0;
-    /* Match the native snapshot to the current pass's own resolved texture.
-     * Reject reuse/aliasing of the parent texture by a child render target. */
-    void *current_target=ld_drawer_parent_child_target(s,configs,depth);
-    if(!current_target)return 0;
-    if(!ld_drawer_parent_target_owns(current_target,*snap)||snap->ptr==s->texture.ptr)return 0;
+    /* We do not consume the original child texture: it may be empty or a
+     * swapped resolve. The exact Acquire transaction and child-pass chain
+     * witness the scope; no descendant may alias the retained parent.
+     * Keeping the original input's presence as an admission gate would turn
+     * a valid parent sample back into the wallpaper-only native branch. */
+    if(!ld_drawer_parent_child_target(s,configs,depth))return 0;
     for(unsigned i=0;i<4;i++)if(!isfinite(crop[i]))return 0;
     if(crop[2]<=crop[0]||crop[3]<=crop[1]||
        crop[0]<s->origin[0]||crop[1]<s->origin[1]||
@@ -360,7 +460,8 @@ static inline int ld_drawer_parent_install(const struct ld_hyper_engine_info *en
         {"BlurCacheKey find",0xd63218,0x184,"c9de514f238bc8b6a5a43c926584e4d350fd91aad68f6dd0be5a90a4363ddc8c",1},
         {"Remove",0xd63cd0,0xec,"b7031b108a528c2c71a4098056ac4a6c0c2c19a2ce6d4c3e2e1129fdb70365cd",1},
         {"Compose",0xc76290,0x964,"ce9a2b251c26b7a9675ad5a15bf02a3f84e9bdfd75588b8b6c20373b9c574f15",1},
-        {"Compose dual-source",0xc76d4c,0x15f0,"5bb899cac3a536563120532a771ffda958f15db20e23f00aab54feb3a8f8d34a",1}
+        {"Compose dual-source",0xc76d4c,0x15f0,"5bb899cac3a536563120532a771ffda958f15db20e23f00aab54feb3a8f8d34a",1},
+        {"Compose x1-only",0xc78e34,0x834,"436a1971f0878ba3d81df63a94d82df159ad0a071da80ba1a9964e9883c39b80",1}
     };
     if(!eng)return 0;
     if(g_ld_drawer_parent_engine_base)return g_ld_drawer_parent_engine_base==eng->elf_base;

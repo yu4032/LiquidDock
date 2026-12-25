@@ -3,6 +3,7 @@
 #include <stdio.h>
 #define LD_DRAWER_MASK_OWNER_CORE_ONLY 1
 #include "drawer_mask_owner.h"
+#include "icon_background_owner.h"
 #define BASE UINT64_C(0x100000000)
 #define OBJ(o) (BASE+(o)+1u)
 static unsigned char mem[8192];
@@ -31,6 +32,23 @@ int main(void){
     w64(field,peer);w64(peer,vt);
     assert(ld_drawer_mask_widget_witness(&h,element,code));
     assert(ld_drawer_mask_shader_peer(&h,ro,layer,code,vt)==peer);
+    /* Exact icon branch under category TopFadeMask stays a drawer icon
+     * while native activation changes. No active ShaderMask is required. */
+    uintptr_t branch=OBJ(3400),branch_widget=OBJ(3504),branch_closure=OBJ(3600),
+        between=OBJ(3696),between_widget=OBJ(3792),outer_code=0x8123450;
+    cid(branch_widget,0x25cb);cid(branch_closure,0x39);ref(branch+0x17,branch_widget);
+    ref(branch_widget+0xb,branch_closure);w64(branch_closure+0x1f,outer_code);
+    ref(branch+7,between);ref(between+0x17,between_widget);ref(between+7,element);
+    assert(ld_icon_bg_drawer_witness(&h,branch,outer_code,code,ld_drawer_mask_widget_witness));
+    ref(handle+0xb,h.null_obj); /* ratio <= threshold; LayerHandle cleared */
+    assert(ld_icon_bg_drawer_witness(&h,branch,outer_code,code,ld_drawer_mask_widget_witness));
+    assert(!ld_drawer_mask_shader_peer(&h,ro,layer,code,vt));
+    ref(handle+0xb,layer);
+    ref(between+7,h.null_obj); /* detached drag/folder overlay */
+    assert(!ld_icon_bg_drawer_witness(&h,branch,outer_code,code,ld_drawer_mask_widget_witness));
+    ref(between+7,element);
+    assert(!ld_icon_bg_drawer_witness(&h,branch,outer_code+4,code,ld_drawer_mask_widget_witness));
+    assert(!ld_icon_bg_drawer_witness(&h,branch,outer_code,code+4,ld_drawer_mask_widget_witness));
     /* Same geometry or same mask class is not ownership. */
     assert(!ld_drawer_mask_widget_witness(&h,element,code+4));
     ref(builder+0x13,OBJ(3000));assert(!ld_drawer_mask_shader_peer(&h,ro,layer,code,vt));

@@ -735,7 +735,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_glass_filter_hook_install(api);
     if(!__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
        __atomic_load_n(&g_prismal_drawer_replay_query,__ATOMIC_ACQUIRE)&&
-       g_ld_drawer_parent_engine_base&&g_orig_canvas_savelayer&&g_orig_compose_textures&&g_orig_acquire_blur&&
+       g_ld_drawer_parent_engine_base&&__atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE)&&
+       g_orig_canvas_savelayer&&g_orig_compose_textures&&g_orig_acquire_blur&&
        __atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE)&&ld_rf_root_hooks_ready()&&
        __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE)){
         __atomic_store_n(&g_prismal_drawer_capture_ready,1,__ATOMIC_RELEASE);

@@ -227,3 +227,39 @@ op transfer, deferred delegates, parent pass ownership, cache cleanup,
 invalid scope/geometry and full post-hook digest. Device admission,
 appearance and frame timing still require verification. No native fade
 change or guessed fallback source is introduced.
+
+## Intermittent parent/wallpaper follow-up (CI288 device)
+
+CI288 could admit the first mask of a frame and reject any subsequent
+category mask, reject absent/zero native operation IDs, and allow stock
+pre-Acquire group/stack cache shortcuts. The stock category builder
+creates a TopFadeMask for each category, including those temporarily
+coexistent during a horizontal transition. Its widget remains present
+when the fade ratio is inactive and the native layer is not painted.
+Therefore the icon's drawer identity must be independent of active
+mask state. Add exact owner state 5 (ordinary drawer) obtained only
+through the current validated TopFadeMask builder ancestor; keep
+workstation, ordinary home and conflicting ownership distinct.
+
+For such a drawer draw, live source routing is independent of sampling
+quality: the icon downsample preference selects the native 0.25 scale,
+not wallpaper-only rate-zero cache. Temporarily set live rate during
+the exact native draw, then restore it; honor explicit fixed-wallpaper
+policy. Exact stock pre-Acquire TryGet/Query caller sites decline to
+normal Acquire only for this drawer identity. A private first/retry
+lookup also misses only when its precise native key matches the
+transaction. This ensures invalid cached child content is not accepted
+merely because the cache returned a texture.
+
+Sequential root masks use up to eight separately keyed capture scopes
+per frame, and failed first scopes do not block subsequent siblings;
+only previous-frame keys of the current live ContentContext are removed.
+Absent optional IDs are native key zero, valid within a single immutable
+parent scope; mutable direct-root zero-ID captures always miss. When a
+mask is inactive, exact drawer root draws use a separate private cache
+and attest that native Compose's real root texture was sampled. A native
+empty wallpaper input remains empty (the verified single-source shader
+uses the same crop/offset); no synthetic wallpaper is introduced. Nested
+unproven parents, unavailable/aliased textures and unsupported engine
+regions still decline safely. Low-rate outcome counters distinguish
+valid captures, fallback and native retries without affecting rendering.

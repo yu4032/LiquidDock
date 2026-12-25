@@ -876,6 +876,20 @@ static inline void ld_sp_release_shared(uint8_t *ctrl)
  * Keep the callback optional so partial attestation cannot change drawing. */
 static int (*g_prismal_drawer_replay_query)(void*,uintptr_t);
 static int g_prismal_drawer_capture_ready;
+static inline int ld_prismal_drawer_live_draw(void){
+    struct ld_gse_draw_kind *d=g_ld_gse_draw_kind;
+    return __atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
+        !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+        !__atomic_load_n(&g_prismal_icon_fixed_wallpaper,__ATOMIC_ACQUIRE)&&
+        g_home_options.glass_enabled&&g_home_options.glass_icons&&
+        d&&d->known&&d->kind==LD_GLASS_KIND_SMALL_ICON&&d->icon_identity==1&&
+        d->drawer_identity==1&&g_ld_icon_rect_witness&&g_ld_icon_rect_witness->canvas==d->canvas;
+}
+static inline int ld_prismal_drawer_live_context(void *ctx){
+    return ctx&&ld_prismal_drawer_live_draw()&&
+        ld_drawer_parent_ptr(g_ld_gse_draw_kind->canvas,0)==ctx;
+}
+#include "drawer_cache_route.h"
 static void ld_prismal_drawer_after_save(void *canvas){
     if(__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE))
         (void)ld_drawer_parent_after(canvas);
@@ -1256,6 +1270,11 @@ static int g_ld_compose_sampling_capability __attribute__((used));
 
 static int ld_compose_should_upscale(void)
 {
+#ifdef LD_ICON_SF_RENDERER_H
+    /* Drawer source and sampling quality are independent. The icon
+     * optimization may request native quarter-res without using wallpaper-only cache. */
+    if(ld_prismal_drawer_live_draw()&&(ld_glass_sampling_current()&LD_SAMPLING_ICON_ENABLED))return 0;
+#endif
     return g_tls_in_glass_acquire &&
            g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
            (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED);
@@ -1311,17 +1330,17 @@ __attribute__((used)) static const ld_sp_t *ld_prismal_compose_sources(
     out->snap=snap;out->origin=origin;
 #if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
     struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
-    if(__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
-       caller==g_ld_drawer_parent_engine_base+0xc46ef8u&&
+    if(caller==g_ld_drawer_parent_engine_base+0xc46ef8u&&
        g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_NATIVE&&
-       !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
-       draw&&draw->known&&draw->kind==LD_GLASS_KIND_SMALL_ICON&&draw->icon_identity==1){
-        if(ld_drawer_parent_remap(draw->canvas,ctx,snap,wp,crop,&out->snap,&out->origin)&&g_home_options.debug_logging){
+       draw&&ld_prismal_drawer_live_context(ctx)){
+        int parent=ld_drawer_parent_remap(draw->canvas,ctx,snap,wp,crop,&out->snap,&out->origin);
+        int root=parent?0:ld_drawer_root_observe_compose(draw->canvas,ctx,snap,crop);
+        if((parent||root)&&g_home_options.debug_logging){
             static __thread uint64_t last;
             struct timespec now;
             if(!clock_gettime(CLOCK_MONOTONIC,&now)){
                 uint64_t ms=(uint64_t)now.tv_sec*1000u+now.tv_nsec/1000000u;
-                if(ms-last>=500u){last=ms;ld_blog("drawer glass applied real parent capture");}
+                if(ms-last>=500u){last=ms;ld_blog("drawer glass live capture source=%s",parent?"mask-parent":"direct-root");}
             }
         }
     }
@@ -2333,7 +2352,8 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         "workstation icon fade sampling");
     int ws_motion_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_MOTION,
         "workstation animation glass bypass");
-    if(g_home_options.glass_enabled&&g_home_options.glass_icons&&ld_drawer_parent_install(&eng))
+    if(g_home_options.glass_enabled&&g_home_options.glass_icons&&ld_drawer_parent_install(&eng)&&
+       ld_drawer_cache_route_install(api,&eng))
         __atomic_store_n(&g_drawer_parent_frame_cleanup,ld_drawer_parent_frame_end,__ATOMIC_RELEASE);
 #endif
 

@@ -43,6 +43,7 @@ static void ld_icon_bg_attest(const ld_lib_info *lib){
     for(size_t i=0;i<sizeof ld_icon_bg_allapps_sig/sizeof ld_icon_bg_allapps_sig[0];i++)
         if(!ld_preview_diag_body(lib,ld_icon_bg_allapps_sig[i].va,ld_icon_bg_allapps_sig[i].n,ld_icon_bg_allapps_sig[i].sha,NULL)){allapps_ok=0;break;}
     if(allapps_ok)ld_vaddr_to_runtime(lib,0x1843534,&g_icon_bg_allapps_page_entry);
+    (void)ld_drawer_mask_widget_attest(lib);
     ld_blog("icon exterior background owner witness ready (stock creator=%d allapps=%d)",g_icon_bg_creator_ready,g_icon_bg_allapps_page_entry!=0);
 }
 /* 1383 only. Use Flutter's stock creator plumbing to avoid a root Element
@@ -156,6 +157,15 @@ static int ld_icon_bg_element_checked(const struct ld_dart_context *c,uintptr_t 
            ld_read_heap(fn+7,&entry,8)&&entry==g_icon_bg_allapps_page_entry)
             p->allapps=ld_icon_bg_allapps_witness(&h,p->branch_element,g_icon_bg_outer_entry,entry);
     }
+    if(ok&&!p->allapps&&g_drawer_mask_builder_entry){
+        uintptr_t fn=0,entry=0;
+        /* The live function loaded by the stock category mask builder
+         * resolves to the independently attested closure entry. */
+        if(ld_read_heap(c->x[27]+0x109508,&fn,8)&&(fn&1)&&
+           ld_read_heap(fn+7,&entry,8)&&entry==g_drawer_mask_builder_entry)
+            p->drawer=ld_icon_bg_drawer_witness(&h,p->branch_element,g_icon_bg_outer_entry,
+                                                entry,ld_drawer_mask_widget_witness);
+    }
     return ok;
 }
 static inline void ld_icon_bg_report(const char *path,int found,const struct ld_icon_bg_probe *p,unsigned nodes){
@@ -183,7 +193,7 @@ static void ld_icon_bg_retained(const struct ld_dart_context *c,uintptr_t elemen
     int before=ld_icon_bg_owner_get(filter);
     if(before<0)return; /* sticky exact conflicting owner */
     struct ld_icon_bg_probe p={0};int match=ld_icon_bg_element_checked(c,glass_el,&p);
-    ld_icon_bg_owner_mark_scope(filter,match,match&&p.allapps);
+    ld_icon_bg_owner_mark_scope(filter,match,ld_icon_bg_probe_scope(&p));
     if((match&&before==0)||(!match&&before==1))ld_icon_bg_report("retained",1,&p,0);
 
 }

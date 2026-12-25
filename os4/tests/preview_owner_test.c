@@ -96,8 +96,27 @@ static void test_allapps_owner_scope(void){
     ld_icon_bg_owner_copy(a,b);assert(ld_icon_bg_owner_get(b)==1&&!ld_icon_bg_owner_allapps(b));
     ld_icon_bg_owner_erase(a);ld_icon_bg_owner_erase(b);
 }
+static void test_drawer_owner_scope(void){
+    uintptr_t a=0x880000,b=0x880008,c=0x880010;
+    ld_icon_bg_owner_mark_scope(a,1,2);
+    assert(ld_icon_bg_owner_state(a)==5&&ld_icon_bg_owner_drawer(a)&&
+        ld_icon_bg_owner_get(a)==1&&!ld_icon_bg_owner_allapps(a));
+    ld_icon_bg_owner_copy(a,b);assert(ld_icon_bg_owner_drawer(b));
+    ld_icon_bg_owner_mark_scope(a,1,2);assert(ld_icon_bg_owner_drawer(a));
+    ld_icon_bg_owner_mark_scope(a,1,0);
+    assert(ld_icon_bg_owner_state(a)==4&&ld_icon_bg_owner_get(a)==1&&!ld_icon_bg_owner_drawer(a));
+    ld_icon_bg_owner_mark_scope(a,1,2);assert(ld_icon_bg_owner_state(a)==4);
+    ld_icon_bg_owner_copy(a,b);assert(ld_icon_bg_owner_state(b)==4);
+    ld_icon_bg_owner_mark_scope(c,1,2);ld_icon_bg_owner_mark_scope(c,1,1);
+    assert(ld_icon_bg_owner_state(c)==4&&!ld_icon_bg_owner_allapps(c)&&!ld_icon_bg_owner_drawer(c));
+    ld_icon_bg_owner_mark_scope(c,0,2);assert(ld_icon_bg_owner_get(c)==-1);
+    ld_icon_bg_owner_erase(a);ld_icon_bg_owner_erase(b);ld_icon_bg_owner_erase(c);
+    ld_icon_bg_owner_mark_scope(a,1,2);assert(ld_icon_bg_owner_drawer(a));
+    ld_icon_bg_owner_erase(a);
+}
 int main(void) {
     test_allapps_owner_scope();
+    test_drawer_owner_scope();
     uintptr_t a=0x1000,b=0x2128,c=a+8u;
     while(ld_preview_owner_bucket(c)!=ld_preview_owner_bucket(a))c+=8u;
     assert(ld_preview_probe_once(a));

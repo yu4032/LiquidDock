@@ -32,7 +32,7 @@ static inline uintptr_t ld_icon_bg_creator_element(const struct ld_preview_heap 
 }
 enum ld_icon_bg_stage {LD_ICON_BG_STATE=1,LD_ICON_BG_DIRECT_NOT_VERIFIED,LD_ICON_BG_BUILDER,LD_ICON_BG_CLIP,
     LD_ICON_BG_ANCESTORS,LD_ICON_BG_STACK,LD_ICON_BG_OK};
-struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];uintptr_t branch_element;int allapps;};
+struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];uintptr_t branch_element;int allapps,drawer;};
 static inline int ld_icon_bg_patch_words_ok(int installed,const uint32_t a[9],const uint32_t b[9]){
     /* Attested 1383 registered 9-word replacement of each original Obx
      * allocation. Direct buildFolderGlass@147eb40 then branch to ClipRRect. */
@@ -133,5 +133,26 @@ static inline int ld_icon_bg_allapps_witness(const struct ld_preview_heap *h,uin
         }
     }
     return 0;
+}
+/* The exact outer icon branch must actually descend from the
+ * drawer category's attested TopFadeMask Element. Its ratio may be zero:
+ * the widget remains in the tree even when paint bypasses ShaderMask. */
+typedef int (*ld_icon_bg_drawer_proof_fn)(const struct ld_preview_heap *,uintptr_t,uintptr_t);
+static inline int ld_icon_bg_drawer_witness(const struct ld_preview_heap *h,uintptr_t branch,
+                                            uintptr_t outer_entry,uintptr_t drawer_entry,
+                                            ld_icon_bg_drawer_proof_fn prove){
+    if(!drawer_entry||!prove||!ld_icon_bg_closure(h,ld_preview_source_ref(h,branch,0x17),outer_entry))return 0;
+    uintptr_t el=branch;
+    for(unsigned i=0;i<256;i++){
+        uintptr_t parent=ld_preview_source_ref(h,el,7);
+        if(!parent||parent==el)return 0;
+        el=parent;
+        if(ld_preview_source_cid(h,ld_preview_source_ref(h,el,0x17))==0x2162u&&
+           prove(h,el,drawer_entry))return 1;
+    }
+    return 0;
+}
+static inline int ld_icon_bg_probe_scope(const struct ld_icon_bg_probe *p){
+    return p->allapps?1:p->drawer?2:0;
 }
 #endif
