@@ -322,7 +322,27 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
     }
 #endif
     g_tls_ws_icon_capture_sample=measuring?&sample:NULL;
+#if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
+    struct ld_drawer_parent_key_tx drawer_tx={0};
+    struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+    int drawer_private=0;
+    if(__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
+       mode==LD_GLASS_ACQUIRE_NATIVE&&filter&&a5&&w6==0&&
+       (uintptr_t)__builtin_return_address(0)==g_ld_drawer_parent_engine_base+0xc3f2a0u&&
+       !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+       draw&&draw->canvas==canvas&&draw->known&&draw->kind==LD_GLASS_KIND_SMALL_ICON&&
+       draw->icon_identity==1&&ld_icon_bg_owner_get((uintptr_t)filter)==1&&
+       !ld_preview_owner_get((uintptr_t)filter))
+        drawer_private=ld_drawer_parent_key_before(canvas,filter,(uintptr_t)a3,(uintptr_t)a4,&drawer_tx);
+#endif
     bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
+#if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
+    /* The original rate is restored even on a capture failure. If a private
+     * cache hit cannot be proven to belong to this mask/frame, discard it
+     * using native Acquire's existing result ownership path. */
+    if(drawer_private&&ld_drawer_parent_key_after(&drawer_tx,ok,a5)<0)
+        ok=g_orig_acquire_blur(canvas,filter,a2,a3,a4,a5,w6,s0);
+#endif
     g_tls_ws_icon_capture_sample=previous_sample;
     if(measuring&&clock_gettime(CLOCK_MONOTONIC,&end)==0){
         static __thread struct {unsigned n,exact,live,compose,reflect,failed;uint64_t us,max_us;} batch;

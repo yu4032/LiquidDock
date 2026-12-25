@@ -12,6 +12,7 @@
 #include "engine_1383_regions.h"
 #include "icon_exterior_clip.h"
 static uintptr_t g_ld_icon_rect_witness_base;
+static void (*g_drawer_parent_frame_cleanup)(void);
 
 struct ld_rf_hfa4 { float x,y,r,b; };
 typedef void (*ld_rf_render_target_fn)(void *, void *, void *, struct ld_rf_hfa4, unsigned, const float *);
@@ -76,7 +77,10 @@ static void ld_rf_render_target_scoped(void *context,void *target,void *list,
     scope.canvas=NULL;scope.valid=0;
     g_ld_icon_rect_witness=(!prior&&__atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE)&&
         (lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||lr==g_rf_engine_base+0xf4d2d0u))?&scope:NULL;
+    void (*cleanup)(void)=__atomic_load_n(&g_drawer_parent_frame_cleanup,__ATOMIC_ACQUIRE);
+    if(!prior&&cleanup)cleanup();
     g_rf_render_target_orig(context,target,list,rect,flag,matrix);
+    if(!prior&&cleanup)cleanup();
     g_ld_icon_rect_witness=prior;
 }
 static void ld_rf_render_target(void *context,void *target,void *list,

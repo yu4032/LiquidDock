@@ -2,7 +2,8 @@
 #define LD_ENGINE_1383_REGIONS_H
 /* Exact uploaded 1383 engine executable regions. Names describe the ABI
  * evidence each feature consumes. Hash all relevant regions before installing
- * hooks; never cache results across code patching. */
+ * hooks. A shared module-owned hook uses its exact recorded post-install
+ * digest, never a skipped/assumed region. */
 #include "engine_region_attestation.h"
 enum ld_engine_1383_feature {
     LD_ENGINE_1383_ICON_CLIP=1u<<0,
@@ -73,7 +74,38 @@ static const struct ld_engine_region ld_engine_1383_regions[]={
     {"Rasterizer::DrawToSurfacesUnsafe",0xe36e44u,0x27d4u,"74f0d3dc5068be8bacd1b18102e903954ebe2537d1a12ab53e1db98dfd83eb5e",LD_ENGINE_1383_PREVIEW_SCENE},
     {"DisplayListBuilder::saveLayer",0x7db8b4u,0xa58u,"848c534aba9b21aa28c44ad8b92dfe49f66077ccf97ed42f1b8bd4011be152fa",LD_ENGINE_1383_PREVIEW_SCENE},
 };
+/* Drawer mask provenance hooks exactly the builder also consumed by folder
+ * preview transport. Record the complete post-install digest only after the
+ * drawer installer verified the entire original body and successfully installed
+ * its known replacement. The preview verifier still hashes every byte; an
+ * unknown or later-modified hook never counts as the stock ABI. */
+static uintptr_t g_ld_drawer_builder_hook_base __attribute__((unused));
+static char g_ld_drawer_builder_hook_sha[65];
+static inline int ld_engine_1383_record_drawer_builder_hook(const struct ld_hyper_engine_info *eng){
+    if(!eng||0x7db8b4u>UINTPTR_MAX-eng->elf_base)return 0;
+    uintptr_t p=eng->elf_base+0x7db8b4u;
+    if(p<eng->text_start||p>=eng->text_end||0xa58u>eng->text_end-p)return 0;
+    struct ld_sha256 sha;unsigned char digest[32];static const char hex[]="0123456789abcdef";
+    ld_sha256_init(&sha);ld_sha256_update(&sha,(const void*)p,0xa58u);ld_sha256_final(&sha,digest);
+    for(unsigned i=0;i<32;i++){g_ld_drawer_builder_hook_sha[2*i]=hex[digest[i]>>4];g_ld_drawer_builder_hook_sha[2*i+1]=hex[digest[i]&15];}
+    g_ld_drawer_builder_hook_sha[64]=0;
+    __atomic_store_n(&g_ld_drawer_builder_hook_base,eng->elf_base,__ATOMIC_RELEASE);
+    return 1;
+}
 static inline int ld_engine_1383_match(const struct ld_hyper_engine_info *eng,unsigned feature,const char *name){
-    return ld_engine_regions_match(eng,ld_engine_1383_regions,sizeof ld_engine_1383_regions/sizeof ld_engine_1383_regions[0],feature,name);
+    unsigned seen=0;
+    for(size_t i=0;i<sizeof ld_engine_1383_regions/sizeof ld_engine_1383_regions[0];i++){
+        const struct ld_engine_region *r=&ld_engine_1383_regions[i];
+        if(!(r->features&feature))continue;
+        ++seen;
+        const char *expected=r->sha256;
+        uintptr_t builder_base=__atomic_load_n(&g_ld_drawer_builder_hook_base,__ATOMIC_ACQUIRE);
+        if(eng&&builder_base&&r->va==0x7db8b4u&&r->length==0xa58u&&builder_base==eng->elf_base)
+            expected=g_ld_drawer_builder_hook_sha;
+        if(!ld_engine_region_hash_match(eng,r->va,r->length,expected)){
+            ld_blog("%s skipped: %s ABI mismatch (+0x%lx)",name,r->name,(unsigned long)r->va);return 0;
+        }
+    }
+    return seen!=0;
 }
 #endif

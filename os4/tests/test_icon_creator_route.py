@@ -22,8 +22,13 @@ class IconCreatorRouteTest(unittest.TestCase):
         )[0]
         # Both paths used to reject non-workstation BackdropFilter creation,
         # reviving the full Element tree traversal during ordinary drawer scroll.
-        self.assertNotIn("g_ws_is_laptop_mode", bridge)
+        # The ordinary BackdropFilter branch must remain unconditional.
+        # The separate TopFadeMask branch may require ordinary drawer mode.
+        self.assertNotIn("g_ws_is_laptop_mode", bridge.split("if(ld_icon_bg_creator_needs_stock", 1)[0])
+        self.assertIn("ld_icon_bg_creator_needs_stock(&h,c->x[1])||", bridge)
+        self.assertIn("ld_drawer_mask_creator_needs_stock", bridge)
         self.assertNotIn("g_ws_is_laptop_mode", entry)
+        self.assertIn('"mov w17, #0x21dd\\n"', entry)
 
 
 if __name__ == "__main__":

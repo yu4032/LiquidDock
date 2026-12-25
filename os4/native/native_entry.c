@@ -190,6 +190,7 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "glass_filter_hook.h"
 #include "preview_lattice_bridge.h"
 #include "preview_render_owner.h"
+#include "drawer_mask_ops.h"
 #include "preview_initial_owner.h"
 #include "preview_motion_ui.h"
 #include "ws_glass_motion_ui.h"
@@ -674,6 +675,16 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_preview_lattice_install(api,&lib);
     ld_preview_owner_install(api,&lib);
     ld_preview_initial_owner_install(api,&lib);
+    if(g_home_options.glass_enabled&&g_home_options.glass_icons&&
+       !__atomic_load_n(&g_prismal_drawer_replay_query,__ATOMIC_ACQUIRE)&&
+       ld_drawer_mask_owner_install(api,&lib)){
+        struct ld_hyper_engine_info drawer_eng;
+        if(ld_hyper_engine_locate(&drawer_eng)&&ld_drawer_mask_ops_install(api,&drawer_eng)){
+            __atomic_store_n(&g_drawer_mask_after_save,ld_prismal_drawer_after_save,__ATOMIC_RELEASE);
+            __atomic_store_n(&g_drawer_mask_after_restore,ld_prismal_drawer_after_restore,__ATOMIC_RELEASE);
+            __atomic_store_n(&g_prismal_drawer_replay_query,ld_drawer_mask_replay_active,__ATOMIC_RELEASE);
+        }
+    }
     ld_preview_diag_install(api,&lib);
     ld_folder_grid_install(api,&lib,g_home_options.folder_grid_cols,g_home_options.folder_grid_rows);
     ld_folder_size_install(api,&lib,&g_home_options);
@@ -722,6 +733,14 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                                   (float)g_home_options.prismal.widget_corner,
                                   (float)g_home_options.prismal.small_folder_corner);
     ld_glass_filter_hook_install(api);
+    if(!__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
+       __atomic_load_n(&g_prismal_drawer_replay_query,__ATOMIC_ACQUIRE)&&
+       g_ld_drawer_parent_engine_base&&g_orig_canvas_savelayer&&g_orig_compose_textures&&g_orig_acquire_blur&&
+       __atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE)&&ld_rf_root_hooks_ready()&&
+       __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE)){
+        __atomic_store_n(&g_prismal_drawer_capture_ready,1,__ATOMIC_RELEASE);
+        ld_blog("drawer parent capture ready: exact mask operation + root resolve");
+    }
     ld_preview_diag_report_hooks();
     ld_he_release_debugdata_cache();
     ld_home_margins_install(api,&lib);
