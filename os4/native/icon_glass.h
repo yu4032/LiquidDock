@@ -21,6 +21,7 @@ __attribute__((used)) static int g_icon_glass_radius_installed;
 __attribute__((used)) static int g_icon_glass_container_patched;
 __attribute__((used)) static void *g_orig_icon_glass_flight;
 __attribute__((used)) static void *g_orig_icon_glass_dock_scale;
+__attribute__((used)) static void *g_orig_icon_glass_ws_dock_scale;
 __attribute__((used)) static uintptr_t g_getstream_add_rt;
 __attribute__((used)) static volatile unsigned g_icon_glass_flag_calls;
 __attribute__((used)) static volatile unsigned g_icon_glass_radius_calls;
@@ -116,10 +117,16 @@ static uint32_t g_off_owner_ctrl = 0x2bu;
 static uint32_t g_off_ctrl_info = 0x14bu;
 static uint32_t g_off_info_container = 0x47u;
 static uint32_t g_off_ctrl_rx = 0x10bu;
+static uint32_t g_off_ctrl_rx_common = 0u;
 static uint32_t g_off_rx_subject = 0x0bu;
 static uint32_t g_off_rx_val = 0x13u;
+static uint32_t g_off_getx_singl = 0u;
+static uint32_t g_off_map_data = 0x0fu;
+static uint32_t g_off_ibf_dep = 0x13u;
 
-static void ld_resolve_icon_field_offsets(uintptr_t bdi_rt, uintptr_t body_rt)
+static void ld_resolve_icon_field_offsets(uintptr_t bdi_rt, uintptr_t body_rt,
+                                          uintptr_t common_rt,
+                                          uintptr_t getx_find_rt, size_t getx_find_sz)
 {
     if (bdi_rt && executable_range(bdi_rt, 64 * sizeof(uint32_t))) {
         const uint32_t *w = (const uint32_t *)bdi_rt;
@@ -165,9 +172,86 @@ static void ld_resolve_icon_field_offsets(uintptr_t bdi_rt, uintptr_t body_rt)
             }
         }
     }
-    ld_blog("icon glass dynamic offsets: ctrl=0x%x info=0x%x container=0x%x rx=0x%x subj=0x%x val=0x%x",
+    if (common_rt && executable_range(common_rt, 32 * sizeof(uint32_t))) {
+        const uint32_t *w = (const uint32_t *)common_rt;
+        for (size_t i = 0; i + 3 < 32; i++) {
+            if ((w[i] & 0xffe0001fu) == 0xd2800011u &&
+                w[i + 1] == 0xb8716801u &&
+                w[i + 2] == 0x8b1c8021u &&
+                (w[i + 3] & 0xfc000000u) == 0x94000000u) {
+                g_off_ctrl_rx_common = (w[i] >> 5) & 0xffffu;
+                break;
+            }
+        }
+    }
+    if (getx_find_rt && getx_find_sz >= 32 * sizeof(uint32_t)) {
+        size_t n = getx_find_sz / sizeof(uint32_t);
+        if (n > 160u) n = 160u;
+        if (executable_range(getx_find_rt, n * sizeof(uint32_t))) {
+            const uint32_t *w = (const uint32_t *)getx_find_rt;
+            for (size_t j = 0; j + 1 < n; j++) {
+                if (w[j] == 0xf9403f40u && (w[j + 1] & 0xffc003ffu) == 0xf9400000u) {
+                    g_off_getx_singl = ((w[j + 1] >> 10) & 0xfffu) * 8u;
+                    size_t k_end = (j + 24u < n) ? (j + 24u) : n;
+                    for (size_t k = j + 2u; k < k_end; k++) {
+                        if ((w[k] & 0xffe00fffu) == 0xb8400002u) {
+                            g_off_map_data = (w[k] >> 12) & 0x1ffu;
+                            size_t m_end = (k + 28u < n) ? (k + 28u) : n;
+                            for (size_t m = k + 1u; m + 1 < m_end; m++) {
+                                if ((w[m] & 0xffe00fffu) == 0xf84003a1u &&
+                                    (w[m + 1] & 0xfc000000u) == 0x94000000u) {
+                                    int32_t imm26 = (int32_t)(w[m + 1] << 6) >> 6;
+                                    uintptr_t tgt = (uintptr_t)&w[m + 1] + (intptr_t)imm26 * 4;
+                                    if (executable_range(tgt, 16 * sizeof(uint32_t))) {
+                                        const uint32_t *tw = (const uint32_t *)tgt;
+                                        for (size_t t = 0; t + 2 < 16; t++) {
+                                            if ((tw[t] & 0xffe00fffu) == 0xb8400001u &&
+                                                tw[t + 1] == 0x8b1c8021u &&
+                                                tw[t + 2] == 0x6b16003fu) {
+                                                g_off_ibf_dep = (tw[t] >> 12) & 0x1ffu;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    ld_blog("icon glass dynamic offsets: ctrl=0x%x info=0x%x container=0x%x rx=0x%x rx_common=0x%x subj=0x%x val=0x%x singl=0x%x map_data=0x%x ibf_dep=0x%x",
             g_off_owner_ctrl, g_off_ctrl_info, g_off_info_container,
-            g_off_ctrl_rx, g_off_rx_subject, g_off_rx_val);
+            g_off_ctrl_rx, g_off_ctrl_rx_common, g_off_rx_subject, g_off_rx_val,
+            g_off_getx_singl, g_off_map_data, g_off_ibf_dep);
+}
+
+enum { LD_ICON_CTRL_TYPES_MAX = 8 };
+struct ld_icon_ctrl_type {
+    uint32_t ctrl_cid;
+    uint32_t info_off;
+    uint32_t rx_off;
+    uint32_t rx_cid;
+    uint32_t subj_cid;
+};
+static struct ld_icon_ctrl_type g_icon_ctrl_types[LD_ICON_CTRL_TYPES_MAX];
+
+static bool ld_icon_lookup_ctrl_type(uint32_t ctrl_cid, struct ld_icon_ctrl_type *out)
+{
+    if (ctrl_cid == 0 || ctrl_cid == UINT32_MAX) return false;
+    for (int i = 0; i < LD_ICON_CTRL_TYPES_MAX; i++) {
+        uint32_t cur = __atomic_load_n(&g_icon_ctrl_types[i].ctrl_cid, __ATOMIC_ACQUIRE);
+        if (cur == 0) break;
+        if (cur == ctrl_cid) {
+            if (out) *out = g_icon_ctrl_types[i];
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool ld_icon_is_hotseat_owner(struct ld_dart_context *c, uintptr_t owner)
@@ -177,7 +261,12 @@ static bool ld_icon_is_hotseat_owner(struct ld_dart_context *c, uintptr_t owner)
     if (!ld_read_heap(owner + g_off_owner_ctrl, &ctrl_comp, sizeof ctrl_comp)) return false;
     uintptr_t ctrl = ld_icon_decode_compressed(c, ctrl_comp);
     if (!ctrl || ctrl < 1) return false;
-    if (!ld_read_heap(ctrl + g_off_ctrl_info, &info_comp, sizeof info_comp)) return false;
+    uint32_t info_off = g_off_ctrl_info;
+    struct ld_icon_ctrl_type t;
+    if (ld_icon_lookup_ctrl_type(ld_icon_owner_class_id(ctrl), &t) && t.info_off != 0) {
+        info_off = t.info_off;
+    }
+    if (!ld_read_heap(ctrl + info_off, &info_comp, sizeof info_comp)) return false;
     uintptr_t info = ld_icon_decode_compressed(c, info_comp);
     if (!info || info < 1) return false;
     int64_t container = 0;
@@ -201,6 +290,43 @@ static inline uintptr_t ld_icon_decode_comp_raw(uint32_t value, uint64_t x22, ui
 {
     if (!(value & 1u) || value == (uint32_t)x22) return 0;
     return (uintptr_t)value + (x28 << 32);
+}
+
+static void ld_icon_learn_ctrl_type(uintptr_t ctrl, uint32_t info_off, uint32_t rx_off,
+                                    uint64_t x22, uint64_t x28)
+{
+    if (!ctrl || !(ctrl & 1u) || ctrl == (uintptr_t)x22 || !info_off || !rx_off) return;
+    uint32_t ctrl_cid = ld_icon_owner_class_id(ctrl);
+    if (ctrl_cid == 0 || ctrl_cid == UINT32_MAX) return;
+    if (ld_icon_lookup_ctrl_type(ctrl_cid, NULL)) return;
+    uint32_t rx_w = 0, subj_w = 0;
+    if (!ld_read_heap(ctrl + rx_off, &rx_w, sizeof rx_w)) return;
+    uintptr_t rx = ld_icon_decode_comp_raw(rx_w, x22, x28);
+    if (!rx) return;
+    if (!ld_read_heap(rx + g_off_rx_subject, &subj_w, sizeof subj_w)) return;
+    uintptr_t subject = ld_icon_decode_comp_raw(subj_w, x22, x28);
+    if (!subject) return;
+    uint32_t rx_cid = ld_icon_owner_class_id(rx);
+    uint32_t subj_cid = ld_icon_owner_class_id(subject);
+    if (rx_cid == 0 || rx_cid == UINT32_MAX || subj_cid == 0 || subj_cid == UINT32_MAX) return;
+    for (int i = 0; i < LD_ICON_CTRL_TYPES_MAX; i++) {
+        uint32_t cur = __atomic_load_n(&g_icon_ctrl_types[i].ctrl_cid, __ATOMIC_ACQUIRE);
+        if (cur == ctrl_cid) return;
+        if (cur == 0) {
+            g_icon_ctrl_types[i].info_off = info_off;
+            g_icon_ctrl_types[i].rx_off = rx_off;
+            g_icon_ctrl_types[i].rx_cid = rx_cid;
+            g_icon_ctrl_types[i].subj_cid = subj_cid;
+            uint32_t expected = 0;
+            if (__atomic_compare_exchange_n(&g_icon_ctrl_types[i].ctrl_cid, &expected, ctrl_cid,
+                                            false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+                ld_blog("icon glass learned ctrl cid=%u info=0x%x rx=0x%x rx_cid=%u subj_cid=%u (slot=%d)",
+                        ctrl_cid, info_off, rx_off, rx_cid, subj_cid, i);
+                return;
+            }
+            if (__atomic_load_n(&g_icon_ctrl_types[i].ctrl_cid, __ATOMIC_ACQUIRE) == ctrl_cid) return;
+        }
+    }
 }
 
 static void ld_icon_cache_rx_into(struct ld_hotseat_rx_entry *table, int max_n,
@@ -228,6 +354,7 @@ static void ld_icon_cache_rx_into(struct ld_hotseat_rx_entry *table, int max_n,
 static void ld_icon_cache_rx_from_ctrl_raw(uintptr_t ctrl, uint64_t x22, uint64_t x28, bool is_hotseat)
 {
     if (!ctrl || !(ctrl & 1u) || ctrl == (uintptr_t)x22) return;
+    ld_icon_learn_ctrl_type(ctrl, g_off_ctrl_info, g_off_ctrl_rx, x22, x28);
     uint32_t rx_w = 0, subj_w = 0;
     if (!ld_read_heap(ctrl + g_off_ctrl_rx, &rx_w, sizeof rx_w)) return;
     uintptr_t rx = ld_icon_decode_comp_raw(rx_w, x22, x28);
@@ -245,20 +372,65 @@ static void ld_icon_cache_rx_from_ctrl_raw(uintptr_t ctrl, uint64_t x22, uint64_
     }
 }
 
+static void ld_icon_observe_ctrl_raw(uintptr_t ctrl, uint32_t info_off,
+                                     uint64_t x22, uint64_t x28, bool is_hotseat)
+{
+    if (!ctrl || !(ctrl & 1u) || ctrl == (uintptr_t)x22) return;
+    uint32_t rx_off = (info_off == g_off_ctrl_info) ? g_off_ctrl_rx : g_off_ctrl_rx_common;
+    if (rx_off != 0) {
+        ld_icon_learn_ctrl_type(ctrl, info_off, rx_off, x22, x28);
+    }
+    if (info_off == g_off_ctrl_info) {
+        ld_icon_cache_rx_from_ctrl_raw(ctrl, x22, x28, is_hotseat);
+    }
+}
+
 static void ld_hotseat_cache_rx(struct ld_dart_context *c, uintptr_t owner)
 {
     if (!c || !owner) return;
     bool is_hotseat = ld_icon_is_hotseat_owner(c, owner);
     uintptr_t ctrl = ld_heap_pointer(c, owner, g_off_owner_ctrl);
-    ld_icon_cache_rx_from_ctrl_raw(ctrl, c->x[22], c->x[28], is_hotseat);
+    uint32_t info_off = g_off_ctrl_info;
+    struct ld_icon_ctrl_type t;
+    if (ctrl && ld_icon_lookup_ctrl_type(ld_icon_owner_class_id(ctrl), &t) && t.info_off != 0) {
+        info_off = t.info_off;
+    }
+    ld_icon_observe_ctrl_raw(ctrl, info_off, c->x[22], c->x[28], is_hotseat);
 }
 
 static volatile uint32_t g_dock_size_dirty __attribute__((used));
 
+static inline void ld_icon_mark_refresh_needed(uint32_t ticks)
+{
+    uint32_t cur = __atomic_load_n(&g_dock_size_dirty, __ATOMIC_RELAXED);
+    while (cur < ticks) {
+        if (__atomic_compare_exchange_n(&g_dock_size_dirty, &cur, ticks,
+                                        false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+            return;
+        }
+    }
+}
+
+static inline void ld_icon_consume_refresh_tick(void)
+{
+    uint32_t cur = __atomic_load_n(&g_dock_size_dirty, __ATOMIC_RELAXED);
+    while (cur > 0u) {
+        if (__atomic_compare_exchange_n(&g_dock_size_dirty, &cur, cur - 1u,
+                                        false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return;
+        }
+    }
+}
+
+static volatile uint32_t g_icon_refresh_busy __attribute__((used));
+static uintptr_t g_icon_refresh_saved_c_sp __attribute__((used));
+static uint8_t g_icon_refresh_cstack[16384] __attribute__((aligned(16), used));
+
 /* regs layout: [0]=x29, [1]=x30(ret_pc), [2]=x27, [3]=x28, [4]=x25, [5]=x26,
- *              [6]=x23, [7]=x24, [8]=x21, [9]=x22, [10]=x19, [11]=x20, [12]=x14, [13]=x15 */
-static void ld_call_dart_2_gc_safe(uintptr_t fn, uintptr_t arg1, uintptr_t arg2,
-                                   const uint64_t *regs)
+ *              [6]=x23, [7]=x24, [8]=x21, [9]=x22, [10]=x19, [11]=x20,
+ *              [12]=x14, [13]=x15, [14]=orig_CSP */
+__attribute__((noinline)) static void ld_call_dart_2_gc_safe(
+    uintptr_t fn, uintptr_t arg1, uintptr_t arg2, const uint64_t *regs)
 {
     if (!fn || !arg1 || !arg2 || !regs) return;
     volatile uint64_t args[4] = { fn, arg1, arg2, (uint64_t)(uintptr_t)regs };
@@ -274,6 +446,9 @@ static void ld_call_dart_2_gc_safe(uintptr_t fn, uintptr_t arg1, uintptr_t arg2,
         "stp d10, d11, [sp, #-16]!\n"
         "stp d12, d13, [sp, #-16]!\n"
         "stp d14, d15, [sp, #-16]!\n"
+        "mov x12, sp\n"
+        "adrp x13, g_icon_refresh_saved_c_sp\n"
+        "str x12, [x13, :lo12:g_icon_refresh_saved_c_sp]\n"
         "ldr x10, [%[a], #24]\n"
         "ldp x29, x11, [x10, #0]\n"
         "ldp x27, x28, [x10, #16]\n"
@@ -281,13 +456,18 @@ static void ld_call_dart_2_gc_safe(uintptr_t fn, uintptr_t arg1, uintptr_t arg2,
         "ldp x23, x24, [x10, #48]\n"
         "ldp x21, x22, [x10, #64]\n"
         "ldp x19, x20, [x10, #80]\n"
-        "ldr x15, [x10, #104]\n"
+        "ldp x14, x15, [x10, #96]\n"
+        "ldr x12, [x10, #112]\n"
+        "mov sp, x12\n"
         "stp x29, x11, [x15, #-16]!\n"
         "mov x29, x15\n"
         "ldr x16, [%[a], #0]\n"
         "ldp x1,  x2,  [%[a], #8]\n"
         "blr x16\n"
         "ldp x29, x11, [x15], #16\n"
+        "adrp x13, g_icon_refresh_saved_c_sp\n"
+        "ldr x12, [x13, :lo12:g_icon_refresh_saved_c_sp]\n"
+        "mov sp, x12\n"
         "ldp d14, d15, [sp], #16\n"
         "ldp d12, d13, [sp], #16\n"
         "ldp d10, d11, [sp], #16\n"
@@ -330,24 +510,130 @@ static int ld_icon_refresh_rx_table(struct ld_hotseat_rx_entry *table, int max_n
     return refreshed;
 }
 
+static bool ld_icon_read_singl_data(uintptr_t x26, uint64_t x22, uint64_t x28,
+                                    uintptr_t *out_data, int32_t *out_len)
+{
+    if (x26 <= 4096u || !g_off_getx_singl || !g_off_map_data) return false;
+    uintptr_t field_table = 0;
+    if (!ld_read_heap(x26 + 0x78u, &field_table, sizeof field_table) || field_table <= 4096u) {
+        return false;
+    }
+    uintptr_t singl_map = 0;
+    if (!ld_read_heap(field_table + g_off_getx_singl, &singl_map, sizeof singl_map)) return false;
+    if ((singl_map & 7u) != 1u || singl_map <= 4096u || singl_map == (uintptr_t)x22) return false;
+    uint32_t data_w = 0;
+    if (!ld_read_heap(singl_map + g_off_map_data, &data_w, sizeof data_w)) return false;
+    uintptr_t data = ld_icon_decode_comp_raw(data_w, x22, x28);
+    if ((data & 7u) != 1u || data <= 4096u) return false;
+    uint32_t raw_len = 0;
+    if (!ld_read_heap(data + 0x0bu, &raw_len, sizeof raw_len)) return false;
+    if (raw_len & 1u) return false;
+    int32_t len = (int32_t)raw_len >> 1;
+    if (len < 2 || len > 16384 || (len & 1) != 0) return false;
+    *out_data = data;
+    *out_len = len;
+    return true;
+}
+
+static void ld_icon_refresh_from_getx_singl(struct ld_dart_context *fake_c,
+                                            const uint64_t *regs,
+                                            int *hot_out, int *ws_out)
+{
+    *hot_out = 0;
+    *ws_out = 0;
+    if (!g_off_getx_singl || !g_off_map_data || !g_off_ibf_dep) return;
+    if (__atomic_load_n(&g_icon_ctrl_types[0].ctrl_cid, __ATOMIC_ACQUIRE) == 0) return;
+
+    uint64_t x22 = fake_c->x[22];
+    uint64_t x26 = fake_c->x[26];
+    uint64_t x28 = fake_c->x[28];
+    uintptr_t data = 0;
+    int32_t len = 0;
+    if (!ld_icon_read_singl_data((uintptr_t)x26, x22, x28, &data, &len)) return;
+
+    int hot_n = 0, ws_n = 0, refreshed = 0;
+    for (int32_t idx = 1; idx < len && refreshed < 512; idx += 2) {
+        /* Re-read data/len from the GC root every iteration so moving/compacting GC
+         * triggered inside GetStream.add cannot leave a stale heap pointer. */
+        if (!ld_icon_read_singl_data((uintptr_t)x26, x22, x28, &data, &len)) break;
+        if (idx >= len) break;
+
+        uint32_t ibf_w = 0;
+        if (!ld_read_heap(data + 0x0fu + (uintptr_t)idx * 4u, &ibf_w, sizeof ibf_w)) continue;
+        uintptr_t ibf = ld_icon_decode_comp_raw(ibf_w, x22, x28);
+        if ((ibf & 7u) != 1u || ibf <= 4096u) continue;
+
+        uint32_t ctrl_w = 0;
+        if (!ld_read_heap(ibf + g_off_ibf_dep, &ctrl_w, sizeof ctrl_w)) continue;
+        uintptr_t ctrl = ld_icon_decode_comp_raw(ctrl_w, x22, x28);
+        if ((ctrl & 7u) != 1u || ctrl <= 4096u) continue;
+
+        struct ld_icon_ctrl_type t;
+        if (!ld_icon_lookup_ctrl_type(ld_icon_owner_class_id(ctrl), &t)) continue;
+
+        uint32_t rx_w = 0;
+        if (!ld_read_heap(ctrl + t.rx_off, &rx_w, sizeof rx_w)) continue;
+        uintptr_t rx = ld_icon_decode_comp_raw(rx_w, x22, x28);
+        if ((rx & 7u) != 1u || ld_icon_owner_class_id(rx) != t.rx_cid) continue;
+
+        uint32_t subj_w = 0;
+        if (!ld_read_heap(rx + g_off_rx_subject, &subj_w, sizeof subj_w)) continue;
+        uintptr_t subject = ld_icon_decode_comp_raw(subj_w, x22, x28);
+        if ((subject & 7u) != 1u || ld_icon_owner_class_id(subject) != t.subj_cid) continue;
+
+        uint32_t val_w = 0;
+        if (!ld_read_heap(rx + g_off_rx_val, &val_w, sizeof val_w)) continue;
+        if (val_w == (uint32_t)x22) continue;
+        uintptr_t val = (val_w & 1u)
+            ? ((uintptr_t)val_w + (x28 << 32))
+            : (uintptr_t)(intptr_t)(int32_t)val_w;
+
+        bool is_hotseat = false;
+        uint32_t info_w = 0;
+        if (ld_read_heap(ctrl + t.info_off, &info_w, sizeof info_w)) {
+            uintptr_t info = ld_icon_decode_comp_raw(info_w, x22, x28);
+            int64_t container = 0;
+            if (info && ld_read_heap(info + g_off_info_container, &container, sizeof container)) {
+                is_hotseat = (container == -101 || container == -102 || container == -103 ||
+                              container == -105 || container == -106);
+            }
+        }
+
+        ld_call_dart_2_gc_safe(g_getstream_add_rt, subject, val, regs);
+        if (is_hotseat) hot_n++;
+        else ws_n++;
+        refreshed++;
+    }
+    *hot_out = hot_n;
+    *ws_out = ws_n;
+}
+
 __attribute__((used)) static void ld_icon_refresh_cached_rx_from_regs(const uint64_t *regs)
 {
     if (!g_getstream_add_rt || !regs) return;
     static __thread int in_refresh;
     if (in_refresh) return;
+    ld_icon_consume_refresh_tick();
     in_refresh = 1;
     struct ld_dart_context fake_c = {0};
     fake_c.x[22] = regs[9];
     fake_c.x[26] = regs[5];
     fake_c.x[27] = regs[2];
     fake_c.x[28] = regs[3];
-    int hot_n = ld_icon_refresh_rx_table(g_hotseat_rx_cache, LD_HOTSEAT_RX_MAX, &fake_c, regs);
-    int ws_n = ld_icon_refresh_rx_table(g_ws_rx_cache, LD_WS_RX_MAX, &fake_c, regs);
+    int hot_n = 0, ws_n = 0;
+    const char *via = "singl";
+    ld_icon_refresh_from_getx_singl(&fake_c, regs, &hot_n, &ws_n);
+    if (hot_n + ws_n == 0) {
+        via = "cache";
+        hot_n = ld_icon_refresh_rx_table(g_hotseat_rx_cache, LD_HOTSEAT_RX_MAX, &fake_c, regs);
+        ws_n = ld_icon_refresh_rx_table(g_ws_rx_cache, LD_WS_RX_MAX, &fake_c, regs);
+    }
     in_refresh = 0;
     if (hot_n > 0 || ws_n > 0) {
         static unsigned logs;
-        if (logs++ < 16u) {
-            ld_blog("icon glass refreshed %d hotseat + %d workspace cached rx listeners", hot_n, ws_n);
+        if (logs++ < 32u) {
+            ld_blog("icon glass refreshed %d hotseat + %d workspace rx listeners (via=%s, dock_dim=%.2f)",
+                    hot_n, ws_n, via, ld_icon_get_dock_size());
         }
     }
 }
@@ -362,7 +648,21 @@ __attribute__((naked, used)) static void repl_icon_glass_begin_frame(void)
         "add  x17, x17, :lo12:g_dock_size_dirty\n"
         "ldar w16, [x17]\n"
         "cbz  w16, 1f\n"
-        "stlr wzr, [x17]\n"
+        "str  x0, [x15, #-8]!\n"
+        "adrp x17, g_icon_refresh_busy\n"
+        "add  x17, x17, :lo12:g_icon_refresh_busy\n"
+        "2:\n"
+        "ldaxr w0, [x17]\n"
+        "cbnz  w0, 3f\n"
+        "mov   w16, #1\n"
+        "stlxr w0, w16, [x17]\n"
+        "cbnz  w0, 2b\n"
+        "ldr  x0, [x15], #8\n"
+        "mov  x16, sp\n"
+        "adrp x17, g_icon_refresh_cstack\n"
+        "add  x17, x17, :lo12:g_icon_refresh_cstack\n"
+        "add  x17, x17, #16384\n"
+        "mov  sp, x17\n"
         "stp x0,  x1,  [sp, #-16]!\n"
         "stp x2,  x3,  [sp, #-16]!\n"
         "stp x4,  x5,  [sp, #-16]!\n"
@@ -371,6 +671,7 @@ __attribute__((naked, used)) static void repl_icon_glass_begin_frame(void)
         "stp q2,  q3,  [sp, #-32]!\n"
         "stp q4,  q5,  [sp, #-32]!\n"
         "stp q6,  q7,  [sp, #-32]!\n"
+        "stp x16, xzr, [sp, #-16]!\n"
         "stp x14, x15, [sp, #-16]!\n"
         "stp x19, x20, [sp, #-16]!\n"
         "stp x21, x22, [sp, #-16]!\n"
@@ -387,6 +688,7 @@ __attribute__((naked, used)) static void repl_icon_glass_begin_frame(void)
         "ldp x21, x22, [sp], #16\n"
         "ldp x19, x20, [sp], #16\n"
         "ldp x14, x15, [sp], #16\n"
+        "ldp x16, x17, [sp], #16\n"
         "ldp q6,  q7,  [sp], #32\n"
         "ldp q4,  q5,  [sp], #32\n"
         "ldp q2,  q3,  [sp], #32\n"
@@ -395,6 +697,14 @@ __attribute__((naked, used)) static void repl_icon_glass_begin_frame(void)
         "ldp x4,  x5,  [sp], #16\n"
         "ldp x2,  x3,  [sp], #16\n"
         "ldp x0,  x1,  [sp], #16\n"
+        "mov sp, x16\n"
+        "adrp x17, g_icon_refresh_busy\n"
+        "add  x17, x17, :lo12:g_icon_refresh_busy\n"
+        "stlr wzr, [x17]\n"
+        "b   1f\n"
+        "3:\n"
+        "clrex\n"
+        "ldr  x0, [x15], #8\n"
         "1:\n"
         "adrp x16, g_orig_icon_glass_begin_frame\n"
         "ldr  x16, [x16, :lo12:g_orig_icon_glass_begin_frame]\n"
@@ -415,7 +725,21 @@ __attribute__((naked, used)) static void repl_icon_glass_draw_frame(void)
         "add  x17, x17, :lo12:g_dock_size_dirty\n"
         "ldar w16, [x17]\n"
         "cbz  w16, 1f\n"
-        "stlr wzr, [x17]\n"
+        "str  x0, [x15, #-8]!\n"
+        "adrp x17, g_icon_refresh_busy\n"
+        "add  x17, x17, :lo12:g_icon_refresh_busy\n"
+        "2:\n"
+        "ldaxr w0, [x17]\n"
+        "cbnz  w0, 3f\n"
+        "mov   w16, #1\n"
+        "stlxr w0, w16, [x17]\n"
+        "cbnz  w0, 2b\n"
+        "ldr  x0, [x15], #8\n"
+        "mov  x16, sp\n"
+        "adrp x17, g_icon_refresh_cstack\n"
+        "add  x17, x17, :lo12:g_icon_refresh_cstack\n"
+        "add  x17, x17, #16384\n"
+        "mov  sp, x17\n"
         "stp x0,  x1,  [sp, #-16]!\n"
         "stp x2,  x3,  [sp, #-16]!\n"
         "stp x4,  x5,  [sp, #-16]!\n"
@@ -424,6 +748,7 @@ __attribute__((naked, used)) static void repl_icon_glass_draw_frame(void)
         "stp q2,  q3,  [sp, #-32]!\n"
         "stp q4,  q5,  [sp, #-32]!\n"
         "stp q6,  q7,  [sp, #-32]!\n"
+        "stp x16, xzr, [sp, #-16]!\n"
         "stp x14, x15, [sp, #-16]!\n"
         "stp x19, x20, [sp, #-16]!\n"
         "stp x21, x22, [sp, #-16]!\n"
@@ -440,6 +765,7 @@ __attribute__((naked, used)) static void repl_icon_glass_draw_frame(void)
         "ldp x21, x22, [sp], #16\n"
         "ldp x19, x20, [sp], #16\n"
         "ldp x14, x15, [sp], #16\n"
+        "ldp x16, x17, [sp], #16\n"
         "ldp q6,  q7,  [sp], #32\n"
         "ldp q4,  q5,  [sp], #32\n"
         "ldp q2,  q3,  [sp], #32\n"
@@ -448,6 +774,14 @@ __attribute__((naked, used)) static void repl_icon_glass_draw_frame(void)
         "ldp x4,  x5,  [sp], #16\n"
         "ldp x2,  x3,  [sp], #16\n"
         "ldp x0,  x1,  [sp], #16\n"
+        "mov sp, x16\n"
+        "adrp x17, g_icon_refresh_busy\n"
+        "add  x17, x17, :lo12:g_icon_refresh_busy\n"
+        "stlr wzr, [x17]\n"
+        "b   1f\n"
+        "3:\n"
+        "clrex\n"
+        "ldr  x0, [x15], #8\n"
         "1:\n"
         "ret\n"
     );
@@ -463,8 +797,8 @@ __attribute__((used)) static void ld_icon_record_dock_size(struct ld_dart_contex
      * corrupting callee-saved registers and retained Rx heap pointers. */
     double prev = ld_icon_get_dock_size();
     ld_icon_store_dock_size(d);
-    if (fabs(d - prev) > 0.25) {
-        __atomic_store_n(&g_dock_size_dirty, 1u, __ATOMIC_RELEASE);
+    if (fabs(d - prev) > 0.15) {
+        ld_icon_mark_refresh_needed(1u);
     }
 }
 
@@ -600,7 +934,7 @@ __attribute__((used)) static void ld_icon_adjust_native_size(struct ld_dart_cont
     double cur_dim = (width < height) ? width : height;
     if (ld_icon_lookup_size(owner, &prev_dim, &prev_scale) &&
         prev_dim > 1.0 && cur_dim > 1.0 && fabs(cur_dim - prev_dim) > 0.25) {
-        __atomic_store_n(&g_dock_size_dirty, 1u, __ATOMIC_RELEASE);
+        ld_icon_mark_refresh_needed(1u);
     }
     ld_icon_cache_size(owner, width, height, min_s);
 }
@@ -701,5 +1035,6 @@ LD_DART_OBSERVER(repl_icon_glass_radius_b,ld_icon_adjust_radius_b,g_orig_icon_gl
 LD_DART_OBSERVER(repl_icon_glass_bdi,ld_icon_observe_owner,g_orig_icon_glass_bdi)
 LD_DART_OBSERVER(repl_icon_glass_wrap,ld_icon_observe_owner,g_orig_icon_glass_wrap)
 LD_DART_OBSERVER(repl_icon_glass_dock_scale,ld_icon_record_dock_size,g_orig_icon_glass_dock_scale)
+LD_DART_OBSERVER(repl_icon_glass_ws_dock_scale,ld_icon_record_dock_size,g_orig_icon_glass_ws_dock_scale)
 
 #endif

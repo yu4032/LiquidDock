@@ -387,7 +387,16 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
     }
 
     if(!g_icon_glass_installed) {
-        ld_resolve_icon_field_offsets(bdi_rt, body_rt);
+        uintptr_t getx_find_rt = 0;
+        size_t getx_find_sz = 0;
+        if (g_home_options.getx_find_target_present &&
+            g_home_options.getx_find_vaddr &&
+            g_home_options.getx_find_size >= 32u * sizeof(uint32_t) &&
+            ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.getx_find_vaddr, &getx_find_rt) &&
+            executable_range(getx_find_rt, g_home_options.getx_find_size)) {
+            getx_find_sz = g_home_options.getx_find_size;
+        }
+        ld_resolve_icon_field_offsets(bdi_rt, body_rt, common_rt, getx_find_rt, getx_find_sz);
         uintptr_t flag_site = ld_icon_find_body_flag_site(body_rt);
         uintptr_t size_site = ld_icon_find_body_size_site(body_rt);
         if (!flag_site || !size_site) {
@@ -464,9 +473,55 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
                 void *backup = NULL;
                 if(api->hook((void *)(dock_scale_rt + 0x08u), (void *)repl_icon_glass_dock_scale, &backup) == 0 && backup) {
                     g_orig_icon_glass_dock_scale = backup;
+                    pin_installed_hook(dock_scale_rt + 0x08u);
                     ld_blog("icon glass dock scale observer installed at %p (vaddr 0x%lx) gs=%p",
                             (void *)(dock_scale_rt + 0x08u), (unsigned long)(dock_scale_rt + 0x08u - lib->elf_base),
                             (void *)g_getstream_add_rt);
+                }
+            }
+        }
+        if (!g_orig_icon_glass_ws_dock_scale &&
+            g_home_options.ws_dock_scale_target_present &&
+            g_home_options.ws_dock_scale_vaddr &&
+            g_home_options.ws_dock_scale_size >= 16u &&
+            g_home_options.dock_icon_size_target_present) {
+            uintptr_t calc_rt = 0;
+            for (size_t i = 1; i < g_home_options.dock_icon_size_target_count && i < 12u; i++) {
+                uintptr_t fn = 0;
+                size_t fsz = g_home_options.dock_icon_size_size[i];
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.dock_icon_size_vaddr[i], &fn) &&
+                    ld_decode_calc_scaled_prologue(fn, fsz)) {
+                    calc_rt = fn;
+                    break;
+                }
+            }
+            uintptr_t ws_rt = 0;
+            if (calc_rt &&
+                ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.ws_dock_scale_vaddr, &ws_rt)) {
+                size_t scan_bytes = g_home_options.ws_dock_scale_size + 0x180u;
+                if (executable_range(ws_rt, scan_bytes)) {
+                    const uint32_t *w = (const uint32_t *)ws_rt;
+                    size_t nwords = scan_bytes / sizeof(uint32_t);
+                    for (size_t j = 0; j + 1 < nwords; j++) {
+                        if ((w[j] & 0xfc000000u) != 0x94000000u) continue;
+                        int32_t imm26 = (int32_t)(w[j] << 6) >> 6;
+                        uintptr_t bl_pc = (uintptr_t)&w[j];
+                        uintptr_t tgt = bl_pc + (intptr_t)imm26 * 4;
+                        if (tgt == calc_rt) {
+                            uintptr_t site = bl_pc + 4u;
+                            if (ld_pin_code_pages_soft(site, 16)) {
+                                void *backup = NULL;
+                                if (api->hook((void *)site, (void *)repl_icon_glass_ws_dock_scale, &backup) == 0 && backup) {
+                                    g_orig_icon_glass_ws_dock_scale = backup;
+                                    pin_installed_hook(site);
+                                    ld_blog("icon glass ws dock scale observer installed at %p (vaddr 0x%lx, +0x%zx)",
+                                            (void *)site, (unsigned long)(site - lib->elf_base),
+                                            (size_t)(site - ws_rt));
+                                }
+                            }
+                            break;
+                        }
+                    }
                 }
             }
         }

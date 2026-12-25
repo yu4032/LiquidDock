@@ -189,7 +189,7 @@ __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context 
 #ifdef LD_ICON_GLASS_H
     if (direction >= 0 && direction <= 1 && prev_dir >= 0 && prev_dir != direction &&
         g_icon_glass_radius_installed) {
-        __atomic_store_n(&g_dock_size_dirty, 1u, __ATOMIC_RELEASE);
+        ld_icon_mark_refresh_needed(2u);
     }
 #endif
     int square=g_grid_cols>0 && g_grid_cols==g_grid_rows,changed_square=0;

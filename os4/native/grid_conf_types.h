@@ -321,6 +321,12 @@ struct ld_grid_conf {
     int draw_frame_target_present;
     uint64_t draw_frame_vaddr;
     size_t draw_frame_size;
+    int getx_find_target_present;
+    uint64_t getx_find_vaddr;
+    size_t getx_find_size;
+    int ws_dock_scale_target_present;
+    uint64_t ws_dock_scale_vaddr;
+    size_t ws_dock_scale_size;
     int glass_scope_targets_present;
     uint64_t glass_scope_vaddr[5];
     size_t glass_scope_size[5];

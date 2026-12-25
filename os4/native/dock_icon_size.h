@@ -206,9 +206,10 @@ __attribute__((used)) static void ld_pre_sc_dim_site(struct ld_ws_ctx *c, size_t
     int64_t container = 0;
     if (!ld_sc_read_container(c, g_ws_sc_info_off[idx], g_ws_sc_cont_off[idx], &container)) return;
 #ifdef LD_ICON_GLASS_H
-    if (g_icon_glass_radius_installed && g_ws_sc_info_off[idx] == g_off_ctrl_info) {
-        ld_icon_cache_rx_from_ctrl_raw((uintptr_t)c->x[1], c->x[22], c->x[28],
-                                       ld_sc_dim_is_dock_container(container) != 0);
+    if (g_icon_glass_radius_installed) {
+        ld_icon_observe_ctrl_raw((uintptr_t)c->x[1], g_ws_sc_info_off[idx],
+                                 c->x[22], c->x[28],
+                                 ld_sc_dim_is_dock_container(container) != 0);
     }
 #endif
     g_sc_dim_cont[slot] = container;
@@ -257,9 +258,10 @@ __attribute__((used)) static void ld_pre_sc_vsync_site(struct ld_ws_ctx *c, size
     if (!ld_sc_read_container(c, g_ws_sc_vsync_info_off[idx],
                               g_ws_sc_vsync_cont_off[idx], &container)) return;
 #ifdef LD_ICON_GLASS_H
-    if (g_icon_glass_radius_installed && g_ws_sc_vsync_info_off[idx] == g_off_ctrl_info) {
-        ld_icon_cache_rx_from_ctrl_raw((uintptr_t)c->x[1], c->x[22], c->x[28],
-                                       ld_sc_dim_is_dock_container(container) != 0);
+    if (g_icon_glass_radius_installed) {
+        ld_icon_observe_ctrl_raw((uintptr_t)c->x[1], g_ws_sc_vsync_info_off[idx],
+                                 c->x[22], c->x[28],
+                                 ld_sc_dim_is_dock_container(container) != 0);
     }
 #endif
     if (!__atomic_load_n(&g_sc_dim_active, __ATOMIC_ACQUIRE)) return;
