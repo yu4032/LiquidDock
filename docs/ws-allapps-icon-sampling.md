@@ -148,3 +148,14 @@ and FindGlassFilter. Unknown/unmatched inputs use the stock path. No glass
 quality or downsample setting is changed, and normal draws automatically
 resume when the live animation witness clears. Real device frame timing and
 the final visible scene still require verification.
+
+## Configurable pause
+
+After CI285 improved performance on the device, expose the same AllApps
+animation pause under the icon-glass page, enabled by default, with live
+configuration. The preference is `liquid_os4_ws_allapps_pause_glass`;
+native `prismal_ws_allapps_pause_glass` defaults to one when absent from
+older configs. Disabling immediately inhibits both the motion observer's
+heap reads and the native glass bypass; no hook is removed/reinstalled.
+The setting is independent of sampling/downsample and retains CI285's
+workstation AllApps scope (entry, exit and paging).

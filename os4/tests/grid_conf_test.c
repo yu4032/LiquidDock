@@ -187,7 +187,18 @@ int main(void)
         !glass.prismal.icon_downsample) {
         puts("FAIL: sampling toggle and stored scale not independent"); return 1;
     }
+    const char *ws_pause_legacy = "glass_enabled=1\nend=1\n";
+    if (!ld_grid_conf_parse(ws_pause_legacy,strlen(ws_pause_legacy),&glass) ||
+        !glass.prismal.ws_allapps_pause_glass) {
+        puts("FAIL: missing AllApps pause option must preserve current default"); return 1;
+    }
+    const char *ws_pause_off = "glass_enabled=1\nprismal_ws_allapps_pause_glass=0\nend=1\n";
+    if (!ld_grid_conf_parse(ws_pause_off,strlen(ws_pause_off),&glass) ||
+        glass.prismal.ws_allapps_pause_glass) {
+        puts("FAIL: configured AllApps pause off ignored"); return 1;
+    }
     const char *bad_prismal[] = {
+        "prismal_ws_allapps_pause_glass=2\nend=1\n",
         "prismal_stationary_sampling_scale=0.24\nend=1\n",
         "prismal_stationary_sampling_scale=1.01\nend=1\n",
         "prismal_stationary_sampling_scale=nan\nend=1\n",

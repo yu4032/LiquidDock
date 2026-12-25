@@ -9,6 +9,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Os4GlassConfigTest {
+    @Test fun allAppsPauseGlassIsWatchedAndSerializedWithEnabledDefault() {
+        val key = ConfigSchema.Glass.OS4_WS_ALLAPPS_PAUSE_GLASS
+        val base = mapOf<String, Any>(ConfigSchema.Glass.ENABLED.name() to true)
+        assertTrue(key.uiDefault())
+        assertTrue(Os4MainScreenOptions.watchedKeys.contains(key.name()))
+        // Absent preferences are intentionally omitted; the native default is enabled.
+        assertFalse(Os4MainScreenOptions.fromPreferences(base)!!.contains("prismal_ws_allapps_pause_glass="))
+        assertTrue(Os4MainScreenOptions.fromPreferences(base + (key.name() to true))!!
+            .contains("prismal_ws_allapps_pause_glass=1\n"))
+        assertTrue(Os4MainScreenOptions.fromPreferences(base + (key.name() to false))!!
+            .contains("prismal_ws_allapps_pause_glass=0\n"))
+    }
+
     @Test fun componentEdgeFieldsPublishOnlyToChosenScopeAndResetInherits() {
         val base = mapOf<String, Any>(
             ConfigSchema.Glass.ENABLED.name() to true,

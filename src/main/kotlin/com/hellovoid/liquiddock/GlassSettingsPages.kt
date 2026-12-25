@@ -386,6 +386,14 @@ internal fun GlassIconsPage(
                     ModernListDivider()
                     BooleanSetting(
                         prefs,
+                        ConfigSchema.Glass.OS4_WS_ALLAPPS_PAUSE_GLASS,
+                        "AllApps 页面动画暂停玻璃",
+                        "工作台打开应用列表（AllApps）时，进出与翻页动画期间暂停图标玻璃，动画结束恢复；不影响普通桌面。实时生效。",
+                        masterEnabled && liquidEnabled && iconGlass,
+                    )
+                    ModernListDivider()
+                    BooleanSetting(
+                        prefs,
                         ConfigSchema.Glass.OS4_ICON_RETURN_FADE,
                         "图标返回渐显",
                         "退出应用返回桌面时为 1×1 图标玻璃添加渐显过渡（实验性，默认关闭以避免无关动画误触发）；实时生效。",

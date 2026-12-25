@@ -147,6 +147,7 @@ static inline const struct ld_prismal_conf_entry *ld_prismal_conf_table(size_t *
         {"prismal_backlit_softness", offsetof(struct ld_prismal_options, backlit_softness), 0, 0.05, 2.0},
         {"prismal_disable_stationary_downsample", offsetof(struct ld_prismal_options, disable_stationary_downsample), 1, 0, 1},
         {"prismal_icon_downsample", offsetof(struct ld_prismal_options, icon_downsample), 1, 0, 1},
+        {"prismal_ws_allapps_pause_glass", offsetof(struct ld_prismal_options, ws_allapps_pause_glass), 1, 0, 1},
         {"prismal_icon_fixed_wallpaper", offsetof(struct ld_prismal_options, icon_fixed_wallpaper), 1, 0, 1},
         {"prismal_widget_corner", offsetof(struct ld_prismal_options, widget_corner), 0, 0.0, 128.0},
         {"prismal_small_folder_corner", offsetof(struct ld_prismal_options, small_folder_corner), 0, 0.0, 128.0},

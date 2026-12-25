@@ -25,6 +25,7 @@
 #include "bootlog.h"
 #include "grid_conf.h"
 #include "glass_sampling_policy.h"
+#include "ws_glass_motion.h"
 #include "prismal_blur_resolve.h"
 #include "preview_style.h"
 #include "icon_exterior_clip.h"
@@ -658,6 +659,7 @@ static void ld_prismal_publish_opts_locked(const struct ld_prismal_options *src,
     for (int s = 0; s < LD_GLASS_SCOPE_COUNT; ++s)
         ld_prismal_bake_ubo(&g_prismal_published.scope[s], scopes ? &scopes[s] : src, d);
     ld_rf_live_update(g_prismal_published.scope[LD_GLASS_SCOPE_ICON].icon_return_fade);
+    ld_ws_glass_pause_publish(src->ws_allapps_pause_glass);
     __atomic_add_fetch(&g_prismal_generation, UINT64_C(1), __ATOMIC_RELEASE);
 }
 

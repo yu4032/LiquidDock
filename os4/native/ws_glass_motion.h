@@ -14,5 +14,13 @@ static inline int ld_ws_glass_page_moving(double pixels,double viewport,double f
     return fabs(offset-nearbyint(offset/step)*step)>.05;
 }
 static unsigned g_ws_glass_motion __attribute__((unused));
+static int g_ws_allapps_pause_glass __attribute__((unused))=1;
+static inline int ld_ws_glass_pause_enabled(void){
+    return __atomic_load_n(&g_ws_allapps_pause_glass,__ATOMIC_ACQUIRE);
+}
+static inline void ld_ws_glass_pause_publish(int enabled){
+    __atomic_store_n(&g_ws_allapps_pause_glass,!!enabled,__ATOMIC_RELEASE);
+    if(!enabled)__atomic_store_n(&g_ws_glass_motion,0u,__ATOMIC_RELEASE);
+}
 static uintptr_t g_ws_glass_motion_engine __attribute__((unused));
 #endif

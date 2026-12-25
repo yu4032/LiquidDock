@@ -391,6 +391,8 @@ public final class ConfigSchema {
                 "liquid_icon_glass", true, true, true, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Boolean> OS4_ICON_GLASS_DOWNSAMPLE = bool(
                 "liquid_os4_icon_glass_downsample", true, true, true, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Boolean> OS4_WS_ALLAPPS_PAUSE_GLASS = bool(
+                "liquid_os4_ws_allapps_pause_glass", true, true, true, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Boolean> OS4_ICON_RETURN_FADE = bool(
                 "liquid_os4_icon_return_fade", false, false, false, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Boolean> OS4_ICON_GLASS_FIXED_WALLPAPER = bool(
@@ -1056,7 +1058,7 @@ public final class ConfigSchema {
                 Glass.DISABLE_STATIONARY_DOWNSAMPLE, Glass.STATIONARY_SAMPLING_SCALE,
                 Glass.MOTION_DOWNSAMPLE,
                 Glass.WIDGET_DARK_CONTENT, Glass.WIDGET_FORCE_DARK_MODE, Glass.ICON_GLASS, Glass.OS4_ICON_GLASS_DOWNSAMPLE,
-                Glass.OS4_ICON_RETURN_FADE, Glass.OS4_ICON_GLASS_FIXED_WALLPAPER,
+                Glass.OS4_WS_ALLAPPS_PAUSE_GLASS, Glass.OS4_ICON_RETURN_FADE, Glass.OS4_ICON_GLASS_FIXED_WALLPAPER,
                 Glass.FUNCTIONAL_DOCK_ICON_GLASS, Glass.RECENTS_CAPSULE_GLASS,
                 Glass.ICON_SIZE_OFFSET, Glass.ICON_CORNER_RADIUS,
                 Glass.WIDGET_SIZE_OFFSET,

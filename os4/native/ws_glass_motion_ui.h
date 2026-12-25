@@ -71,7 +71,7 @@ __attribute__((used)) static void ld_ws_motion_composite(struct ld_dart_context 
 #if defined(__aarch64__)
     __asm__ volatile("mrs %0,fpsr":"=r"(fpsr));
 #endif
-    if(__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+    if(ld_ws_glass_pause_enabled()&&__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
        g_home_options.glass_enabled&&g_home_options.glass_icons){
         const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
         uintptr_t fields=0,idle=0;

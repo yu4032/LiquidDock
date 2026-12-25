@@ -11,7 +11,7 @@ static void *(*g_orig_unwrap_glass)(void *filter, int depth);
  * is mutated or retained, so a completed animation simply draws normally. */
 static int ld_ws_motion_draw_skip(void *filter,uintptr_t caller,int alpha_known,float alpha){
     uintptr_t engine=__atomic_load_n(&g_ws_glass_motion_engine,__ATOMIC_ACQUIRE);
-    if(!engine||caller!=engine+0xc3580cu||!filter||!g_orig_unwrap_glass||
+    if(!ld_ws_glass_pause_enabled()||!engine||caller!=engine+0xc3580cu||!filter||!g_orig_unwrap_glass||
        !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)||
        !g_home_options.glass_enabled||!g_home_options.glass_icons||
        !__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))return 0;
