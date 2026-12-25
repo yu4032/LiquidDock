@@ -778,7 +778,7 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
             if (g_icon_glass_radius_installed && conf.glass_icon_corner > 0.0 &&
                 fabs(conf.glass_icon_corner - g_home_options.glass_icon_corner) > 0.05) {
                 g_home_options.glass_icon_corner = conf.glass_icon_corner;
-                __atomic_store_n(&g_dock_size_dirty, 1u, __ATOMIC_RELEASE);
+                ld_icon_mark_refresh_needed(1u);
             }
 #ifdef LD_OS4_GLASS_GATES_H
             g_widget_enforced_radius_override = conf.prismal.widget_corner > 0.0 ? conf.prismal.widget_corner : 0.0;

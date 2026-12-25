@@ -325,8 +325,10 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
         return;
     int need_radius = g_home_options.glass_icon_corner > 0.0;
     int need_container = g_home_options.glass_icon_size > 0.0;
+    int need_frame_hooks = need_radius && g_getstream_add_rt &&
+                           (!g_orig_icon_glass_begin_frame || !g_orig_icon_glass_draw_frame);
     if (g_icon_glass_installed &&
-        (!need_radius || (g_icon_glass_radius_installed && g_orig_icon_glass_dock_scale)) &&
+        (!need_radius || (g_icon_glass_radius_installed && g_orig_icon_glass_dock_scale && !need_frame_hooks)) &&
         (!need_container || g_icon_glass_container_patched)) {
         return;
     }
@@ -385,7 +387,16 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
     }
 
     if(!g_icon_glass_installed) {
-        ld_resolve_icon_field_offsets(bdi_rt, body_rt);
+        uintptr_t getx_find_rt = 0;
+        size_t getx_find_sz = 0;
+        if (g_home_options.getx_find_target_present &&
+            g_home_options.getx_find_vaddr &&
+            g_home_options.getx_find_size >= 32u * sizeof(uint32_t) &&
+            ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.getx_find_vaddr, &getx_find_rt) &&
+            executable_range(getx_find_rt, g_home_options.getx_find_size)) {
+            getx_find_sz = g_home_options.getx_find_size;
+        }
+        ld_resolve_icon_field_offsets(bdi_rt, body_rt, common_rt, getx_find_rt, getx_find_sz);
         uintptr_t flag_site = ld_icon_find_body_flag_site(body_rt);
         uintptr_t size_site = ld_icon_find_body_size_site(body_rt);
         if (!flag_site || !size_site) {
@@ -430,7 +441,7 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
     /* Keep HyperOS 4's native SurfaceFlinger bitmap flight (canUseSfMode) enabled:
      * forcing Dart's local Hero flight scales the live icon glass up to full screen
      * during app launch/return animations and causes severe frame drops. */
-    if(g_icon_glass_installed && g_home_options.glass_icon_corner > 0.0 && !g_orig_icon_glass_dock_scale) {
+    if(g_icon_glass_installed && g_home_options.glass_icon_corner > 0.0) {
         if (!g_getstream_add_rt) {
             if (g_home_options.getstream_add_target_present &&
                 g_home_options.getstream_add_vaddr &&
@@ -451,30 +462,122 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
                         ld_pat_getstream_add, sizeof(ld_pat_getstream_add) / sizeof(ld_pat_getstream_add[0]));
             }
         }
-        uintptr_t dock_scale_rt = ld_resolve_sym_scan_or_aot(
-            lib, g_home_options.icon_glass_targets_present,
-            g_home_options.icon_glass_vaddr[4], g_home_options.icon_glass_size[4], 0x200u,
-            LD_ICON_GLASS_DOCK_SCALE_START,
-            ld_pat_dock_scaled_size, sizeof(ld_pat_dock_scaled_size) / sizeof(ld_pat_dock_scaled_size[0]),
-            "icon glass dock scale");
-        if(dock_scale_rt && ld_pin_code_pages_soft(dock_scale_rt + 0x08u, 16)) {
-            void *backup = NULL;
-            if(api->hook((void *)(dock_scale_rt + 0x08u), (void *)repl_icon_glass_dock_scale, &backup) == 0 && backup) {
-                g_orig_icon_glass_dock_scale = backup;
-                ld_blog("icon glass dock scale observer installed at %p (vaddr 0x%lx) gs=%p",
-                        (void *)(dock_scale_rt + 0x08u), (unsigned long)(dock_scale_rt + 0x08u - lib->elf_base),
-                        (void *)g_getstream_add_rt);
+        if (!g_orig_icon_glass_dock_scale) {
+            uintptr_t dock_scale_rt = ld_resolve_sym_scan_or_aot(
+                lib, g_home_options.icon_glass_targets_present,
+                g_home_options.icon_glass_vaddr[4], g_home_options.icon_glass_size[4], 0x200u,
+                LD_ICON_GLASS_DOCK_SCALE_START,
+                ld_pat_dock_scaled_size, sizeof(ld_pat_dock_scaled_size) / sizeof(ld_pat_dock_scaled_size[0]),
+                "icon glass dock scale");
+            if(dock_scale_rt && ld_pin_code_pages_soft(dock_scale_rt + 0x08u, 16)) {
+                void *backup = NULL;
+                if(api->hook((void *)(dock_scale_rt + 0x08u), (void *)repl_icon_glass_dock_scale, &backup) == 0 && backup) {
+                    g_orig_icon_glass_dock_scale = backup;
+                    pin_installed_hook(dock_scale_rt + 0x08u);
+                    ld_blog("icon glass dock scale observer installed at %p (vaddr 0x%lx) gs=%p",
+                            (void *)(dock_scale_rt + 0x08u), (unsigned long)(dock_scale_rt + 0x08u - lib->elf_base),
+                            (void *)g_getstream_add_rt);
+                }
             }
         }
-        if (g_getstream_add_rt && !g_orig_icon_glass_begin_frame && !g_home_options.hook_safety_enabled) {
-            uintptr_t bf_rt = ld_find_aot_pattern(lib, LD_ICON_GLASS_BEGIN_FRAME_START,
-                    ld_pat_begin_frame, sizeof(ld_pat_begin_frame) / sizeof(ld_pat_begin_frame[0]));
+        if (!g_orig_icon_glass_ws_dock_scale &&
+            g_home_options.ws_dock_scale_target_present &&
+            g_home_options.ws_dock_scale_vaddr &&
+            g_home_options.ws_dock_scale_size >= 16u &&
+            g_home_options.dock_icon_size_target_present) {
+            uintptr_t calc_rt = 0;
+            for (size_t i = 1; i < g_home_options.dock_icon_size_target_count && i < 12u; i++) {
+                uintptr_t fn = 0;
+                size_t fsz = g_home_options.dock_icon_size_size[i];
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.dock_icon_size_vaddr[i], &fn) &&
+                    ld_decode_calc_scaled_prologue(fn, fsz)) {
+                    calc_rt = fn;
+                    break;
+                }
+            }
+            uintptr_t ws_rt = 0;
+            if (calc_rt &&
+                ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.ws_dock_scale_vaddr, &ws_rt)) {
+                size_t scan_bytes = g_home_options.ws_dock_scale_size + 0x180u;
+                if (executable_range(ws_rt, scan_bytes)) {
+                    const uint32_t *w = (const uint32_t *)ws_rt;
+                    size_t nwords = scan_bytes / sizeof(uint32_t);
+                    for (size_t j = 0; j + 1 < nwords; j++) {
+                        if ((w[j] & 0xfc000000u) != 0x94000000u) continue;
+                        int32_t imm26 = (int32_t)(w[j] << 6) >> 6;
+                        uintptr_t bl_pc = (uintptr_t)&w[j];
+                        uintptr_t tgt = bl_pc + (intptr_t)imm26 * 4;
+                        if (tgt == calc_rt) {
+                            uintptr_t site = bl_pc + 4u;
+                            if (ld_pin_code_pages_soft(site, 16)) {
+                                void *backup = NULL;
+                                if (api->hook((void *)site, (void *)repl_icon_glass_ws_dock_scale, &backup) == 0 && backup) {
+                                    g_orig_icon_glass_ws_dock_scale = backup;
+                                    pin_installed_hook(site);
+                                    ld_blog("icon glass ws dock scale observer installed at %p (vaddr 0x%lx, +0x%zx)",
+                                            (void *)site, (unsigned long)(site - lib->elf_base),
+                                            (size_t)(site - ws_rt));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (g_getstream_add_rt && !g_orig_icon_glass_begin_frame) {
+            uintptr_t bf_rt = 0;
+            if (g_home_options.begin_frame_target_present &&
+                g_home_options.begin_frame_vaddr &&
+                g_home_options.begin_frame_size >= 16u) {
+                uintptr_t sym_rt = 0;
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.begin_frame_vaddr, &sym_rt) &&
+                    executable_range(sym_rt, g_home_options.begin_frame_size)) {
+                    const uint32_t *w = (const uint32_t *)sym_rt;
+                    if (w[0] == 0xa9bf79fdu && w[1] == 0xaa0f03fdu &&
+                        ld_hook_site_safe(sym_rt, "beginFrame")) {
+                        bf_rt = sym_rt;
+                    }
+                }
+            }
+            if (!bf_rt && !g_home_options.begin_frame_target_present &&
+                !g_home_options.hook_safety_enabled) {
+                uintptr_t cand = ld_find_aot_pattern(lib, LD_ICON_GLASS_BEGIN_FRAME_START,
+                        ld_pat_begin_frame, sizeof(ld_pat_begin_frame) / sizeof(ld_pat_begin_frame[0]));
+                if (cand && ld_hook_site_safe(cand, "beginFrame")) bf_rt = cand;
+            }
             if (bf_rt && ld_pin_code_pages_soft(bf_rt, 16)) {
                 void *backup = NULL;
                 if (api->hook((void *)bf_rt, (void *)repl_icon_glass_begin_frame, &backup) == 0 && backup) {
                     g_orig_icon_glass_begin_frame = backup;
+                    pin_installed_hook(bf_rt);
                     ld_blog("icon glass beginFrame hook installed at %p (vaddr 0x%lx)",
                             (void *)bf_rt, (unsigned long)(bf_rt - lib->elf_base));
+                }
+            }
+        }
+        if (g_getstream_add_rt && !g_orig_icon_glass_draw_frame) {
+            uintptr_t df_rt = 0;
+            if (g_home_options.draw_frame_target_present &&
+                g_home_options.draw_frame_vaddr &&
+                g_home_options.draw_frame_size >= 16u) {
+                uintptr_t sym_rt = 0;
+                if (ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.draw_frame_vaddr, &sym_rt) &&
+                    executable_range(sym_rt, g_home_options.draw_frame_size)) {
+                    const uint32_t *w = (const uint32_t *)sym_rt;
+                    if (w[0] == 0xa9bf79fdu && w[1] == 0xaa0f03fdu &&
+                        ld_hook_site_safe(sym_rt, "drawFrame")) {
+                        df_rt = sym_rt;
+                    }
+                }
+            }
+            if (df_rt && ld_pin_code_pages_soft(df_rt, 16)) {
+                void *backup = NULL;
+                if (api->hook((void *)df_rt, (void *)repl_icon_glass_draw_frame, &backup) == 0 && backup) {
+                    g_orig_icon_glass_draw_frame = backup;
+                    pin_installed_hook(df_rt);
+                    ld_blog("icon glass drawFrame hook installed at %p (vaddr 0x%lx)",
+                            (void *)df_rt, (unsigned long)(df_rt - lib->elf_base));
                 }
             }
         }

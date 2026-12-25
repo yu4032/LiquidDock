@@ -50,6 +50,10 @@ internal object Os4GlassSymbols {
     private const val HOME_MARGIN_CURRENT_CONFIG = "GridController.currentConfig"
     private const val FOLDER_CORNER_DRAG_TARGET = "FolderHelper.supportCornerDrag"
     private const val GETSTREAM_ADD_TARGET = "GetStream.add"
+    private const val BEGIN_FRAME_TARGET = "PlatformDispatcher._beginFrame"
+    private const val DRAW_FRAME_TARGET = "PlatformDispatcher._drawFrame"
+    private const val GETX_FIND_TARGET = "GetInstance.find"
+    private const val WS_DOCK_SCALE_TARGET = "HotseatLaptopModeHelper.wrapWithRunningFlag"
     private val folderPadBypassTargets = listOf(
         "FolderSheetGetXController.onInit" to 512L,
         "_FolderSheetState._buildPreviewAndSelector" to 512L,
@@ -341,6 +345,10 @@ internal object Os4GlassSymbols {
         exact.add(HOME_MARGIN_CURRENT_CONFIG)
         exact.add(FOLDER_CORNER_DRAG_TARGET)
         exact.add(GETSTREAM_ADD_TARGET)
+        exact.add(BEGIN_FRAME_TARGET)
+        exact.add(DRAW_FRAME_TARGET)
+        exact.add(GETX_FIND_TARGET)
+        exact.add(WS_DOCK_SCALE_TARGET)
         exact.add(WIDGET_RESIZE_CLEAR_TARGET)
         folderPadBypassTargets.forEach { (n, _) -> registerSpec(n) }
         widgetResizeSymbolNames.forEach(::registerSpec)
@@ -441,6 +449,10 @@ internal object Os4GlassSymbols {
         val dockExecuteTxTarget: String = "",
         val folderSwipePageTargets: String = "",
         val widgetDarkModeTargets: String = "",
+        val beginFrameTarget: String = "",
+        val drawFrameTarget: String = "",
+        val getxFindTarget: String = "",
+        val wsDockScaleTarget: String = "",
     )
     private data class CacheKey(
         val source: String,
@@ -624,6 +636,10 @@ internal object Os4GlassSymbols {
             fromIndexedSingle(idx, "DockViewManager.executeTransaction"),
             fromIndexedSymbolSpecs(idx, folderSwipePageSymbolSpecs),
             fromIndexedSymbolSpecs(idx, widgetDarkModeSymbolSpecs),
+            fromIndexedSingle(idx, BEGIN_FRAME_TARGET),
+            fromIndexedSingle(idx, DRAW_FRAME_TARGET),
+            fromIndexedSingle(idx, GETX_FIND_TARGET),
+            fromIndexedSingle(idx, WS_DOCK_SCALE_TARGET),
         )
     }
 

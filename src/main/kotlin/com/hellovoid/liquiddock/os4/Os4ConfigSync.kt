@@ -235,6 +235,18 @@ object Os4ConfigSync {
                     if (resolvedTargets.getStreamAddTarget.isNotEmpty()) {
                         append("getstream_add_target=").append(resolvedTargets.getStreamAddTarget).append('\n')
                     }
+                    if (resolvedTargets.beginFrameTarget.isNotEmpty()) {
+                        append("begin_frame_target=").append(resolvedTargets.beginFrameTarget).append('\n')
+                    }
+                    if (resolvedTargets.drawFrameTarget.isNotEmpty()) {
+                        append("draw_frame_target=").append(resolvedTargets.drawFrameTarget).append('\n')
+                    }
+                    if (resolvedTargets.getxFindTarget.isNotEmpty()) {
+                        append("getx_find_target=").append(resolvedTargets.getxFindTarget).append('\n')
+                    }
+                    if (resolvedTargets.wsDockScaleTarget.isNotEmpty()) {
+                        append("ws_dock_scale_target=").append(resolvedTargets.wsDockScaleTarget).append('\n')
+                    }
                     if (resolvedTargets.glassScopeTargets.isNotEmpty()) {
                         append("glass_scope_targets=").append(resolvedTargets.glassScopeTargets).append('\n')
                     }
