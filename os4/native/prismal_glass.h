@@ -24,6 +24,13 @@
 #endif
 #include "bootlog.h"
 #include "grid_conf.h"
+#include "glass_sampling_policy.h"
+#include "ws_glass_motion.h"
+#include "prismal_blur_resolve.h"
+#include "preview_style.h"
+#include "icon_exterior_clip.h"
+#include "icon_shadow_diag.h"
+static struct ld_icon_shadow_diag g_icon_shadow_diag;
 #include "hyper_engine_resolver.h"
 #include "native_api.h"
 #include "prismal_os4_spv.h"
@@ -112,9 +119,7 @@ static const uint32_t ld_pg_pat_set_scissor[8] = {
 static volatile int g_prismal_glass_active __attribute__((used));
 static volatile int g_soft_glass_se_active __attribute__((used));
 static volatile int g_soft_glass_corner_active __attribute__((used));
-static volatile int g_prismal_no_downsample __attribute__((used));
 static volatile int g_prismal_motion_downsample __attribute__((used)) = 1;
-static volatile int g_prismal_icon_downsample __attribute__((used)) = 1;
 static volatile int g_prismal_icon_fixed_wallpaper __attribute__((used));
 
 typedef struct {
@@ -159,9 +164,13 @@ static void *g_orig_canvas_savelayer __attribute__((used));
 static uint8_t *(*g_fn_devbuf_get_contents)(void *dev_buf);
 static void (*g_fn_devbuf_flush)(void *dev_buf, const ld_opt_range_t *opt_range);
 
-static volatile unsigned g_pipeline_vk_calls;
 static uint64_t g_prismal_vk_module;
 static uint64_t g_prismal_vk_device;
+/* ShaderLibraryVK returns a shared ShaderFunction. The async pipeline job
+ * and synchronous RenderPass specialization both read its module inside
+ * Create. Serialize the complete temporary substitution/restore transaction. */
+static pthread_mutex_t g_prismal_pipeline_lock=PTHREAD_MUTEX_INITIALIZER;
+static __thread unsigned g_prismal_pipeline_depth;
 
 static pthread_mutex_t g_prismal_conf_lock = PTHREAD_MUTEX_INITIALIZER;
 struct ld_prismal_baked_ubo {
@@ -172,7 +181,7 @@ struct ld_prismal_baked_ubo {
     uint8_t tail_norm[144];      /* 0xb0..0x13f (small_icon == 0) */
     uint8_t tail_icon[144];      /* 0xb0..0x13f (small_icon == 1) */
     float lens_raw;
-    float pad_dp, blur_dp, blur_px;
+    float pad_dp, icon_shadow_pad_dp, blur_dp, blur_px;
     uint32_t flags_base;         /* bit0 contCorners | bit1 useBlur | bit2 showNormals */
     float target_corner_px[8];   /* indexed by enum ld_glass_kind */
     int small_folder_corner_active;
@@ -194,7 +203,6 @@ static __thread int g_tls_render_scope;
 static __thread int g_tls_render_kind;
 static __thread int g_tls_render_kind_known;
 
-static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns);
 static volatile float g_prismal_lf_bg_off_2x1_x;
 static volatile float g_prismal_lf_bg_off_2x1_y;
 static volatile float g_prismal_lf_bg_off_2x2_x;
@@ -254,12 +262,10 @@ static void ld_prismal_update_motion(void *pass)
     int64_t dt_ns = now_ns - last_frame_ns;
     if (last_frame_ns == 0) {
         last_frame_ns = now_ns;
-        ld_prismal_fade_begin_frame(now_ns, 100000000LL);
         return;
     }
     if (dt_ns < 4000000LL) return; /* same frame (multiple RenderPasses within 4ms) */
     last_frame_ns = now_ns;
-    ld_prismal_fade_begin_frame(now_ns, dt_ns);
     if (dt_ns < 40000000LL) {
         if (consec_fast < 4) consec_fast++;
         if (consec_fast >= 2) {
@@ -279,12 +285,15 @@ static __thread float g_tls_entity_ty;
 static __thread float g_tls_ubo_orig_ox;
 static __thread float g_tls_ubo_orig_oy;
 static __thread int g_tls_is_small_icon;
+static __thread int g_tls_icon_shadow_draw;
 static __thread void *g_tls_scissor_pass;
 static __thread uint64_t g_tls_scissor_lt;
 static __thread uint64_t g_tls_scissor_rb;
+static __thread uintptr_t g_tls_scissor_cmd;
+static uintptr_t g_icon_clip_engine_base;
 
-/* 2.7.9-style smoothstep fade-in at the tail of an icon return animation (CLOSE_TO_HOME).
- * Runs exclusively on the Impeller raster thread via __thread state (zero locks). */
+/* Raster-only fallback for an individual workspace icon reappearing after idle.
+ * This is not the animation clock for an SF-owned moving bitmap. */
 enum { LD_ICON_TRACK_MAX = 64, LD_ICON_FADE_MAX = 8 };
 struct ld_icon_pos { float x, y; };
 struct ld_icon_fade { float x, y; int64_t start_ns; int active; };
@@ -295,11 +304,8 @@ static __thread int g_tls_cur_icon_n;
 static __thread struct ld_icon_fade g_tls_icon_fades[LD_ICON_FADE_MAX];
 static __thread int64_t g_tls_fade_frame_ns;
 static __thread int64_t g_tls_fade_armed_until_ns;
-static __thread int64_t g_tls_close_fade_start_ns;
 static __thread int g_tls_fade_consec_frames;
-static __thread int g_tls_fade_new_this_frame;
 static __thread int g_tls_fade_scroll_detected;
-static __thread float g_tls_icon_scale = 1.0f;
 
 static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns)
 {
@@ -308,7 +314,6 @@ static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns)
             /* Launcher just resumed from background / app: arm close-to-home fade detector. */
             g_tls_fade_armed_until_ns = now_ns + 1800000000LL;
         }
-        g_tls_close_fade_start_ns = 0;
         g_tls_fade_consec_frames = 0;
         g_tls_prev_icon_n = 0;
         g_tls_cur_icon_n = 0;
@@ -325,13 +330,22 @@ static void ld_prismal_fade_begin_frame(int64_t now_ns, int64_t dt_ns)
         g_tls_fade_scroll_detected = 0;
     }
     g_tls_fade_frame_ns = now_ns;
-    g_tls_fade_new_this_frame = 0;
 }
 
 static float ld_prismal_icon_return_fade(float sx, float sy)
 {
-    int64_t now_ns = g_tls_fade_frame_ns;
-    if (now_ns <= 0 || !isfinite(sx) || !isfinite(sy)) return 1.0f;
+    /* RenderPass addresses are pooled and can repeat across hundreds of ms on
+     * 1383. Only enabled icon binds read the clock. Coalesce position history
+     * in 4-ms buckets as before, but never key animation age to pass identity. */
+    struct timespec ts;
+    if (!isfinite(sx) || !isfinite(sy) || clock_gettime(CLOCK_MONOTONIC, &ts))
+        return 1.0f;
+    int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    if (now_ns <= 0 || now_ns < g_tls_fade_frame_ns) return 1.0f;
+    int64_t dt_ns = now_ns - g_tls_fade_frame_ns;
+    if (!g_tls_fade_frame_ns || dt_ns >= 4000000LL)
+        ld_prismal_fade_begin_frame(now_ns, g_tls_fade_frame_ns ? dt_ns : 100000000LL);
+    now_ns = g_tls_fade_frame_ns;
 
     if (g_tls_cur_icon_n < LD_ICON_TRACK_MAX) {
         g_tls_cur_icons[g_tls_cur_icon_n].x = sx;
@@ -339,29 +353,8 @@ static float ld_prismal_icon_return_fade(float sx, float sy)
         g_tls_cur_icon_n++;
     }
 
-    /* 0. Close-to-home workspace zoom fade-in (starts during the close animation itself,
-     * triggered when resuming from background with workspace zoom scale < 0.985). */
-    if (g_tls_close_fade_start_ns == 0 &&
-        now_ns <= g_tls_fade_armed_until_ns &&
-        g_tls_fade_consec_frames <= 12 &&
-        g_tls_icon_scale > 0.3f && g_tls_icon_scale < 0.985f) {
-        g_tls_close_fade_start_ns = now_ns;
-        g_tls_fade_armed_until_ns = 0;
-    }
-    float close_alpha = 1.0f;
-    if (g_tls_close_fade_start_ns > 0) {
-        int64_t elapsed = now_ns - g_tls_close_fade_start_ns;
-        /* 80ms initial hold while app shrinks, then 220ms smoothstep fade-in during close anim. */
-        if (elapsed >= 300000000LL) {
-            g_tls_close_fade_start_ns = 0;
-        } else if (elapsed <= 80000000LL) {
-            close_alpha = 0.0f;
-        } else {
-            float p = (float)(elapsed - 80000000LL) / 220000000.0f;
-            close_alpha = p * p * (3.0f - 2.0f * p);
-        }
-    }
-
+    /* A zoomed workspace is also drawn while OPENING an app. Never apply
+     * an idle + scale trigger (or its timer) to the whole icon grid. */
     /* 1. Continue an active per-icon fade matching this icon's position. */
     for (int i = 0; i < LD_ICON_FADE_MAX; i++) {
         if (!g_tls_icon_fades[i].active) continue;
@@ -373,15 +366,16 @@ static float ld_prismal_icon_return_fade(float sx, float sy)
             int64_t elapsed = now_ns - g_tls_icon_fades[i].start_ns;
             if (elapsed >= 120000000LL) {
                 g_tls_icon_fades[i].active = 0;
-                return close_alpha;
+                return 1.0f;
             }
             float phase = elapsed > 0 ? (float)elapsed / 120000000.0f : 0.0f;
             float a = phase * phase * (3.0f - 2.0f * phase);
-            return a < close_alpha ? a : close_alpha;
+            return a;
         }
     }
 
-    /* 2. Detect a single returning icon reappearing during/after CLOSE_TO_HOME SF flight. */
+    /* Legacy one-shot idle/reappearance heuristic, only used when the
+     * attested return source is unavailable. It does not prove an SF flight. */
     if (now_ns <= g_tls_fade_armed_until_ns &&
         !g_tls_fade_scroll_detected &&
         g_tls_fade_consec_frames >= 4 && g_tls_prev_icon_n >= 3) {
@@ -397,25 +391,10 @@ static float ld_prismal_icon_return_fade(float sx, float sy)
             }
         }
         if (best_d2 <= 72.0f * 72.0f) {
-            if (best_dx > 8.0f) {
-                g_tls_fade_scroll_detected = 1;
-                for (int i = 0; i < LD_ICON_FADE_MAX; i++) {
-                    if (g_tls_icon_fades[i].active && g_tls_icon_fades[i].start_ns == now_ns) {
-                        g_tls_icon_fades[i].active = 0;
-                    }
-                }
-            }
-            return close_alpha;
+            if (best_dx > 8.0f) g_tls_fade_scroll_detected = 1;
+            return 1.0f;
         }
-        g_tls_fade_new_this_frame++;
-        if (g_tls_fade_new_this_frame >= 3) {
-            for (int i = 0; i < LD_ICON_FADE_MAX; i++) {
-                if (g_tls_icon_fades[i].active && g_tls_icon_fades[i].start_ns == now_ns) {
-                    g_tls_icon_fades[i].active = 0;
-                }
-            }
-            return close_alpha;
-        }
+        /* The first admitted candidate consumes the arm below. */
         for (int i = 0; i < LD_ICON_FADE_MAX; i++) {
             if (!g_tls_icon_fades[i].active) {
                 g_tls_icon_fades[i].x = sx;
@@ -427,7 +406,7 @@ static float ld_prismal_icon_return_fade(float sx, float sy)
             }
         }
     }
-    return close_alpha;
+    return 1.0f;
 }
 
 static void repl_set_scissor(void *pass, uint64_t lt, uint64_t rb)
@@ -435,6 +414,7 @@ static void repl_set_scissor(void *pass, uint64_t lt, uint64_t rb)
     g_tls_scissor_pass = pass;
     g_tls_scissor_lt = lt;
     g_tls_scissor_rb = rb;
+    g_tls_scissor_cmd = g_icon_clip_engine_base && pass ? ld_icon_clip_ptr(pass,0x2d0) : 0;
     if (g_orig_set_scissor) g_orig_set_scissor(pass, lt, rb);
 }
 
@@ -504,6 +484,22 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
         if (st > pad_dp) pad_dp = fminf(st, 10.0f);
     }
     out->pad_dp = pad_dp;
+    /* The icon pad is deliberately independent of the large-component cap.
+     * The shader halo extends 2*radius plus its directional projection and
+     * Y offset. Never emit a partially padded exterior icon shadow. */
+    int icon_shadow_on = (opt->icon_outer_shadow_enabled >= 0)
+        ? opt->icon_outer_shadow_enabled : opt->outer_shadow_enabled;
+    int icon_backlit_on = (opt->icon_backlit_enabled >= 0)
+        ? opt->icon_backlit_enabled : opt->backlit_enabled;
+    if (icon_shadow_on && opt->outer_shadow_radius > 0.0 && opt->outer_shadow_a > 0.0) {
+        out->icon_shadow_pad_dp = (float)(opt->outer_shadow_radius *
+            (2.0 + 0.42 * ld_clampf((float)opt->outer_shadow_light_follow, 0.0f, 1.0f))
+            + fabs(opt->outer_shadow_offset_y) + 2.0);
+    }
+    /* An exterior outline needs its own padding even with cast shadow off.
+     * Use the same resolved icon override as the icon UBO below. */
+    if (icon_backlit_on && opt->backlit_strength > 0.0 && opt->backlit_width > 0.0)
+        out->icon_shadow_pad_dp = fmaxf(out->icon_shadow_pad_dp, (float)opt->backlit_width + 2.0f);
     out->blur_dp = (float)opt->blur;
     out->blur_px = fmaxf(0.0f, out->blur_dp * d);
     float ior = ld_clampf((float)opt->ior, 1.0f, 3.0f);
@@ -625,8 +621,6 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
 
     /* Small-icon tail */
     uint8_t *ti = out->tail_icon;
-    int icon_backlit_on = (opt->icon_backlit_enabled >= 0)
-        ? opt->icon_backlit_enabled : opt->backlit_enabled;
     ld_write_vec4(ti, 0x60u,
                   (float)opt->backlit_width * d,
                   icon_backlit_on ? (float)opt->backlit_strength : 0.0f,
@@ -635,9 +629,9 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
                   (float)opt->outer_shadow_r / 255.0f,
                   (float)opt->outer_shadow_g / 255.0f,
                   (float)opt->outer_shadow_b / 255.0f,
-                  0.0f);
+                  icon_shadow_on ? (float)opt->outer_shadow_a / 255.0f : 0.0f);
     ld_write_vec4(ti, 0x80u,
-                  0.0f,
+                  icon_shadow_on ? (float)opt->outer_shadow_radius * d : 0.0f,
                   (float)opt->outer_shadow_offset_y * d,
                   ld_clampf((float)opt->outer_shadow_light_follow, 0.0f, 1.0f),
                   0.0f);
@@ -656,12 +650,16 @@ static void ld_prismal_bake_ubo(struct ld_prismal_baked_ubo *out,
     out->icon_return_fade = opt->icon_return_fade ? 1 : 0;
 }
 
+#include "icon_sf_return.h"
+
 static void ld_prismal_publish_opts_locked(const struct ld_prismal_options *src,
                                            const struct ld_prismal_options *scopes)
 {
     float d = ld_prismal_get_density();
     for (int s = 0; s < LD_GLASS_SCOPE_COUNT; ++s)
         ld_prismal_bake_ubo(&g_prismal_published.scope[s], scopes ? &scopes[s] : src, d);
+    ld_rf_live_update(g_prismal_published.scope[LD_GLASS_SCOPE_ICON].icon_return_fade);
+    ld_ws_glass_pause_publish(src->ws_allapps_pause_glass);
     __atomic_add_fetch(&g_prismal_generation, UINT64_C(1), __ATOMIC_RELEASE);
 }
 
@@ -740,18 +738,14 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
         if (ld_grid_conf_parse_file(path, &conf)) {
             pthread_mutex_lock(&g_prismal_conf_lock);
             ld_prismal_publish_opts_locked(&conf.prismal, conf.prismal_scopes);
+            ld_glass_sampling_publish(conf.prismal.disable_stationary_downsample,
+                 conf.prismal.icon_downsample, conf.prismal.stationary_sampling_scale);
             pthread_mutex_unlock(&g_prismal_conf_lock);
-            __atomic_store_n(&g_prismal_no_downsample,
-                             conf.prismal.disable_stationary_downsample ? 1 : 0,
-                             __ATOMIC_RELEASE);
             __atomic_store_n(&g_home_options.prismal.disable_stationary_downsample,
                              conf.prismal.disable_stationary_downsample ? 1 : 0,
                              __ATOMIC_RELEASE);
             __atomic_store_n(&g_prismal_motion_downsample,
                              conf.prismal.motion_downsample ? 1 : 0,
-                             __ATOMIC_RELEASE);
-            __atomic_store_n(&g_prismal_icon_downsample,
-                             conf.prismal.icon_downsample ? 1 : 0,
                              __ATOMIC_RELEASE);
             __atomic_store_n(&g_prismal_icon_fixed_wallpaper,
                              conf.prismal.icon_fixed_wallpaper ? 1 : 0,
@@ -876,6 +870,75 @@ static inline void ld_sp_release_shared(uint8_t *ctrl)
     }
 }
 
+#ifdef LD_ICON_SF_RENDERER_H
+#include "drawer_parent_capture.h"
+#include "drawer_parent_pass_reuse.h"
+/* The native operation provenance installer is later in native_entry.c.
+ * Keep the callback optional so partial attestation cannot change drawing. */
+static int (*g_prismal_drawer_replay_query)(void*,uintptr_t);
+static int g_prismal_drawer_capture_ready;
+static inline int ld_prismal_drawer_live_draw(void){
+    struct ld_gse_draw_kind *d=g_ld_gse_draw_kind;
+    return __atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
+        !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+        !__atomic_load_n(&g_prismal_icon_fixed_wallpaper,__ATOMIC_ACQUIRE)&&
+        g_home_options.glass_enabled&&g_home_options.glass_icons&&
+        d&&d->known&&d->kind==LD_GLASS_KIND_SMALL_ICON&&d->icon_identity==1&&
+        d->drawer_identity==1&&g_ld_icon_rect_witness&&g_ld_icon_rect_witness->canvas==d->canvas;
+}
+static inline int ld_prismal_drawer_live_context(void *ctx){
+    return ctx&&ld_prismal_drawer_live_draw()&&
+        ld_drawer_parent_ptr(g_ld_gse_draw_kind->canvas,0)==ctx;
+}
+#include "drawer_cache_route.h"
+static void ld_prismal_drawer_after_save(void *canvas){
+    if(__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE))
+        (void)ld_drawer_parent_after(canvas);
+}
+static void ld_prismal_drawer_after_restore(void *canvas){
+    if(__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE))
+        ld_drawer_parent_restore(canvas);
+}
+#endif
+
+#if defined(LD_PREVIEW_LATTICE_H) && defined(LD_GLASS_SUPERELLIPSE_H)
+static inline float ld_preview_baked_float(const uint8_t *p,unsigned off) {
+    float v;memcpy(&v,p+off,sizeof v);return v;
+}
+static inline int ld_prismal_write_preview_style(uint8_t *ubo,
+         const struct ld_prismal_baked_ubo *icon,float child_px,float ref_px,float density,
+         uint32_t *flags) {
+    if(!icon)return 0;
+    float dome=ld_preview_style_clamp(ld_preview_baked_float(icon->blk2,0x48u),0,2);
+    struct ld_preview_icon_material m={
+        .radius=(float)g_home_options.glass_icon_corner*density,
+        .edge=ld_preview_baked_float(icon->tail_icon,0x10u),
+        .highlight=ld_preview_baked_float(icon->tail_icon,0x2cu),
+        .lens=icon->lens_raw,
+        .reach=ld_preview_baked_float(icon->blk2,0x18u)*(1.0f+.55f*dome),
+        .front=ld_preview_baked_float(icon->tail_icon,0x24u),
+        .opposite=ld_preview_baked_float(icon->tail_icon,0x28u),
+        .outline=ld_preview_baked_float(icon->tail_icon,0x60u),
+        .backlit=ld_preview_baked_float(icon->tail_icon,0x64u),
+        .lx=ld_preview_baked_float(icon->blk3,0x08u),
+        .ly=ld_preview_baked_float(icon->blk3,0x0cu),
+        .shadow_radius=ld_preview_baked_float(icon->tail_icon,0x80u),
+        .shadow_offset=ld_preview_baked_float(icon->tail_icon,0x84u),
+        .shadow_follow=ld_preview_baked_float(icon->tail_icon,0x88u),
+        .shadow_rgba={ld_preview_baked_float(icon->tail_icon,0x70u),
+                      ld_preview_baked_float(icon->tail_icon,0x74u),
+                      ld_preview_baked_float(icon->tail_icon,0x78u),
+                      ld_preview_baked_float(icon->tail_icon,0x7cu)},
+        .continuous=(icon->flags_base&1u)!=0};
+    struct ld_preview_icon_style style;
+    if(!ld_preview_style_make(child_px,ref_px,&m,&style))return 0;
+    _Static_assert(0x164u+sizeof style==0x180u,"child style within original UBO");
+    memcpy(ubo+0x164u,&style,sizeof style);
+    if(m.continuous)*flags|=LD_PREVIEW_STYLE_CONTINUOUS;
+    return 1;
+}
+#endif
+
 static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_baked_ubo *b,
                                       float density, int has_sharp_tex,
                                       int known_kind, int has_known_kind,
@@ -934,9 +997,27 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
     ld_write_f32(ubo, 0x4cu, lens_px);
 
     if (is_small_icon && b->icon_return_fade) {
-        float fade_a = ld_prismal_icon_return_fade(
-            g_tls_ubo_orig_ox + g_tls_entity_tx,
-            g_tls_ubo_orig_oy + g_tls_entity_ty);
+        float fade_a=1.0f;
+#ifdef LD_ICON_SF_RENDERER_H
+        if (ld_rf_renderer_ready() && ld_rf_source_ready()) {
+            /* A verified SF session owns the decision. Missing evidence
+             * retains the ordinary alpha, never the idle/reappearance guess. */
+            struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+            if (draw && draw->rf_match && draw->rf_identity==1 &&
+                kind==LD_GLASS_KIND_SMALL_ICON) {
+                if (!draw->rf_decided) {
+                    draw->rf_alpha=ld_rf_draw_alpha();
+                    draw->rf_decided=1;
+                }
+                fade_a=draw->rf_alpha;
+            }
+        } else
+#endif
+        {
+            fade_a=ld_prismal_icon_return_fade(
+                g_tls_ubo_orig_ox + g_tls_entity_tx,
+                g_tls_ubo_orig_oy + g_tls_entity_ty);
+        }
         if (fade_a < 0.999f) {
             float cur_alpha = 1.0f;
             memcpy(&cur_alpha, ubo + 0x7cu, sizeof cur_alpha);
@@ -944,10 +1025,120 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
             ld_write_f32(ubo, 0x7cu, cur_alpha * ld_clampf(fade_a, 0.0f, 1.0f));
         }
     }
+#if defined(LD_PREVIEW_LATTICE_H) && defined(LD_GLASS_SUPERELLIPSE_H)
+    /* A real linked parent draw and a complete current occupied child
+     * lattice are necessary. The grid is a uniform extension to this
+     * parent's existing pass, never a second capture or a child filter. */
+    if (ld_gse_preview_active() && g_home_options.glass_enabled &&
+        g_home_options.glass_icons && g_home_options.large_folder_glass &&
+        !is_small_icon && (kind==LD_GLASS_KIND_LARGE_FOLDER||kind==LD_GLASS_KIND_LARGE_FOLDER_2X1)) {
+        const struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+        if (draw && draw->known && (draw->kind==LD_GLASS_KIND_LARGE_FOLDER||draw->kind==LD_GLASS_KIND_LARGE_FOLDER_2X1) &&
+            draw->folder.seen && draw->folder.model>0) {
+            const float *rect=draw->folder.observed_rect;
+            float rw=rect[2]-rect[0],rh=rect[3]-rect[1];
+            int moving=0;
+#ifdef LD_FOLDER_SWIPE_PAGE_H
+            uint64_t until=__atomic_load_n(&g_fsp_clip_until_ms,__ATOMIC_ACQUIRE);
+            moving=until && __atomic_load_n(&g_fsp_clip_folder_id,__ATOMIC_RELAXED)==draw->folder.model &&
+                ld_fsp_now_ms()<=until;
+#endif
+#ifdef LD_PREVIEW_MOTION_H
+            /* Legacy clip lease bounds stock RenderStack; once exact motion is
+             * enabled it cannot override actual submitted settled state. */
+            if(__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))moving=ld_preview_motion_is_tracked(draw->folder.model);
+#endif
+            struct ld_preview_lattice l;
+            struct ld_preview_mini mini={0};
+            float ref_dp=0;
+            int status=0, pose=0, have_lattice=0;
+            if (!(isfinite(rw)&&isfinite(rh)&&rw>1.f&&rh>1.f&&
+                       eff_gx>1.f&&eff_gy>1.f&&
+                       fabsf(eff_gx*rh-eff_gy*rw)<=.035f*eff_gy*rw)) status=2;
+#ifdef LD_PREVIEW_MOTION_H
+            if(!status && __atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE)) {
+                struct ld_preview_motion_item item;
+                enum ld_preview_motion_status m=ld_preview_clone_lookup(draw->folder.filter,draw->folder.model,&item);
+                if(m==LD_PREVIEW_MOTION_VALID) {
+                    /* This geometry+alpha belongs to the actual operation clone,
+                     * not a newer UI page or gesture target. */
+                    if(fabs(rw-item.fw)<=.75 && fabs(rh-item.fh)<=.75) {
+                        l=item.lattice;mini=item.mini;ref_dp=item.reference_dp;pose=1;have_lattice=1;
+                    } else status=2;
+                } else if(m==LD_PREVIEW_MOTION_INVALID)status=1;
+            }
+#endif
+            if(!status&&!have_lattice) {
+                if(moving) status=1; /* Unknown scene: do not show a stale page. */
+#ifdef LD_PREVIEW_REFERENCE_DP
+                else if (!ld_preview_lattice_get_full(draw->folder.model,rw,rh,&l,&ref_dp,&mini)) status=3;
+#else
+                else if (!ld_preview_lattice_get(draw->folder.model,rw,rh,&l)) status=3;
+#endif
+                else have_lattice=1;
+            }
+            if(!status&&have_lattice) {
+                _Static_assert(sizeof(struct ld_preview_lattice)==32u,"Preview UBO ABI");
+                /* The material snapshot entered by BindUBO already includes
+                 * ICON and parent scopes from the same config generation.
+                 * Child geometry comes from the verified parent lattice; no
+                 * guessed normal icon size or parent-size ratio. */
+                const struct ld_prismal_baked_ubo *icon=g_tls_prismal_depth?
+                    &g_tls_prismal_snapshot.scope[LD_GLASS_SCOPE_ICON]:NULL;
+                float child_px=fminf(l.size[0]*eff_gx,l.size[1]*eff_gy);
+                float ref_px=0.0f;
+#ifdef LD_PREVIEW_REFERENCE_DP
+                if(isfinite(ref_dp)&&ref_dp>=5&&ref_dp<=256) {
+                    /* GridConfig is the unscaled launcher icon baseline.
+                     * Workspace dimensions are later multiplied by this ratio
+                     * (non-Dock branch), and native glass adds twice its
+                     * size offset to the background's width/height. */
+                    ref_px=ld_preview_style_reference_px(ref_dp,d,
+                        g_home_options.icon_size_enabled,g_home_options.icon_size_percent,
+                        (float)g_home_options.glass_icon_size);
+                }
+#else
+                (void)ref_dp;
+#endif
+                if(ld_prismal_write_preview_style(ubo,icon,child_px,ref_px,d,&flags)) {
+                    uint32_t packed[8];
+                    if(mini.mask && ld_preview_pack_compact(&l,&mini,packed)) {
+                        memcpy(ubo+0x140u,packed,sizeof packed);flags|=256u;
+                    } else memcpy(ubo+0x140u,&l,sizeof l);
+                    flags|=32u|(pose?128u:0u);status=4;
+                } else status=5;
+            }
+            if (g_home_options.debug_logging) {
+                static __thread int64_t last_model[8];
+                static __thread int last_status[8];
+                static unsigned reports;
+                unsigned i=(unsigned)draw->folder.model&7u;
+                if ((last_model[i]!=draw->folder.model || last_status[i]!=status) &&
+                    __atomic_load_n(&reports,__ATOMIC_RELAXED)<64u) {
+                    last_model[i]=draw->folder.model;last_status[i]=status;
+                    if (__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<64u)
+                        ld_blog("preview grid UBO model=%lld status=%d cells=%u mask=%08x motion=%d mini=%x",
+                            (long long)draw->folder.model,status,status==4?(l.dims&0xffffu):0,
+                            status==4?l.mask:0,pose,status==4&&(flags&256u)?mini.mask:0);
+                }
+            }
+        }
+    }
+#endif
     ld_write_u32(ubo, 0x94u, flags);
     memcpy(ubo + 0x98u, b->blk3, sizeof b->blk3);
     ld_write_f32(ubo, 0xacu, orig_edge_px);
-    memcpy(ubo + 0xb0u, is_small_icon ? b->tail_icon : b->tail_norm, 144u);
+    int icon_tail = is_small_icon;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+    icon_tail |= has_known_kind && known_kind == LD_GLASS_KIND_SMALL_ICON;
+#endif
+    memcpy(ubo + 0xb0u, icon_tail ? b->tail_icon : b->tail_norm, 144u);
+    if (icon_tail && !g_tls_icon_shadow_draw) {
+        /* The same render invocation must have admitted the complete quad.
+         * A tight/unknown clip retains the original in-quad contour. */
+        ld_write_f32(ubo, 0x12cu, 0.0f);
+        ld_write_f32(ubo, 0x130u, 0.0f);
+    }
     ld_write_f32(ubo, 0x13cu, pad_px);
 }
 
@@ -957,6 +1148,25 @@ __attribute__((used)) static void ld_prismal_fill_ubo(uint8_t *ubo, const struct
     struct ld_prismal_baked_ubo b;
     ld_prismal_bake_ubo(&b, opt, density);
     ld_prismal_fill_ubo_baked(ubo, &b, density, has_sharp_tex, 0, 0, g_tls_is_small_icon);
+}
+
+/* A positively tagged ShaderMask saveLayer must never be elided.
+ * Capture the current parent using the native resolve path, but do not
+ * modify what the child layer draws or the stock shader mask itself. */
+__attribute__((used)) static int ld_drawer_before_save_layer(void *canvas,uintptr_t caller){
+#ifdef LD_ICON_SF_RENDERER_H
+    int (*query)(void*,uintptr_t)=__atomic_load_n(&g_prismal_drawer_replay_query,__ATOMIC_ACQUIRE);
+    if(!query||!query(canvas,caller))return 0;
+    if(__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
+       g_ld_icon_rect_witness&&g_ld_icon_rect_witness->canvas==canvas&&
+       !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+       g_home_options.glass_enabled&&g_home_options.glass_icons&&
+       __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))
+        (void)ld_drawer_parent_begin(canvas);
+    return 1;
+#else
+    (void)canvas;(void)caller;return 0;
+#endif
 }
 
 __attribute__((used)) static int ld_should_elide_icon_savelayer(
@@ -1019,6 +1229,13 @@ __attribute__((naked)) static void repl_canvas_savelayer(void)
         "stp x2, x3, [sp, #0x20]\n"
         "stp x4, x5, [sp, #0x30]\n"
         "stp x6, x7, [sp, #0x40]\n"
+        "mov x1, x30\n"
+        "bl ld_drawer_before_save_layer\n"
+        "cbnz w0, 2f\n"
+        "ldp x0, x1, [sp, #0x10]\n"
+        "ldp x2, x3, [sp, #0x20]\n"
+        "ldp x4, x5, [sp, #0x30]\n"
+        "ldp x6, x7, [sp, #0x40]\n"
         "mov x0, x1\n"
         "mov x1, x2\n"
         "mov x2, x3\n"
@@ -1026,6 +1243,9 @@ __attribute__((naked)) static void repl_canvas_savelayer(void)
         "mov w4, w6\n"
         "bl ld_should_elide_icon_savelayer\n"
         "mov w9, w0\n"
+        "b 3f\n"
+        "2: mov w9, wzr\n"
+        "3:\n"
         "ldp x0, x1, [sp, #0x10]\n"
         "ldp x2, x3, [sp, #0x20]\n"
         "ldp x4, x5, [sp, #0x30]\n"
@@ -1045,12 +1265,35 @@ __attribute__((naked)) static void repl_canvas_savelayer(void)
 
 static __thread ld_sp_t g_tls_cached_wp_tex;
 static __thread void *g_tls_cached_wp_ctx;
-static __thread int g_tls_in_glass_acquire;
 
-__attribute__((used)) static int ld_compose_should_upscale(void)
+static int g_ld_compose_scale_verified;
+static int g_ld_compose_sampling_capability __attribute__((used));
+
+static int ld_compose_should_upscale(void)
 {
+#ifdef LD_ICON_SF_RENDERER_H
+    /* Drawer source and sampling quality are independent. The icon
+     * optimization may request native quarter-res without using wallpaper-only cache. */
+    if(ld_prismal_drawer_live_draw()&&(ld_glass_sampling_current()&LD_SAMPLING_ICON_ENABLED))return 0;
+#endif
     return g_tls_in_glass_acquire &&
-           __atomic_load_n(&g_prismal_no_downsample, __ATOMIC_RELAXED);
+           g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+           (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED);
+}
+
+/* Target 1383 ComposeTextures: s0 is stored at +0x54 and used to
+ * scale the 2D output texture dimensions at +0x320. Other arguments
+ * (Acquire s0, MakeBlur s1) are not this spatial multiplier. */
+__attribute__((used)) static float ld_compose_sampling_scale(float vendor)
+{
+    if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->compose;
+    if (!ld_compose_should_upscale()) return vendor;
+    /* Verified Acquire callsite supplies native 0.25. Keep the old
+     * full-resolution override for any different vendor Compose path. */
+    if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
+        vendor != 0.25f) return 1.0f;
+    return ld_glass_sampling_target(ld_glass_sampling_current());
 }
 
 /* Remember a native wallpaper input, but only an explicitly identified live
@@ -1081,6 +1324,44 @@ __attribute__((used)) static const ld_sp_t *ld_compose_resolve_wp(void *ctx, con
     return wp;
 }
 
+struct ld_prismal_compose_sources { const ld_sp_t *snap;const float *origin; };
+__attribute__((used)) static const ld_sp_t *ld_prismal_compose_sources(
+        void *ctx,const ld_sp_t *snap,const ld_sp_t *wp,const float *crop,const float *origin,
+        struct ld_prismal_compose_sources *out,uintptr_t caller){
+    out->snap=snap;out->origin=origin;
+#if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
+    struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+    /* A skipped native resolve must never feed an unfinished child texture
+     * to Compose. Complete the already-attested transaction even if a live
+     * settings publication arrived between EndPass and Compose. */
+    int reuse=ld_drawer_pass_reuse_compose(ctx,crop,caller),parent=0,root=0;
+    if(reuse){
+        struct ld_drawer_parent_key_tx *tx=g_tls_ld_drawer_parent_keys.tx;
+        if(reuse>0&&tx)parent=ld_drawer_parent_remap(tx->canvas,ctx,snap,wp,crop,&out->snap,&out->origin);
+        if(!parent&&!ld_drawer_pass_recover_current()){
+            static const ld_sp_t empty={0};out->snap=&empty;return &empty;
+        }
+    }
+    if(!parent&&caller==g_ld_drawer_parent_engine_base+0xc46ef8u&&
+       g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_NATIVE&&
+       draw&&ld_prismal_drawer_live_context(ctx)){
+        parent=ld_drawer_parent_remap(draw->canvas,ctx,snap,wp,crop,&out->snap,&out->origin);
+        root=parent?0:ld_drawer_root_observe_compose(draw->canvas,ctx,snap,crop);
+    }
+    if((parent||root)&&g_home_options.debug_logging){
+        static __thread uint64_t last;
+        struct timespec now;
+        if(!clock_gettime(CLOCK_MONOTONIC,&now)){
+            uint64_t ms=(uint64_t)now.tv_sec*1000u+now.tv_nsec/1000000u;
+            if(ms-last>=500u){last=ms;ld_blog("drawer glass live capture source=%s",parent?"mask-parent":"direct-root");}
+        }
+    }
+#else
+    (void)crop;(void)caller;
+#endif
+    return ld_compose_resolve_wp(ctx,snap,wp);
+}
+
 #if defined(__aarch64__)
 __attribute__((naked)) static void repl_compose_textures(void)
 {
@@ -1094,23 +1375,25 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "str x8, [sp, #0x50]\n"
         "stp s0, s1, [sp, #0x58]\n"
         "mov x0, x7\n"
-        "bl ld_compose_resolve_wp\n"
+        "add x5, sp, #0x68\n"
+        "ldr x6, [sp, #8]\n"
+        "bl ld_prismal_compose_sources\n"
         "mov x9, x0\n"
         "str x9, [sp, #0x60]\n"
-        "bl ld_compose_should_upscale\n"
-        "mov w10, w0\n"
+        "ldr s0, [sp, #0x58]\n"
+        "bl ld_compose_sampling_scale\n"
+        "str s0, [sp, #0x58]\n"
         "ldr x9, [sp, #0x60]\n"
         "ldp x0, x1, [sp, #0x10]\n"
         "ldp x2, x3, [sp, #0x20]\n"
         "ldp x4, x5, [sp, #0x30]\n"
         "ldp x6, x7, [sp, #0x40]\n"
+        "ldr x1, [sp, #0x68]\n"
+        "ldr x4, [sp, #0x70]\n"
         "ldr x8, [sp, #0x50]\n"
         "ldp s0, s1, [sp, #0x58]\n"
         "ldp x29, x30, [sp], #0x80\n"
         "mov x2, x9\n"
-        "cbz w10, 1f\n"
-        "fmov s0, #1.00000000\n"
-        "1:\n"
         "adrp x16, g_orig_compose_textures\n"
         "ldr x16, [x16, :lo12:g_orig_compose_textures]\n"
         "br x16\n"
@@ -1118,15 +1401,25 @@ __attribute__((naked)) static void repl_compose_textures(void)
 }
 #endif
 
+/* Match the native output-assignment contract. The sret pair is fresh
+ * return storage, while out_opt may own a previous shared texture. */
+static inline void ld_prismal_empty_blur(ld_sp_t *sret,ld_sp_t *out_opt){
+    if(out_opt){
+        ld_sp_t old=*out_opt;
+        *out_opt=(ld_sp_t){0};
+        ld_sp_release_shared(old.ctrl);
+    }
+    if(sret)*sret=(ld_sp_t){0};
+}
 static void repl_make_base_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_tex,
                                 ld_sp_t *out_opt, const void *cmd_buf, float blur, float scale)
 {
     if (__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) && blur < 0.5f) {
-        if (sret) { sret->ptr = NULL; sret->ctrl = NULL; }
-        if (out_opt) { out_opt->ptr = NULL; out_opt->ctrl = NULL; }
+        ld_prismal_empty_blur(sret,out_opt);
         return;
     }
-    if (__atomic_load_n(&g_prismal_no_downsample, __ATOMIC_ACQUIRE) &&
+    if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+        (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
     }
@@ -1137,14 +1430,15 @@ static void repl_make_reflect_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_
                                    ld_sp_t *out_opt, const void *cmd_buf, float blur, float scale)
 {
     if (__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) && blur < 0.5f) {
-        if (sret) { sret->ptr = NULL; sret->ctrl = NULL; }
-        if (out_opt) { out_opt->ptr = NULL; out_opt->ctrl = NULL; }
+        ld_prismal_empty_blur(sret,out_opt);
         return;
     }
-    if (__atomic_load_n(&g_prismal_no_downsample, __ATOMIC_ACQUIRE) &&
+    if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+        (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
     }
+    if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->reflect;
     g_orig_make_reflect_blur(sret, ctx, src_tex, out_opt, cmd_buf, blur, scale);
 }
 
@@ -1169,13 +1463,87 @@ static void repl_make_tinted_from_base(ld_sp_t *sret, void *ctx, const ld_sp_t *
     g_orig_make_tinted_from_base(sret, ctx, base_tex, refract_tex, tint_cfg, size, cmd_buf, blur);
 }
 
+/* Verified local native ClipRRect only. Active pass and command-buffer
+ * identity, exact current clip, and every previous rectangular clip must
+ * admit the complete padded quad. Never infer permission from size alone. */
+static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,float x,float y,float w,float h,float gx,float gy,float pad,uint64_t *lt,uint64_t *rb,int *reason) {
+    if(reason)*reason=0;
+#define LD_ICON_DRAW_DENY(n) do { if(reason)*reason=(n); return 0; } while(0)
+#ifdef LD_GLASS_SUPERELLIPSE_H
+    struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+    if(!g_icon_clip_engine_base)LD_ICON_DRAW_DENY(1);
+    if(!draw||!draw->known||draw->kind!=LD_GLASS_KIND_SMALL_ICON||draw->icon_identity!=1||!draw->canvas){
+        if(g_home_options.debug_logging){
+            static unsigned misses[5];unsigned why=!draw?0:!draw->known?1:draw->kind!=LD_GLASS_KIND_SMALL_ICON?2:draw->icon_identity!=1?3:4;
+            if(__atomic_fetch_add(&misses[why],1u,__ATOMIC_RELAXED)==0)
+                ld_blog("icon exterior draw owner rejected: why=%u kind=%d identity=%d",why,draw?(int)draw->kind:-1,draw?draw->icon_identity:-1);
+        }
+        LD_ICON_DRAW_DENY(2);
+    }
+    if(!entity||!pass||!g_orig_set_scissor||g_tls_scissor_pass!=pass||!g_tls_scissor_cmd||ld_icon_clip_ptr(pass,0x2d0)!=g_tls_scissor_cmd)LD_ICON_DRAW_DENY(3);
+    uintptr_t vt=ld_icon_clip_ptr(pass,0);if(vt!=g_icon_clip_engine_base+0x119e938u||ld_icon_clip_ptr((void*)vt,0x58)!=g_icon_clip_engine_base+0xe01148u)LD_ICON_DRAW_DENY(4);
+    uintptr_t contexts=0;unsigned n=0;
+    if(!ld_icon_clip_vector(draw->canvas,0x160,0x18,8,&contexts,&n)||!n)LD_ICON_DRAW_DENY(5);
+    /* LazyRenderingConfig::push_back and Restore attest a 24-byte record;
+     * DrawHyperMaterial reads the last word, not the vector head. */
+    uintptr_t ctx=ld_icon_clip_ptr((void*)(contexts+(n-1u)*0x18u),0x10);if(ctx<4096||ld_icon_clip_ptr((void*)ctx,0x20)!=(uintptr_t)pass)LD_ICON_DRAW_DENY(6);
+    int64_t pw=(int64_t)ld_icon_clip_u64(pass,0x20),ph=(int64_t)ld_icon_clip_u64(pass,0x28);
+    if(pw<1||ph<1||pw>32768||ph>32768)LD_ICON_DRAW_DENY(7);
+    /* Stock full negative-height VkViewport; reject rotated/custom viewport
+     * or projection. Entity coordinates are pass-local against this exact P. */
+    float vp[6];memcpy(vp,(const uint8_t*)pass+0x1958,sizeof vp);
+    if(vp[0]!=0||vp[2]!=(float)pw||!((vp[1]==(float)ph&&vp[3]==0)||(vp[1]==0&&vp[3]==(float)ph))||vp[4]!=0||vp[5]!=1)LD_ICON_DRAW_DENY(8);
+    float P[16];memcpy(P,(const uint8_t*)pass+0x178,64);
+    for(unsigned i=0;i<16;i++)if(!isfinite(P[i]))LD_ICON_DRAW_DENY(9);
+    if(fabsf(P[0]*(float)pw-2.f)>1e-6f||fabsf(P[5]*(float)ph+2.f)>1e-6f||fabsf(P[12]+1.f)>1e-5f||fabsf(P[13]-1.f)>1e-5f||fabsf(P[15]-1.f)>1e-5f||fabsf(P[1])+fabsf(P[3])+fabsf(P[4])+fabsf(P[7])+fabsf(P[8])+fabsf(P[9])+fabsf(P[11])>1e-6f)LD_ICON_DRAW_DENY(10);
+    struct ld_icon_clip_proof proof={0};
+    int snapshot_ok=ld_icon_clip_snapshot_depth_checked(draw->canvas,n,&proof,reason);
+    int admitted=snapshot_ok&&ld_icon_clip_scissor_checked(&proof,(const float*)entity,x,y,w,h,gx,gy,pad,pw,ph,g_tls_scissor_lt,g_tls_scissor_rb,lt,rb,reason);
+    if(g_home_options.debug_logging){
+        /* One sample per outcome: actual native geometry, no heap addresses.
+         * A future rejection can be separated from shader/visibility problems. */
+        static unsigned samples[LD_ICON_SHADOW_ROTATIONS][64];
+        unsigned code=admitted?0u:(reason&&*reason>0&&*reason<64?(unsigned)*reason:63u);
+        int rotation=-1;
+#ifdef LD_SCREEN_ROTATION_H
+        rotation=ld_screen_rotation();
+#endif
+        unsigned rot=rotation>=0&&rotation<=3?(unsigned)rotation+1u:0u;
+        unsigned expected=0;
+        if(__atomic_compare_exchange_n(&samples[rot][code],&expected,1u,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)){
+            if(code==29u){
+                const float *m=proof.matrix;
+                ld_blog("icon exterior rejected clip matrix rotation=%d depth=%u m=[%.5g,%.5g,%.5g,%.5g;%.5g,%.5g,%.5g,%.5g;%.5g,%.5g,%.5g,%.5g;%.5g,%.5g,%.5g,%.5g]",
+                    rotation,n,(double)m[0],(double)m[1],(double)m[2],(double)m[3],(double)m[4],(double)m[5],(double)m[6],(double)m[7],
+                    (double)m[8],(double)m[9],(double)m[10],(double)m[11],(double)m[12],(double)m[13],(double)m[14],(double)m[15]);
+            }
+            const float *em=(const float*)entity;
+            ld_blog("icon exterior proof: stage=%u rotation=%d depth=%u target=%lldx%lld origin=%.2f,%.2f clipM=[%.4f %.4f %.4f %.4f;%.2f %.2f] drawM=[%.4f %.4f %.4f %.4f;%.2f %.2f] base=[%.2f %.2f %.2f %.2f] parent=[%.2f %.2f %.2f %.2f] leaf=[%.2f %.2f %.2f %.2f] body=[%.2f %.2f %.2f %.2f] scissor=[%d %d %d %d]",
+                code,rotation,n,(long long)pw,(long long)ph,(double)proof.ox,(double)proof.oy,
+                (double)proof.matrix[0],(double)proof.matrix[1],(double)proof.matrix[4],(double)proof.matrix[5],(double)proof.matrix[12],(double)proof.matrix[13],
+                (double)em[0],(double)em[1],(double)em[4],(double)em[5],(double)em[12],(double)em[13],
+                (double)proof.base.l,(double)proof.base.t,(double)proof.base.r,(double)proof.base.b,
+                (double)proof.parent.l,(double)proof.parent.t,(double)proof.parent.r,(double)proof.parent.b,
+                (double)proof.leaf.l,(double)proof.leaf.t,(double)proof.leaf.r,(double)proof.leaf.b,
+                (double)x,(double)y,(double)w,(double)h,(int32_t)g_tls_scissor_lt,(int32_t)(g_tls_scissor_lt>>32),(int32_t)g_tls_scissor_rb,(int32_t)(g_tls_scissor_rb>>32));
+        }
+    }
+    return admitted;
+#else
+    (void)entity;(void)pass;(void)x;(void)y;(void)w;(void)h;(void)gx;(void)gy;(void)pad;(void)lt;(void)rb;return 0;
+#endif
+}
+#undef LD_ICON_DRAW_DENY
+
 static uint8_t repl_glass_contents_render(void *self, const void *ctx, const void *entity, void *pass)
 {
     uintptr_t prev = g_tls_glass_contents;
     int prev_sharp = g_tls_bound_sharp_tex;
     float prev_pad_px = g_tls_expand_pad_px;
     float prev_tx = g_tls_entity_tx, prev_ty = g_tls_entity_ty;
+    float prev_ox = g_tls_ubo_orig_ox, prev_oy = g_tls_ubo_orig_oy;
     int prev_small = g_tls_is_small_icon;
+    int prev_icon_shadow = g_tls_icon_shadow_draw;
     int prev_scope = g_tls_render_scope;
     int prev_kind = g_tls_render_kind;
     int prev_kind_known = g_tls_render_kind_known;
@@ -1184,13 +1552,17 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_expand_pad_px = 0.0f;
     g_tls_entity_tx = 0.0f;
     g_tls_entity_ty = 0.0f;
+    g_tls_ubo_orig_ox = 0.0f;
+    g_tls_ubo_orig_oy = 0.0f;
     g_tls_is_small_icon = 0;
+    g_tls_icon_shadow_draw = 0;
     g_tls_render_scope = LD_GLASS_SCOPE_GLOBAL;
     g_tls_render_kind = 0;
     g_tls_render_kind_known = 0;
 
     const struct ld_prismal_snapshot *snapshot = NULL;
     int expanded_rect = 0, expanded_alt = 0, expanded_geo = 0;
+    int icon_scissor_expand=0,icon_clip_reason=0;uint64_t icon_scissor_lt=0,icon_scissor_rb=0;
     float orig_rect[4] = {0, 0, 0, 0};
     float orig_alt[4] = {0, 0, 0, 0};
     float orig_geo[2] = {0, 0};
@@ -1238,36 +1610,22 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
         }
 #endif
         snapshot = ld_prismal_snapshot_enter();
-        if (entity) {
-            float m[16];
-            memcpy(m, entity, sizeof m);
-            if (isfinite(m[12]) && isfinite(m[13]) && fabsf(m[15] - 1.0f) < 0.05f) {
-                g_tls_entity_tx = m[12];
-                g_tls_entity_ty = m[13];
-                if (g_tls_is_small_icon) {
-                    float sx = sqrtf(m[0] * m[0] + m[1] * m[1]);
-                    float sy = sqrtf(m[4] * m[4] + m[5] * m[5]);
-                    float sc = fminf(sx, sy);
-                    g_tls_icon_scale = (isfinite(sc) && sc > 0.1f && sc < 4.0f) ? sc : 1.0f;
-                } else {
-                    g_tls_icon_scale = 1.0f;
-                }
-            } else {
-                g_tls_icon_scale = 1.0f;
+        const struct ld_prismal_baked_ubo *material = &snapshot->scope[g_tls_render_scope];
+        /* Only the per-icon raster fallback consumes translation; workspace
+         * scale cannot distinguish launching from returning. */
+        if (g_tls_is_small_icon && material->icon_return_fade && entity) {
+            float tx, ty, w;
+            memcpy(&tx, (const uint8_t *)entity + 12 * sizeof(float), sizeof tx);
+            memcpy(&ty, (const uint8_t *)entity + 13 * sizeof(float), sizeof ty);
+            memcpy(&w,  (const uint8_t *)entity + 15 * sizeof(float), sizeof w);
+            if (isfinite(tx) && isfinite(ty) && fabsf(w - 1.0f) < 0.05f) {
+                g_tls_entity_tx = tx;
+                g_tls_entity_ty = ty;
             }
-            if (g_tls_is_small_icon) {
-                float alt_w = orig_alt[2];
-                if (isfinite(alt_w) && alt_w > 10.0f && alt_w < 200.0f) {
-                    float geo_sc = orig_geo[0] / (alt_w * d);
-                    if (isfinite(geo_sc) && geo_sc > 0.1f && geo_sc < g_tls_icon_scale) {
-                        g_tls_icon_scale = geo_sc;
-                    }
-                }
-            }
-        } else {
-            g_tls_icon_scale = 1.0f;
         }
-        float pad_dp = snapshot->scope[g_tls_render_scope].pad_dp;
+        float pad_dp = material->pad_dp;
+        int icon_scope = g_tls_render_kind_known && g_tls_render_scope == LD_GLASS_SCOPE_ICON;
+        if (icon_scope) pad_dp = material->icon_shadow_pad_dp;
         float taskbar_lr_ov_dp = 0.0f;
         float taskbar_b_ov_dp = 0.0f;
         float lf_bg_off_x_dp = 0.0f;
@@ -1375,10 +1733,54 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
             if (isfinite(w) && isfinite(h) && w > 8.0f && h > 8.0f && w < 4000.0f && h < 4000.0f &&
                 isfinite(orig_geo[0]) && isfinite(orig_geo[1]) && orig_geo[0] > 8.0f && orig_geo[1] > 8.0f) {
                 float eff_pad_dp = pad_dp;
-                if (g_tls_is_small_icon) {
-                    /* 1x1 icons render inside a tight 167x167 EntityPass Clip RT; outer shadow
-                     * cannot extend past the 4 straight RT edges and would clip to 4 corner triangles. */
-                    eff_pad_dp = 0.0f;
+                if (g_tls_is_small_icon || icon_scope) {
+                    int admit = icon_scope && g_tls_is_small_icon && eff_pad_dp > 0.0f &&
+                        taskbar_lr_ov_dp == 0.0f && taskbar_b_ov_dp == 0.0f &&
+                        lf_bg_off_x_dp == 0.0f && lf_bg_off_y_dp == 0.0f;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+                    if (admit && ld_gse_matches_recorded_large_folder(orig_geo[0] / d, orig_geo[1] / d))
+                        admit = 0;
+#endif
+                    if (admit) {
+                        float x=use_alt?orig_alt[0]:orig_rect[0],y=use_alt?orig_alt[1]:orig_rect[1];
+                        /* A roomy scissor is not evidence of an independent
+                         * icon owner, current pass or safe ancestor clips.
+                         * Ordinary exterior geometry always needs the same
+                         * live native leaf proof, even with spare space. */
+                        icon_scissor_expand=ld_prismal_icon_local_clip(entity,pass,x,y,w,h,orig_geo[0],orig_geo[1],eff_pad_dp*d,&icon_scissor_lt,&icon_scissor_rb,&icon_clip_reason);
+                        admit=icon_scissor_expand;
+                    }
+                    if (!admit) { eff_pad_dp = 0.0f; if(!icon_clip_reason)icon_clip_reason=11; }
+                    g_tls_icon_shadow_draw = admit;
+                    if (icon_scope && material->icon_shadow_pad_dp > 0.0f && g_home_options.debug_logging) {
+                        int rotation=-1,identity=0;
+                        unsigned diagnostic_reason=(unsigned)icon_clip_reason;
+#ifdef LD_SCREEN_ROTATION_H
+                        rotation=ld_screen_rotation();
+#endif
+#ifdef LD_GLASS_SUPERELLIPSE_H
+                        if(g_ld_gse_draw_kind)identity=g_ld_gse_draw_kind->icon_identity;
+                        if(diagnostic_reason==2u){
+                            struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+                            diagnostic_reason=!draw?48u:(!draw->known||draw->kind!=LD_GLASS_KIND_SMALL_ICON)?49u:
+                                ld_icon_shadow_owner_reason(identity,draw->icon_identity_reasons);
+                        }
+#endif
+                        enum ld_icon_shadow_outcome outcome=!admit?LD_ICON_SHADOW_DENIED:
+                            (icon_scissor_expand?LD_ICON_SHADOW_EXPANDED:LD_ICON_SHADOW_FITS);
+                        ld_icon_shadow_record(&g_icon_shadow_diag,rotation,outcome,diagnostic_reason,identity,1);
+                        /* One example per outcome/reason and raw rotation. The
+                         * durable aggregate is exported separately even after log rotation. */
+                        static unsigned accepted[LD_ICON_SHADOW_ROTATIONS][2], rejected[LD_ICON_SHADOW_ROTATIONS][64];
+                        unsigned r=diagnostic_reason<64u?diagnostic_reason:63u;
+                        unsigned rot=(rotation>=0&&rotation<=3)?(unsigned)rotation+1u:0u;
+                        unsigned *counter=admit?&accepted[rot][!!icon_scissor_expand]:&rejected[rot][r];
+                        unsigned count=__atomic_load_n(counter,__ATOMIC_RELAXED);
+                        if(!count&&__atomic_compare_exchange_n(counter,&count,1u,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED))
+                            ld_blog("prismal icon exterior shadow %s: rotation=%d identity=%d geo=%.1fx%.1f pad=%.1f current_scissor=%d clip_reason=%d",
+                                admit?(icon_scissor_expand?"local-leaf-expanded":"admitted"):"clip-limited",rotation,identity,
+                                (double)orig_geo[0],(double)orig_geo[1],(double)material->icon_shadow_pad_dp,g_tls_scissor_pass==pass,(int)diagnostic_reason);
+                    }
                 }
                 if (eff_pad_dp > 0.0f || taskbar_lr_ov_dp > 0.0f || taskbar_b_ov_dp > 0.0f ||
                     lf_bg_off_x_dp != 0.0f || lf_bg_off_y_dp != 0.0f) {
@@ -1461,21 +1863,62 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
 #endif
     }
 
-    int scissor_widened = 0;
+    _Static_assert(LD_GLASS_SCOPE_COUNT==LD_SHADOW_COMPONENT_SCOPES,"component scope diagnostic ABI");
+    int scissor_widened = 0,scissor_restored=0;
+    int component_candidate=expanded_geo&&!g_tls_is_small_icon&&g_tls_render_scope!=LD_GLASS_SCOPE_ICON;
+    int component_has_tracker=pass&&g_orig_set_scissor&&g_tls_scissor_pass==pass;
     uint64_t saved_sc_lt = 0, saved_sc_rb = 0;
-    if (expanded_geo && pass && g_orig_set_scissor) {
-        if (g_tls_scissor_pass == pass) {
-            saved_sc_lt = g_tls_scissor_lt;
-            saved_sc_rb = g_tls_scissor_rb;
-            scissor_widened = 1;
+    uintptr_t saved_sc_cmd=0;
+    if (expanded_geo && pass && g_orig_set_scissor && g_tls_scissor_pass==pass) {
+        uint64_t next_lt=0,next_rb=0;
+        int tracked=1;
+        if(g_icon_clip_engine_base){
+            /* Exact RenderPassVK::SetScissor does not clamp to the target.
+             * Verify the same command buffer and its real extent before
+             * recording any temporary override, including non-icon draws. */
+            uintptr_t vt=ld_icon_clip_ptr(pass,0);
+            tracked=vt==g_icon_clip_engine_base+0x119e938u&&
+                ld_icon_clip_ptr((void*)vt,0x58)==g_icon_clip_engine_base+0xe01148u&&
+                g_tls_scissor_cmd&&ld_icon_clip_ptr(pass,0x2d0)==g_tls_scissor_cmd;
+            if(tracked){
+                uint64_t pw=ld_icon_clip_u64(pass,0x20),ph=ld_icon_clip_u64(pass,0x28);
+                tracked=pw>0&&pw<=32768&&ph>0&&ph<=32768;
+                if(tracked)next_rb=ld_icon_scissor_xy((int32_t)pw,(int32_t)ph);
+            }
+        } else {
+            /* Legacy engine: preserve the prior bounded, balanced behavior
+             * only if the same pass has a known scissor to restore. */
+            next_rb=ld_icon_scissor_xy(4096,4096);
         }
-        g_orig_set_scissor(pass, 0ull, ((uint64_t)4096u << 32) | 4096u);
+        if(tracked&&(icon_scissor_expand||
+           (!g_tls_is_small_icon&&g_tls_render_scope!=LD_GLASS_SCOPE_ICON))){
+            if(icon_scissor_expand){next_lt=icon_scissor_lt;next_rb=icon_scissor_rb;}
+            saved_sc_lt=g_tls_scissor_lt;saved_sc_rb=g_tls_scissor_rb;
+            saved_sc_cmd=g_tls_scissor_cmd;scissor_widened=1;
+            g_orig_set_scissor(pass,next_lt,next_rb);
+        }
     }
 
     uint8_t ret = g_orig_glass_contents_render(self, ctx, entity, pass);
 
-    if (scissor_widened && g_orig_set_scissor) {
-        g_orig_set_scissor(pass, saved_sc_lt, saved_sc_rb);
+    if (scissor_widened && g_orig_set_scissor &&
+        (!g_icon_clip_engine_base||ld_icon_clip_ptr(pass,0x2d0)==saved_sc_cmd)) {
+        g_orig_set_scissor(pass,saved_sc_lt,saved_sc_rb);
+        scissor_restored=1;
+        /* Nested render contexts may update the tracker. Its last actual
+         * call is now this restored outer pass, not the nested state. */
+        g_tls_scissor_pass=pass;g_tls_scissor_cmd=saved_sc_cmd;
+        g_tls_scissor_lt=saved_sc_lt;g_tls_scissor_rb=saved_sc_rb;
+    }
+
+    if(component_candidate&&g_home_options.debug_logging){
+        int rotation=-1;
+#ifdef LD_SCREEN_ROTATION_H
+        rotation=ld_screen_rotation();
+#endif
+        enum ld_component_scissor_outcome outcome=scissor_restored?LD_COMPONENT_BALANCED:
+            scissor_widened?LD_COMPONENT_CMD_CHANGED:component_has_tracker?LD_COMPONENT_BAD_TARGET:LD_COMPONENT_NO_TRACKER;
+        ld_component_scissor_record(&g_icon_shadow_diag,rotation,(unsigned)g_tls_render_scope,outcome);
     }
 
     if (expanded_alt)  memcpy((uint8_t *)self + 0x1d8u, orig_alt, sizeof orig_alt);
@@ -1485,8 +1928,11 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_render_kind = prev_kind;
     g_tls_render_scope = prev_scope;
     g_tls_is_small_icon = prev_small;
+    g_tls_icon_shadow_draw = prev_icon_shadow;
     g_tls_entity_tx = prev_tx;
     g_tls_entity_ty = prev_ty;
+    g_tls_ubo_orig_ox = prev_ox;
+    g_tls_ubo_orig_oy = prev_oy;
     g_tls_expand_pad_px = prev_pad_px;
     g_tls_bound_sharp_tex = prev_sharp;
     g_tls_glass_contents = prev;
@@ -1554,14 +2000,17 @@ static uint8_t repl_bind_ubo(void *binder, void *buffer_view)
                 const struct ld_prismal_baked_ubo *baked = &snapshot->scope[scope];
                 int sharp = g_tls_bound_sharp_tex;
 
-                float orig_ox = 0.0f, orig_oy = 0.0f;
-                memcpy(&orig_ox, ubo + 0x00u, sizeof orig_ox);
-                memcpy(&orig_oy, ubo + 0x04u, sizeof orig_oy);
-                g_tls_ubo_orig_ox = isfinite(orig_ox) ? orig_ox : 0.0f;
-                g_tls_ubo_orig_oy = isfinite(orig_oy) ? orig_oy : 0.0f;
+                if (g_tls_is_small_icon && baked->icon_return_fade) {
+                    float orig_ox = 0.0f, orig_oy = 0.0f;
+                    memcpy(&orig_ox, ubo + 0x00u, sizeof orig_ox);
+                    memcpy(&orig_oy, ubo + 0x04u, sizeof orig_oy);
+                    g_tls_ubo_orig_ox = isfinite(orig_ox) ? orig_ox : 0.0f;
+                    g_tls_ubo_orig_oy = isfinite(orig_oy) ? orig_oy : 0.0f;
+                }
 
-                static volatile unsigned logged;
-                if (__atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) == 0) {
+                static unsigned logged;
+                if (!__atomic_load_n(&logged, __ATOMIC_RELAXED) &&
+                    !__atomic_exchange_n(&logged, 1u, __ATOMIC_RELAXED)) {
                     float gx = 0.0f, gy = 0.0f, gz = 0.0f, ix = 0.0f, iy = 0.0f, sx = 0.0f, sy = 0.0f;
                     uint32_t um = 0;
                     int32_t cs = 0;
@@ -1679,10 +2128,15 @@ static uintptr_t ld_find_frag_shader_in_desc(uintptr_t desc, const char **out_na
                 uintptr_t parent = 0;
                 memcpy(&parent, (const void *)(node + 0x10u), sizeof parent);
                 if (!parent || parent == end_node) { node = parent; break; }
-                uintptr_t pleft = 0;
+                /* Save the child before ascending. Comparing the left
+                 * child to the already assigned parent skips the actual
+                 * in-order successor (including a fragment stage at root). */
+                uintptr_t child=node,pleft=0,pright=0;
                 memcpy(&pleft, (const void *)(parent + 0x00u), sizeof pleft);
+                memcpy(&pright, (const void *)(parent + 0x08u), sizeof pright);
+                if(parent==child||(pleft!=child&&pright!=child))return 0;
                 node = parent;
-                if (pleft == node) break;
+                if (pleft == child) break;
             }
         }
     }
@@ -1691,9 +2145,8 @@ static uintptr_t ld_find_frag_shader_in_desc(uintptr_t desc, const char **out_na
 
 static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *dev_holder,
                                      const void *lib, int64_t category, const void *sampler) {
-    unsigned call_idx = __atomic_add_fetch(&g_pipeline_vk_calls, 1u, __ATOMIC_RELAXED);
     uintptr_t d = (uintptr_t)desc;
-    int swapped = 0;
+    int swapped = 0, family_locked = 0;
     int clip_test_cleared = 0;
     uint8_t saved_depth = 0, saved_front_stencil = 0, saved_back_stencil = 0;
     uintptr_t frag_fn = 0;
@@ -1703,18 +2156,22 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
         size_t nlen = 0;
         const char *fname = NULL;
         frag_fn = ld_find_frag_shader_in_desc(d, &fname, &nlen);
-        if (call_idx <= 15) {
-            size_t llen = 0;
-            const char *lbl = ld_read_libcxx_str((const uint8_t *)(d + 0x18u), &llen);
-            ld_blog("prismal: PipelineVK::Create #%u lbl=%.*s frag=%.*s",
-                    call_idx, (int)(llen < 48 ? llen : 48), lbl ? lbl : "(null)",
-                    (int)(nlen < 64 ? nlen : 64), fname ? fname : "(null)");
-        }
         if (frag_fn) {
             int prismal_on = __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE);
             int soft_se_on = !prismal_on && __atomic_load_n(&g_soft_glass_se_active, __ATOMIC_ACQUIRE);
             int is_glass_v13 = (fname && nlen >= 12 && strncmp(fname, "mi_glass_v13", 12) == 0);
-            int is_legacy = (fname && nlen >= 18 && memcmp(fname + 12, "_f16_legacy", 11) == 0);
+            int is_legacy = (fname && nlen >= 23 && memcmp(fname + 12, "_f16_legacy", 11) == 0);
+            if(is_glass_v13){
+                /* Even stock variants must not read a module while another
+                 * thread has temporarily replaced it. No render-time lock. */
+                if(g_prismal_pipeline_depth++==0)pthread_mutex_lock(&g_prismal_pipeline_lock);
+                family_locked=1;
+                if(g_home_options.debug_logging){
+                    static unsigned logged_variants[2];
+                    if(__atomic_fetch_add(&logged_variants[!!is_legacy],1u,__ATOMIC_RELAXED)<2u)
+                        ld_blog("prismal pipeline family frag=%.*s legacy=%d prismal=%d",(int)(nlen<80u?nlen:80u),fname,is_legacy,prismal_on);
+                }
+            }
             if (is_glass_v13 && (prismal_on || (soft_se_on && !is_legacy))) {
                 const uint32_t *spv_code = prismal_on ? g_prismal_os4_spv : k_soft_glass_se_spv;
                 size_t spv_bytes = prismal_on ? sizeof g_prismal_os4_spv : sizeof k_soft_glass_se_spv;
@@ -1736,10 +2193,8 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
                             ci.pCode = spv_code;
                             uint64_t mod = 0;
                             int32_t vrc = create_sm(vk_dev, &ci, NULL, &mod);
-                            ld_blog("%s: vkCreateShaderModule dev=%llx rc=%d mod=%llx (%zu bytes)",
-                                    prismal_on ? "prismal" : "soft_glass_se",
-                                    (unsigned long long)vk_dev, (int)vrc, (unsigned long long)mod,
-                                    spv_bytes);
+                            ld_blog("%s: fragment shader module creation rc=%d (%zu bytes)",
+                                    prismal_on ? "prismal" : "soft_glass_se",(int)vrc,spv_bytes);
                             if (vrc == 0 && mod) {
                                 g_prismal_vk_module = mod;
                                 g_prismal_vk_device = vk_dev;
@@ -1765,8 +2220,11 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
                                 *(uint8_t *)(d + 0x84u) = 0;
                                 *(uint8_t *)(d + 0x94u) = 0;
                                 clip_test_cleared = 1;
-                                ld_blog("prismal: cleared depth/stencil clip on mi_glass_v13 (depth=%u front=%u back=%u)",
-                                        (unsigned)saved_depth, (unsigned)saved_front_stencil, (unsigned)saved_back_stencil);
+                                if(g_home_options.debug_logging){
+                                    static unsigned clip_reported[2];
+                                    if(__atomic_exchange_n(&clip_reported[!!is_legacy],1u,__ATOMIC_RELAXED)==0)
+                                        ld_blog("prismal: analytic glass clip pipeline legacy=%d",is_legacy);
+                                }
                             }
                         }
                     }
@@ -1784,6 +2242,7 @@ static void *repl_pipeline_vk_create(void *sret, const void *desc, const void *d
     if (swapped && frag_fn) {
         memcpy((void *)(frag_fn + 0x48u), &saved_mod, sizeof saved_mod);
     }
+    if(family_locked&&--g_prismal_pipeline_depth==0)pthread_mutex_unlock(&g_prismal_pipeline_lock);
     return ret;
 }
 
@@ -1877,6 +2336,9 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
                                         const struct ld_prismal_options *initial_opts)
 {
     static int state;
+    if (initial_opts)
+        ld_glass_sampling_initialize(initial_opts->disable_stationary_downsample,
+            initial_opts->icon_downsample, initial_opts->stationary_sampling_scale);
     if (state) return;
     if (!gui_enabled && access(LD_PRISMAL_MARKER, F_OK) != 0) {
         return;
@@ -1885,14 +2347,8 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         pthread_mutex_lock(&g_prismal_conf_lock);
         ld_prismal_publish_opts_locked(initial_opts, NULL);
         pthread_mutex_unlock(&g_prismal_conf_lock);
-        __atomic_store_n(&g_prismal_no_downsample,
-                         initial_opts->disable_stationary_downsample ? 1 : 0,
-                         __ATOMIC_RELEASE);
         __atomic_store_n(&g_prismal_motion_downsample,
                          initial_opts->motion_downsample ? 1 : 0,
-                         __ATOMIC_RELEASE);
-        __atomic_store_n(&g_prismal_icon_downsample,
-                         initial_opts->icon_downsample ? 1 : 0,
                          __ATOMIC_RELEASE);
         __atomic_store_n(&g_prismal_icon_fixed_wallpaper,
                          initial_opts->icon_fixed_wallpaper ? 1 : 0,
@@ -1902,6 +2358,16 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     struct ld_hyper_engine_info eng;
     if (!ld_hyper_engine_locate(&eng)) return;
     uintptr_t base = eng.elf_base;
+#ifdef LD_ICON_SF_RENDERER_H
+    /* Before any of the relevant engine entry points are patched. */
+    int ws_fade_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_FADE_SAMPLING,
+        "workstation icon fade sampling");
+    int ws_motion_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_MOTION,
+        "workstation animation glass bypass");
+    if(g_home_options.glass_enabled&&g_home_options.glass_icons&&ld_drawer_parent_install(&eng)&&
+       ld_drawer_cache_route_install(api,&eng))
+        __atomic_store_n(&g_drawer_parent_frame_cleanup,ld_drawer_parent_frame_end,__ATOMIC_RELEASE);
+#endif
 
     uintptr_t pipe_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller10PipelineVK6CreateE",
                                                       LD_HINT_PIPELINE_VK_CREATE,
@@ -1942,27 +2408,41 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     uintptr_t blur_addrs[2] = {0, 0};
     blur_addrs[0] = ld_he_resolve_sym_prefix(&eng, "_ZN8impeller19MiGlassFilterHelper17MakeBaseBlurImageE");
     blur_addrs[1] = ld_he_resolve_sym_prefix(&eng, "_ZN8impeller19MiGlassFilterHelper20MakeReflectBlurImageE");
-    if (!blur_addrs[0] || !blur_addrs[1]) {
-        uintptr_t b_hint0 = base + LD_HINT_MAKE_BASE_BLUR;
-        uintptr_t b_hint1 = base + LD_HINT_MAKE_REFLECT_BLUR;
-        if (b_hint0 >= eng.text_start && b_hint0 + 32u <= eng.text_end &&
-            b_hint1 >= eng.text_start && b_hint1 + 32u <= eng.text_end &&
-            ld_he_match_masked(b_hint0, ld_pg_pat_make_blur, NULL, 8) &&
-            ld_he_match_masked(b_hint1, ld_pg_pat_make_blur, NULL, 8)) {
-            if (!blur_addrs[0]) blur_addrs[0] = b_hint0;
-            if (!blur_addrs[1]) blur_addrs[1] = b_hint1;
-        } else {
-            uintptr_t fb[2] = {0, 0};
-            ld_he_scan_masked_range(eng.text_start, eng.text_end,
-                                    ld_pg_pat_make_blur, NULL, 8, fb, 2);
-            if (!blur_addrs[0]) blur_addrs[0] = fb[0];
-            if (!blur_addrs[1]) blur_addrs[1] = fb[1];
+    if (!ld_prismal_blur_pair(blur_addrs,NULL,0)) {
+        uintptr_t hints[2]={base+LD_HINT_MAKE_BASE_BLUR,base+LD_HINT_MAKE_REFLECT_BLUR};
+        int hints_ok=hints[0]!=hints[1];
+        for(unsigned i=0;i<2&&hints_ok;i++)hints_ok=hints[i]>=eng.text_start&&hints[i]<eng.text_end&&
+            eng.text_end-hints[i]>=32u&&ld_he_match_masked(hints[i],ld_pg_pat_make_blur,NULL,8);
+        if(!hints_ok||!ld_prismal_blur_pair(blur_addrs,hints,2)){
+            uintptr_t hits[3]={0};
+            const size_t count=ld_he_scan_masked_range(eng.text_start,eng.text_end,
+                ld_pg_pat_make_blur,NULL,8,hits,3);
+            if(!ld_prismal_blur_pair(blur_addrs,hits,count)){
+                state=1;
+                __atomic_store_n(&g_ld_compose_sampling_capability,LD_SAMPLING_UNSUPPORTED,__ATOMIC_RELEASE);
+                ld_blog("Prismal install skipped: blur functions unresolved or ambiguous");
+                return;
+            }
         }
     }
 
     if (getc_addr) g_fn_devbuf_get_contents = (uint8_t *(*)(void *))getc_addr;
     if (flush_addr) g_fn_devbuf_flush = (void (*)(void *, const ld_opt_range_t *))flush_addr;
 
+#ifdef LD_ICON_SF_RENDERER_H
+    /* Exact binary layout for the clip proof. This runs before installing
+     * Render/SetScissor and the other DrawHyperMaterial observations. */
+    if(!g_icon_clip_engine_base&&render_addr==base+0xd69e00u&&sc_addr==base+0xe01148u&&
+        ld_engine_1383_match(&eng,LD_ENGINE_1383_ICON_CLIP,"icon exterior clip")){
+        g_icon_clip_engine_base=base;ld_blog("prismal icon leaf exterior clip exact engine gate ready");
+        ld_icon_rect_witness_install(api,&eng);
+    }
+    /* RestoreClipState is independently hashed by the icon clip installer.
+     * Only now may the paired optimization patch its function entry. */
+    if(g_icon_clip_engine_base==base&&g_ld_drawer_parent_engine_base==base&&
+       __atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE))
+        (void)ld_drawer_pass_reuse_install(api,&eng);
+#endif
     int prc = -1, b1 = -1, b2 = -1, t1 = -1, r1 = -1, m1 = -1, u1 = -1, c1 = -1, s1 = -1, sl1 = -1;
     if (api && api->hook) {
         if (pipe_addr) {
@@ -2008,6 +2488,21 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         }
 #if defined(__aarch64__)
         if (ct_addr) {
+            /* Verify the actual pixel-dimension multiply, not just a generic
+             * C++ prologue. Unknown layouts retain the prior 100% override. */
+            static const uint32_t compose_scale_words[] = {
+                0xbd41dfe7u, 0xbd018be1u, 0x0f879084u,
+                0x0ea18884u, 0x0ea1b884u, 0x0ea66483u,
+            };
+            static const uint32_t compose_scale_store = 0xbd01dfe0u;
+            int verified = ct_addr >= eng.text_start && ct_addr <= eng.text_end &&
+                eng.text_end - ct_addr >= 0x330u &&
+                ld_he_match_masked(ct_addr + 0x54u, &compose_scale_store, NULL, 1) &&
+                ld_he_match_masked(ct_addr + 0x318u, compose_scale_words, NULL, 6);
+            if (!g_orig_compose_textures) {
+                __atomic_store_n(&g_ld_compose_scale_verified, verified, __ATOMIC_RELEASE);
+                ld_blog("prismal Compose sampling multiplier verified=%d", verified);
+            }
             c1 = g_orig_compose_textures ? 0
                 : api->hook((void *)ct_addr, (void *)repl_compose_textures,
                             &g_orig_compose_textures);
@@ -2025,6 +2520,24 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         g_fn_devbuf_get_contents && g_fn_devbuf_flush) {
         __atomic_store_n(&g_prismal_glass_active, 1, __ATOMIC_RELEASE);
     }
+    /* Only publish after this engine was actually located and examined. */
+#if defined(__aarch64__)
+    __atomic_store_n(&g_ld_compose_sampling_capability,
+        ld_sampling_capability(api && api->hook,
+            __atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE),
+            c1 == 0 && g_orig_compose_textures != NULL &&
+            __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)),
+        __ATOMIC_RELEASE);
+#endif
+#ifdef LD_ICON_SF_RENDERER_H
+    __atomic_store_n(&g_ld_ws_icon_fade_sampling_ready,
+        ws_fade_verified && c1==0 && g_orig_compose_textures &&
+        __atomic_load_n(&g_ld_compose_scale_verified,__ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
+    ld_blog("workstation icon fade sampling ready=%d",g_ld_ws_icon_fade_sampling_ready);
+    if(ws_motion_verified&&__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))
+        __atomic_store_n(&g_ws_glass_motion_engine,base,__ATOMIC_RELEASE);
+#endif
     ld_blog("prismal v2.7.9 hooks: pipe=%d baseBlur=%d reflBlur=%d tint=%d render=%d mask=%d ubo=%d sc=%d compose=%d savelayer=%d spv=%zu",
             prc, b1, b2, t1, r1, m1, u1, s1, c1, sl1, sizeof g_prismal_os4_spv);
 }

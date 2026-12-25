@@ -483,6 +483,7 @@ private fun LiquidDockSettings(
                         padding, prefs, masterEnabled, ScopedGlassOptics.DOCK, "Dock 栏",
                         searchFocus = searchFocusKey?.takeIf { searchFocusPage == Page.DockGlassAll.name }
                             ?.let { SettingsFocusRequest(Page.DockGlassAll, it, searchFocusSequence) },
+                        onOpenEdge = { navigateTo(Page.DockEdge) },
                     )
                     Page.IconGlassAll -> ScopedGlassSettingsPage(
                         padding, prefs, masterEnabled, ScopedGlassOptics.ICON, "桌面图标",
@@ -503,6 +504,7 @@ private fun LiquidDockSettings(
                         padding, prefs, masterEnabled, ScopedGlassOptics.POPUP, "弹出菜单",
                         searchFocus = searchFocusKey?.takeIf { searchFocusPage == Page.PopupGlassAll.name }
                             ?.let { SettingsFocusRequest(Page.PopupGlassAll, it, searchFocusSequence) },
+                        onOpenEdge = { navigateTo(Page.PopupEdge) },
                     )
                     Page.GlassIcons -> GlassIconsPage(padding, prefs, masterEnabled, ::navigateTo,
                         searchFocusKey?.takeIf { searchFocusPage == Page.GlassIcons.name }

@@ -3,8 +3,9 @@
 This produces an unsigned APK; signing is a separate step.
 
 16KB page alignment (Android 15+):
-  - 所有 STORED（未压缩）条目在 zip 内的**数据偏移**必须按 16KB 对齐，
-    这样它们可以被直接 mmap；`.so` 另需 ELF 的 PT_LOAD p_align=0x4000（由链接参数保证）。
+  - STORED（未压缩）的原生 .so 文件在 ZIP 内的**数据偏移**必须按 16KB 对齐，
+    这样它们可以被直接 mmap；其余 STORED 条目需 4 字节对齐。
+    .so 另需 ELF 的 PT_LOAD p_align >= 0x4000（由链接参数保证）。
   - build-tools 29 的 zipalign 没有 -P（16KB）选项，且它的 -p 会重算 extra 字段、
     把这里算好的对齐破坏掉 —— 所以**不再调用 zipalign**，对齐全部在这里完成。
   - 16KB 是 4KB 的整数倍，因此同时满足 4KB 页设备。

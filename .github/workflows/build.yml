@@ -16,6 +16,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 env:
   NDK_VERSION: '28.2.13676358'
 
@@ -28,6 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Audit Security Center zero-copy constraints
         shell: bash
         run: |
@@ -126,6 +131,14 @@ jobs:
           grep -F 'com.hellovoid.liquiddock.ModuleMain -> com.hellovoid.liquiddock.ModuleMain:' "$MAP"
           bash scripts/ci_package_os4_apk.sh "$APK" build/outputs/apk/release/LiquidDock-release-debug-signed.apk
           echo "Unit tests, Release R8 and packaging: ${SECONDS}s"
+          {
+            echo "Source: $GITHUB_REPOSITORY"
+            echo "Commit: $GITHUB_SHA"
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Signature: Public, fixed LiquidDock debug test key (not release)"
+            sha256sum build/outputs/apk/release/LiquidDock-release-debug-signed.apk
+            sha256sum os4/out/libliquiddock4.so
+          } > os4/out/LiquidDock4-release-provenance.txt
       # Preserve the previous same-key A/B experiment when deliberately requested.
       - name: Optional optimized Debug A/B
         if: github.event_name == 'workflow_dispatch' && inputs.compare_debug
@@ -144,6 +157,14 @@ jobs:
           test -f "$MAP"
           grep -F 'com.hellovoid.liquiddock.ModuleMain -> com.hellovoid.liquiddock.ModuleMain:' "$MAP"
           bash scripts/ci_package_os4_apk.sh "$APK" os4/out/LiquidDock-os4-debug.apk
+          {
+            echo "Source: $GITHUB_REPOSITORY"
+            echo "Commit: $GITHUB_SHA"
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Signature: Public, fixed LiquidDock debug test key (not release)"
+            sha256sum os4/out/LiquidDock-os4-debug.apk
+            sha256sum os4/out/libliquiddock4.so
+          } > os4/out/LiquidDock4-provenance.txt
       - uses: actions/upload-artifact@v4
         with:
           name: LiquidDock-release-debug-key-r8-test
@@ -161,10 +182,18 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.compare_debug
         with:
           name: LiquidDock-os4-debug-${{ github.sha }}
-          path: os4/out/LiquidDock-os4-debug.apk
+          path: |
+            os4/out/LiquidDock-os4-debug.apk
+            os4/out/LiquidDock4-provenance.txt
           if-no-files-found: error
           retention-days: 5
           compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiquidDock-release-provenance-${{ github.sha }}
+          path: os4/out/LiquidDock4-release-provenance.txt
+          if-no-files-found: error
+          retention-days: 5
       - uses: actions/upload-artifact@v4
         with:
           name: LiquidDock-build-source

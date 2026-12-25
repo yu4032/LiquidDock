@@ -59,6 +59,112 @@ static int ld_layout_write_verified(const uintptr_t *cells, const uintptr_t *mod
     return 1;
 }
 
+/* Publish a HOME placement only after both actual coordinate owners agree
+ * with the source and every target write is witnessed. This is shared by
+ * complete and transient-subset restores; a failed durable save rolls back
+ * the actual cells/models and never authorizes the vendor continuation. */
+static int ld_layout_publish_verified_locked(int slot,const char *path,
+        const struct ld_layout_memory *memory,const uintptr_t *cells,const uintptr_t *models,
+        const struct ld_layout_item *source,const struct ld_layout_item *target,size_t n)
+{
+    if(!n)return 0;
+    unsigned cell_cid=ld_layout_object_cid(cells[0]);
+    if(!cell_cid)return 0;
+    for(size_t i=0;i<n;i++) {
+        if(ld_layout_object_cid(cells[i])!=cell_cid||!ld_layout_object_cid(models[i]))return 0;
+        if((source[i].x!=target[i].x||source[i].y!=target[i].y)&&
+           (ld_dart_is_ro_addr(cells[i])||ld_dart_is_ro_addr(models[i])))return 0;
+    }
+    if(!ld_layout_write_verified(cells,models,source,n))return 0;
+    ld_layout_write_items(cells,models,target,n);
+    if(!ld_layout_write_verified(cells,models,target,n)||!ld_layout_save(path,memory)) {
+        ld_layout_write_items(cells,models,source,n);
+        ld_blog("layout transaction rolled back: readback or save failed (source=%d)",
+                ld_layout_write_verified(cells,models,source,n));
+        return 0;
+    }
+    ld_layout_invalidate_pending_locked(slot);
+    return 1;
+}
+
+/* A rotating HOME can temporarily omit a wide widget from the occupied-cell
+ * list. Do not re-plan the survivors (which would consume the widget's slot),
+ * nor synthesize a cell for the detached widget. A complete, identical-ID,
+ * same-page, two-direction profile is required to reserve the missing root.
+ * Live old-grid coordinates can be newer than that profile after a user edit;
+ * only a valid full old-grid union is evidence sufficient to reconcile it. */
+static int ld_layout_rotation_subset(struct ld_layout_memory *memory,
+        const struct ld_layout_item *source, size_t count, int direction,
+        int oldcols, int oldrows, int cols, int rows, struct ld_layout_item *target)
+{
+    if (direction < 0 || direction > 1 || !count ||
+        memory->columns == memory->rows || memory->active_direction != 1-direction ||
+        cols != (direction ? memory->rows : memory->columns) ||
+        rows != (direction ? memory->columns : memory->rows) ||
+        oldcols != rows || oldrows != cols ||
+        !ld_layout_memory_valid(memory)) return 0;
+    size_t full_count = memory->count[direction];
+    if (count >= full_count || full_count != memory->count[1-direction]) return 0;
+    struct ld_layout_item *old = memory->items[1-direction];
+    const struct ld_layout_item *want = memory->items[direction];
+    int drift=0;
+    for (size_t k=0;k<count;k++) target[k].id=-1;
+    for (size_t i=0; i<full_count; i++) {
+        size_t j=0; while(j<full_count && want[j].id!=old[i].id) j++;
+        if(j==full_count || old[i].screen!=want[j].screen ||
+           old[i].sx!=want[j].sx || old[i].sy!=want[j].sy) return 0;
+        size_t k=0; while(k<count && source[k].id!=old[i].id) k++;
+        if(k == count) {
+            /* Restrict missing-ID tolerance to a multi-cell rectangle which
+             * cannot stay at its remembered position across rotation. Test
+             * either direction so a still-detached widget can rotate back. */
+            if((old[i].sx==1 && old[i].sy==1) ||
+               (ld_layout_bounds(&old[i],cols,rows) && ld_layout_bounds(&want[j],oldcols,oldrows))) return 0;
+            size_t p=0; while(p<count && source[p].screen!=old[i].screen) p++;
+            if(p==count) return 0; /* An entire missing page is not evidence. */
+            continue;
+        }
+        const struct ld_layout_item *live=&source[k];
+        if(live->screen!=old[i].screen || live->sx!=old[i].sx || live->sy!=old[i].sy) return 0;
+        int matches_old=live->x==old[i].x && live->y==old[i].y;
+        int matches_target=live->x==want[j].x && live->y==want[j].y;
+        if(!matches_old && !matches_target) drift=1;
+        target[k]=want[j];
+    }
+    /* Each actual live ID must be present exactly once in the full profile.
+     * Target validity for the full profile above reserves missing rectangles. */
+    for(size_t k=0;k<count;k++) if(target[k].id!=source[k].id) return 0;
+    if(!ld_layout_valid(target,count,cols,rows)) return 0;
+    if(drift) {
+        /* The actual old-grid cell list plus remembered detached rectangles
+         * must account for every root, without overlap or an out-of-bounds
+         * rectangle. Do not guess missing coordinates, create a cell, or
+         * discard an ID. The prior opposite profile still reserves its slot. */
+        struct ld_layout_item *complete=malloc(full_count*sizeof *complete);
+        if(!complete) return 0;
+        memcpy(complete,old,full_count*sizeof *complete);
+        for(size_t i=0;i<full_count;i++) {
+            size_t k=0;while(k<count && source[k].id!=old[i].id) k++;
+            if(k<count) {
+                /* A coordinate matching the opposite profile is ambiguous:
+                 * retain the last witnessed old placement rather than infer
+                 * an edit from a partly applied vendor rotation. */
+                if(source[k].x!=target[k].x || source[k].y!=target[k].y) complete[i]=source[k];
+            }
+        }
+        int valid=ld_layout_valid(complete,full_count,oldcols,oldrows);
+        /* A profile newly collapsed into the vendor stock grid is not proof
+         * of a user edit. Do not persist a potentially already clipped image. */
+        int sc=direction?6:4,sr=direction?4:6;
+        if(valid && !ld_layout_valid(old,full_count,sc,sr) &&
+                     ld_layout_valid(complete,full_count,sc,sr)) valid=0;
+        if(valid) memcpy(old,complete,full_count*sizeof *complete);
+        free(complete);
+        if(!valid) return 0;
+    }
+    return 1;
+}
+
 __attribute__((used)) static void ld_observe_orientation(struct ld_dart_context *c)
 {
     uintptr_t receiver = c->x[1];
@@ -226,15 +332,45 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     struct ld_layout_memory *memory=calloc(1,sizeof *memory);
     if(!memory) goto done;
     pthread_mutex_lock(&g_layout_io_lock);
-    if (ld_layout_startup_rejected_locked(slot)) {
-        pthread_mutex_unlock(&g_layout_io_lock);
-        ld_blog("layout restore skipped: startup batch incomplete slot=%d",slot);
-        free(memory);
-        goto done;
-    }
+    int startup_rejected=ld_layout_startup_rejected_locked(slot);
     int known=ld_layout_load(layout_file,memory) &&
               memory->columns==g_grid_cols && memory->rows==g_grid_rows;
     if(known && !ld_layout_items_cover(memory,source,count)) {
+        int actual_rotation = !initial && !square &&
+            g_rotation_direction==direction && g_runtime_direction==direction &&
+            g_runtime_columns==cols && g_runtime_rows==rows && oldcols==rows && oldrows==cols;
+        if(slot==LD_SLOT_NORMAL_HOME && actual_rotation) {
+            /* Never alter the last-good memory used by the recovery checkpoint
+             * until the complete candidate and actual live writes are proven. */
+            struct ld_layout_memory *candidate=malloc(sizeof *candidate);
+            if(candidate) {
+                *candidate=*memory;
+                if(ld_layout_rotation_subset(candidate,source,count,direction,oldcols,oldrows,cols,rows,target)) {
+                    size_t missing=candidate->count[direction]-count;
+                    int reconciled=memcmp(candidate->items[1-direction],memory->items[1-direction],
+                                          candidate->count[1-direction]*sizeof(struct ld_layout_item))!=0;
+                    candidate->active_direction=direction;
+                    if(ld_layout_publish_verified_locked(slot,layout_file,candidate,cells,models,source,target,count)) {
+                        pthread_mutex_unlock(&g_layout_io_lock);
+                        free(candidate);free(memory);
+                        g_restore_ready=1;
+                        ld_blog("layout rotation subset restored live=%zu reserved=%zu to %dx%d reconciled=%d; vendor occupancy continuation",
+                                count,missing,cols,rows,reconciled);
+                        goto done;
+                    }
+                    ld_blog("layout rotation subset rejected: live coordinate transaction failed");
+                } else ld_blog("layout rotation subset rejected: incompatible profile or live union");
+                free(candidate);
+            }
+        }
+        /* If the evidence is insufficient, do not invent missing items or
+         * suppress arbitrary future user edits. Preserve the last good image
+         * before vendor fallback as we do for the stock cold-reflow case. */
+        if(slot==LD_SLOT_NORMAL_HOME && actual_rotation) {
+            int preserved=ld_layout_preserve_recovery_checkpoint(layout_file,memory);
+            if(preserved<0) ld_layout_quarantine_slot_locked(slot);
+            ld_blog("layout partial rotation checkpoint=%d slot=%d",preserved,slot);
+        }
         static unsigned g_missing_runtime_trace_count;
         ld_blog("layout restore skipped: runtime batch missing remembered IDs slot=%d live=%zu active=%d counts=%u/%u",
                 slot,count,memory->active_direction,memory->count[0],memory->count[1]);
@@ -249,6 +385,15 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
             }
         }
         pthread_mutex_unlock(&g_layout_io_lock);
+        free(memory);
+        goto done;
+    }
+    /* A verified runtime subset may preserve a quarantined complete image,
+     * but cannot clear startup quarantine. Full startup load remains the only
+     * authority to permit previously rejected startup save callbacks. */
+    if(startup_rejected) {
+        pthread_mutex_unlock(&g_layout_io_lock);
+        ld_blog("layout restore skipped: startup batch incomplete slot=%d",slot);
         free(memory);
         goto done;
     }
@@ -279,20 +424,10 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     memory->active_direction=direction;
     /* Let the original Dart continuation publish through the launcher's own
      * database engine. Never open or rewrite its live database here. */
-    int saved = ld_layout_save(layout_file,memory);
-    if(saved) ld_layout_invalidate_pending_locked(slot);
+    int saved=ld_layout_publish_verified_locked(slot,layout_file,memory,cells,models,source,target,count);
     pthread_mutex_unlock(&g_layout_io_lock);
     free(memory);
     if(!saved) goto done;
-    for(size_t i=0;i<count;i++) {
-        int64_t x=target[i].x,y=target[i].y;
-        if (!ld_dart_is_ro_addr(cells[i])) {
-            memcpy((void *)(cells[i]+0xb),&x,8); memcpy((void *)(cells[i]+0x13),&y,8);
-        }
-        if (!ld_dart_is_ro_addr(models[i])) {
-            memcpy((void *)(models[i]+0x37),&x,8); memcpy((void *)(models[i]+0x3f),&y,8);
-        }
-    }
     g_restore_ready=1;
     if(initial) {
         int rem = __atomic_and_fetch(&g_initial_restore_mask, ~bit, __ATOMIC_ACQ_REL);

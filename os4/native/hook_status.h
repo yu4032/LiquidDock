@@ -173,6 +173,12 @@ static void ld_write_hook_status(void) {
             boot_home_icons, boot_home_margins, boot_big_folder, boot_widget_1x1,
             boot_folder_grid, boot_workstation,
             boot_folder_swipe, boot_widget_dark);
+    int sampling_status = __atomic_load_n(&g_ld_compose_sampling_capability, __ATOMIC_ACQUIRE);
+    if (sampling_status == LD_SAMPLING_SUPPORTED &&
+        !__atomic_load_n(&g_ld_glass_sampling_path_ready, __ATOMIC_ACQUIRE)) {
+        sampling_status = LD_SAMPLING_MATCHED_NOT_READY;
+    }
+    fprintf(fp, "prismal_sampling_capability=%d\n", sampling_status);
     fclose(fp);
     rename(tmp, dst);
     pthread_mutex_unlock(&g_hook_status_lock);

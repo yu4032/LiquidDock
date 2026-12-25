@@ -36,6 +36,7 @@ public class ConfigPresetTest {
         assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Glass.OUTER_SHADOW_ENABLED.name()));
         assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Glass.BACKLIT_ENABLED.name()));
         assertEquals(Boolean.FALSE, defaults.get(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE.name()));
+        assertEquals(Integer.valueOf(100), defaults.get(ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name()));
         assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Glass.SHORTCUT_POPUP_DARK_MODE.name()));
         assertEquals(Integer.valueOf(18), defaults.get(ConfigSchema.Recents.SHORTCUT_BLUR_PERCENT.name()));
         assertEquals(Integer.valueOf(24), defaults.get(ConfigSchema.Glass.WIDGET_CORNER_RADIUS.name()));

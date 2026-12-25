@@ -76,24 +76,47 @@ static void ld_write_4x2_widget_state(const struct ld_layout_item *items, size_t
     }
 }
 
+/* Failed reads are not zero Smis. Nullable fields accept only the exact
+ * Dart null object, not a malformed reference or inaccessible Mint payload. */
+static int ld_dto_number_checked(struct ld_dart_context *c,uintptr_t object,size_t offset,
+                                 int nullable,int64_t *out) {
+    uint32_t word=0,header=0;
+    if(!ld_read_heap(object+offset,&word,4))return 0;
+    if(!(word&1u)){*out=(int32_t)word/2;return 1;}
+    if(word==(uint32_t)c->x[22]){if(!nullable)return 0;*out=INT64_MIN;return 1;}
+    uintptr_t ptr=(c->x[28]<<32)+word;
+    return ld_read_heap(ptr-1,&header,4)&&((header>>12)&0xfffff)==LD_CID_MINT&&
+        ld_read_heap(ptr+7,out,8);
+}
 static int64_t ld_dto_number(struct ld_dart_context *c,uintptr_t object,size_t offset) {
-    uint32_t word=ld_heap_u32(object,offset);
-    if(!(word&1)) return (int32_t)word/2;
-    uintptr_t ptr=ld_heap_pointer(c,object,offset);
-    if(ptr && (ld_heap_u32(ptr,(size_t)-1)>>12 & 0xfffff)==LD_CID_MINT) return ld_heap_i64(ptr,7);
-    return INT64_MIN;
+    int64_t result=INT64_MIN;
+    return ld_dto_number_checked(c,object,offset,0,&result)?result:INT64_MIN;
+}
+/* The attested LauncherModel save/delete entry points and ItemInfo SSE
+ * serializer receive the same DTO. Read only its identity for deletion:
+ * a copied record may have stale geometry, which is irrelevant to removal. */
+static int ld_read_dto_identity(struct ld_dart_context *c,uintptr_t dto,
+                                int64_t *id,int64_t *container) {
+    uint32_t header=0;
+    if(!(dto&1) || (uint32_t)dto==(uint32_t)c->x[22] ||
+       !ld_read_heap(dto-1,&header,sizeof header)) return 0;
+    uint32_t cid=(header>>12)&0xfffff;
+    /* ItemInfoDto CID relocates with AOT builds (8604=0xf26, 1383=0xfe7).
+     * The matching observer/serializer supplies the record type. */
+    if(cid<0x100) return 0;
+    return ld_dto_number_checked(c,dto,7,0,id) && *id>=0 &&
+           ld_dto_number_checked(c,dto,0x2b,0,container);
 }
 static int ld_read_dto_item_ex(struct ld_dart_context *c,uintptr_t dto,struct ld_layout_item *item,int64_t *out_container) {
-    if(!(dto&1)) return 0;
-    uint32_t header=ld_heap_u32(dto,(size_t)-1);
-    uint32_t cid=(header>>12)&0xfffff;
-    /* [LEGACY-COMPAT] ItemInfoDto CID：旧版 8.01.02.8604 为 0xf26，新版按有效 CID (>0x100) 放行。 */
-    if(cid!=0xf26 && cid<0x100) return 0;
-    int64_t id=ld_dto_number(c,dto,7),container=ld_dto_number(c,dto,0x2b);
-    if(id<0 || container==INT64_MIN) return 0;
+    int64_t id=0,container=0;
+    if(!ld_read_dto_identity(c,dto,&id,&container)) return 0;
     if(out_container) *out_container=container;
-    int64_t extend_container=ld_dto_number(c,dto,0x2f);
-    if((container!=-100 && container!=-104) || (extend_container!=INT64_MIN && extend_container>0)) {
+    if(container!=-100 && container!=-104) {
+        *item=(struct ld_layout_item){.id=id,.screen=-1}; return 1;
+    }
+    int64_t extend_container=INT64_MIN;
+    if(!ld_dto_number_checked(c,dto,0x2f,1,&extend_container))return 0;
+    if(extend_container!=INT64_MIN && extend_container>0) {
         *item=(struct ld_layout_item){.id=id,.screen=-1}; return 1;
     }
     int64_t page=ld_dto_number(c,dto,0x1f),x=ld_dto_number(c,dto,0x23),y=ld_dto_number(c,dto,0x27);
@@ -125,8 +148,9 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     uintptr_t *objects=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *objects);
     struct ld_layout_memory *memory=calloc(1,sizeof *memory);
     int64_t *ids=calloc(n?n:1,sizeof *ids);
+    uint32_t (*old_coords)[2]=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *old_coords);
     size_t count=0;
-    if(!source || !target || !objects || !memory || !ids) goto done;
+    if(!source || !target || !objects || !memory || !ids || !old_coords) goto done;
     for(int i=0;i<n;i++) {
         uintptr_t dto=ld_heap_pointer(c,data,0xf+4*i);
         if(!ld_read_dto_item(c,dto,&source[count])) {
@@ -166,6 +190,10 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     int covered=ld_layout_startup_covers_locked(slot,memory,have,
                                                 g_grid_cols,g_grid_rows,ids,(size_t)n);
     if((!count && (n || !have || memory->count[0] || memory->count[1])) || !covered) {
+        /* Coverage rejection is a deliberate safety decision, not a successful
+         * startup. Keep it observable: it also gates subsequent save capture. */
+        ld_blog("layout startup deferred slot=%d dto=%d roots=%zu covered=%d active=%d remembered=%u/%u",
+                slot,n,count,covered,memory->active_direction,memory->count[0],memory->count[1]);
         pthread_mutex_unlock(&g_layout_io_lock);
         goto done;
     }
@@ -199,26 +227,40 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         ld_blog("load-items bail screen i=%zu scr=%lld",i,(long long)target[i].screen);
         goto done;
     }
-    memcpy(memory->items[direction],target,count*sizeof *target); memory->count[direction]=(uint32_t)count;
+    /* Capture exact original compressed payloads (including Mint references)
+     * and refuse a changed readonly object before changing any other DTO. */
+    for(size_t i=0;i<count;i++) {
+        if(!ld_read_heap(objects[i]+0x23,&old_coords[i][0],4)||
+           !ld_read_heap(objects[i]+0x27,&old_coords[i][1],4)||
+           (ld_dart_is_ro_addr(objects[i])&&(source[i].x!=target[i].x||source[i].y!=target[i].y))) {
+            pthread_mutex_unlock(&g_layout_io_lock);goto done;
+        }
+    }
+    for(size_t i=0;i<count;i++) {
+        if(ld_dart_is_ro_addr(objects[i]))continue;
+        int32_t x=target[i].x*2,y=target[i].y*2;
+        memcpy((void *)(objects[i]+0x23),&x,4);memcpy((void *)(objects[i]+0x27),&y,4);
+    }
+    int verified=1;
+    for(size_t i=0;i<count;i++)if(ld_dto_number(c,objects[i],0x23)!=target[i].x||
+        ld_dto_number(c,objects[i],0x27)!=target[i].y){verified=0;break;}
+    memcpy(memory->items[direction],target,count*sizeof *target);memory->count[direction]=(uint32_t)count;
     memory->active_direction=direction;
-    int saved=ld_layout_save(layout_file,memory);
+    int saved=verified&&ld_layout_save(layout_file,memory);
     if(saved) {
         ld_layout_invalidate_pending_locked(slot);
         ld_layout_clear_quarantine_locked(slot);
+    }else {
+        /* Restore exactly what this invocation observed, never synthesize
+         * coordinates or pointer fields on a failed memory transaction. */
+        for(size_t i=0;i<count;i++)if(!ld_dart_is_ro_addr(objects[i])){
+            memcpy((void *)(objects[i]+0x23),&old_coords[i][0],4);
+            memcpy((void *)(objects[i]+0x27),&old_coords[i][1],4);
+        }
     }
     pthread_mutex_unlock(&g_layout_io_lock);
-    if(!saved) {
-        ld_blog("load-items bail save");
-        goto done;
-    }
+    if(!saved) {ld_blog("load-items bail readback or save");goto done;}
     if(!is_ws) ld_write_4x2_widget_state(source,count);
-    for(size_t i=0;i<count;i++) {
-        if (ld_dart_is_ro_addr(objects[i])) continue;
-        /* ItemInfo DTO fields are compressed nullable ints, unlike the unboxed
-         * ItemInfoModel. Small coordinates are immediate Smis, never pointers. */
-        int32_t x=target[i].x*2,y=target[i].y*2;
-        memcpy((void *)(objects[i]+0x23),&x,4); memcpy((void *)(objects[i]+0x27),&y,4);
-    }
     g_initial_columns=cols; g_initial_rows=rows;
     g_initial_direction=direction;
     __atomic_store_n(&g_initial_restore_mask, 1, __ATOMIC_RELEASE);
@@ -226,7 +268,7 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     __atomic_store_n(&g_load_prepared, 1, __ATOMIC_RELEASE);
     ld_blog("startup DTO restored %zu HOME items (slot=%d) %dx%d source-direction=%d",count,slot,cols,rows,source_direction);
 done:
-    free(source); free(target); free(objects); free(memory); free(ids);
+    free(source); free(target); free(objects); free(memory); free(ids); free(old_coords);
 }
 LD_DART_OBSERVER(repl_load_items,ld_load_items,g_orig_load_items)
 LD_DART_OBSERVER(repl_filter_grid,ld_filter_grid,g_orig_filter_return)

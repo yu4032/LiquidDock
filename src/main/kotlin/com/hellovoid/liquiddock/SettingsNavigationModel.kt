@@ -46,6 +46,7 @@ internal enum class Page(val titleRes: Int) {
     IconEdge(R.string.page_glass_edge),
     WidgetEdge(R.string.page_glass_edge),
     FolderEdge(R.string.page_glass_edge),
+    PopupEdge(R.string.page_glass_edge),
     HandleMenuEdge(R.string.page_glass_edge),
     GboardEdge(R.string.page_glass_edge),
     SearchboxEdge(R.string.page_glass_edge),
