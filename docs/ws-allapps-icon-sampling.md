@@ -121,3 +121,30 @@ the preceding frame supplies bounded union geometry. The native ABI
 mock checks shared reference ownership transfer and miss fallback. This
 is a capture-count model, not a device FPS measurement; exact admission
 and performance on real animation frames are still to be verified.
+
+## CI284 follow-up: skip glass during stock AllApps motion
+
+Device feedback: shared capture did not resolve severe jank. Remove the
+experimental capture-sharing implementation, retaining the exact owner
+linkage. The user now prefers no icon glass during animation.
+
+The 1383 AOT controller fields are sampled once in RenderView.compositeFrame:
+live AllApps visibility/open state, background progress, active or pending
+Folme Values (including staggered icon entries), and the sole current
+PagePosition.isScrollingNotifier. Page alignment admits the terminal frame
+even if the scrolling notifier has not yet reset. Detached/unknown state
+clears the scalar on every sample; there is no persistent hide latch or
+filter mutation. An actual partially opaque AllApps draw also qualifies.
+
+The sole native DrawHyperMaterial caller in Canvas::SaveLayer tests its
+Boolean result at c3580c. Returning true follows c35810's stock Canvas::Save
+and opacity/clip-state bookkeeping, leaving icon children intact but avoiding
+the original backdrop capture and drawing. Only exact verified icon owners
+with GLOBAL/ICON material scope qualify. During positive AllApps motion
+ordinary desktop icon backgrounds may also be skipped as they transition;
+explicit folders, widgets, Dock and popup materials and contradictory owners
+are excluded. Exact engine attestation includes SaveLayer, DrawHyperMaterial
+and FindGlassFilter. Unknown/unmatched inputs use the stock path. No glass
+quality or downsample setting is changed, and normal draws automatically
+resume when the live animation witness clears. Real device frame timing and
+the final visible scene still require verification.

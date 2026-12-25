@@ -192,6 +192,7 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "preview_render_owner.h"
 #include "preview_initial_owner.h"
 #include "preview_motion_ui.h"
+#include "ws_glass_motion_ui.h"
 #include "glass_scope.h"
 static void *g_orig_home_pipeline __attribute__((used));
 __attribute__((used)) static void ld_post_home_pipeline(struct ld_ws_ctx *ws)
@@ -688,6 +689,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_w1x1_menu_install(api,&lib);
     ld_ws_resolve_page_fields(&lib);
     ld_workstation_install(api,&lib);
+    ld_ws_motion_ui_install(api,&lib);
     ld_dock_geometry_install_shared(api,&lib);
     int any_glass = g_home_options.glass_enabled || g_home_options.soft_glass_enabled;
     int se_on = any_glass && g_home_options.prismal.continuous_corners;

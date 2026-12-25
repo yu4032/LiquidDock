@@ -4,10 +4,36 @@
 /* Applies native_glass customization to every DlGlassImageFilter unwrapped by
  * MiGlassFilterHelper in Canvas::DrawHyperMaterial (icons, folders, dock, widgets). */
 static void *(*g_orig_unwrap_glass)(void *filter, int depth);
+/* Stock SaveLayer tests DrawHyperMaterial's bool and takes Canvas::Save
+ * on true. Return handled only for an exact ordinary icon backdrop during AllApps motion (or an
+ * exact AllApps backdrop with partial opacity), never a
+ * folder, Dock, popup, or an ambiguous/missing owner. No filter or layer
+ * is mutated or retained, so a completed animation simply draws normally. */
+static int ld_ws_motion_draw_skip(void *filter,uintptr_t caller,int alpha_known,float alpha){
+    uintptr_t engine=__atomic_load_n(&g_ws_glass_motion_engine,__ATOMIC_ACQUIRE);
+    if(!engine||caller!=engine+0xc3580cu||!filter||!g_orig_unwrap_glass||
+       !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)||
+       !g_home_options.glass_enabled||!g_home_options.glass_icons||
+       !__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))return 0;
+    unsigned motion=__atomic_load_n(&g_ws_glass_motion,__ATOMIC_ACQUIRE);
+    if(!ld_ws_glass_suppress(1,1,motion,alpha_known,alpha))return 0;
+    void *obj=g_orig_unwrap_glass(filter,0);
+    if(!obj)return 0;
+    unsigned owner=ld_icon_bg_owner_state((uintptr_t)obj);
+    if(owner!=3u&&!(owner==1u&&motion))return 0;
+    int scope=ld_glass_filter_scope_lookup((uintptr_t)obj);
+    if(scope!=LD_GLASS_SCOPE_GLOBAL&&scope!=LD_GLASS_SCOPE_ICON)return 0;
+    if(g_home_options.debug_logging){
+        static __thread uint64_t last_report;
+        struct timespec now;
+        if(clock_gettime(CLOCK_MONOTONIC,&now)==0){
+            uint64_t ms=(uint64_t)now.tv_sec*1000u+now.tv_nsec/1000000u;
+            if(ms-last_report>=500u){last_report=ms;ld_blog("ws icon glass suppressed motion=%u alpha=%.3f",motion,(double)alpha);}
+        }
+    }
+    return 1;
+}
 static bool (*g_orig_acquire_blur)(void *canvas, void *filter, void *a2, void *a3, void *a4, void *a5, int w6, float s0);
-#ifdef LD_WS_ICON_BATCH_H
-#include "ws_icon_batch_native.h"
-#endif
 static void (*g_orig_glass_emplace_destroy)(void *ctrl);
 static void (*g_orig_glass_dtor_d2)(void *self);
 static void (*g_orig_glass_dtor_d0)(void *self);
@@ -75,12 +101,6 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             }
         }else if(g_ld_gse_draw_kind->icon_identity==0)g_ld_gse_draw_kind->icon_identity=1;
         exact_icon_draw=bg==1&&!other_scope&&g_ld_gse_draw_kind->icon_identity==1;
-#ifdef LD_WS_ICON_BATCH_H
-        if(exact_icon_draw&&(raw_scope==LD_GLASS_SCOPE_GLOBAL||raw_scope==LD_GLASS_SCOPE_ICON)&&
-           g_ld_ws_batch_frame&&g_ld_ws_batch_frame->canvas==g_ld_gse_draw_kind->canvas&&
-           ld_icon_bg_owner_allapps((uintptr_t)obj)&&!g_ld_gse_draw_kind->ws_batch_seq)
-            g_ld_gse_draw_kind->ws_batch_seq=++g_ld_ws_batch_frame->draws;
-#endif
     }
 #endif
 #ifdef LD_ICON_SF_RENDERER_H
@@ -302,44 +322,8 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         }
     }
 #endif
-    bool ok;
-#ifdef LD_WS_ICON_BATCH_H
-    struct ld_ws_batch_frame *batch_frame=g_ld_ws_batch_frame;
-    struct ld_icon_clip_rect batch_rect={0};
-    int batch_eligible=batch_frame&&g_ld_ws_batch_engine_base&&w6==0&&filter&&a5&&
-        (uintptr_t)__builtin_return_address(0)==g_ld_ws_batch_engine_base+0xc3f2a0u&&
-        __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE)&&
-        (sampling&LD_SAMPLING_OVERRIDE_ENABLED)&&!(sampling&LD_SAMPLING_ICON_ENABLED)&&
-        ld_glass_sampling_target(sampling)==1.f&&g_ld_gse_draw_kind&&
-        g_ld_gse_draw_kind->ws_batch_seq&&g_ld_gse_draw_kind->icon_identity==1&&
-        ld_icon_bg_owner_allapps((uintptr_t)filter)&&ld_prismal_batch_unit_scale()&&
-        !__atomic_load_n(&g_prismal_icon_fixed_wallpaper,__ATOMIC_ACQUIRE)&&
-        ld_ws_batch_draw_rect(batch_frame,canvas,a2,&batch_rect);
-    uint32_t material[8]={0};
-    if(batch_eligible)ld_ws_batch_material(filter,material);
-    int batch_hit=batch_eligible&&ld_ws_batch_can_hit(batch_frame,batch_rect)&&ld_ws_batch_transform_equal(batch_frame)&&
-        !memcmp(material,batch_frame->material,sizeof material)&&
-        ld_ws_batch_query_hit(batch_frame,canvas,filter,a2,a5);
-    g_tls_ws_icon_capture_sample=(measuring||batch_eligible)?&sample:NULL;
-    if(batch_hit){++batch_frame->hits;ok=true;}
-    else{
-        ok=g_orig_acquire_blur(canvas,filter,a2,a3,a4,a5,w6,s0);
-        /* Do not expand a frame which was already satisfied by the stock
-         * cache or was preceded by another AllApps glass draw. Capture
-         * before returning to DrawHyperMaterial (before the first icon is
-         * drawn), preserving the real, already-painted live background. */
-        if(batch_eligible&&ok&&sample.compose&&
-           !batch_frame->attempted&&batch_frame->draws==1&&
-           g_ld_gse_draw_kind->ws_batch_seq==1)
-            (void)ld_ws_batch_seed(batch_frame,canvas,filter,batch_rect,a5,s0);
-        if(batch_eligible&&batch_frame->seeded&&!batch_hit&&g_ld_gse_draw_kind->ws_batch_seq>1)
-            ++batch_frame->rejected;
-    }
-    if(batch_eligible)batch_frame->compose+=sample.compose;
-#else
     g_tls_ws_icon_capture_sample=measuring?&sample:NULL;
-    ok=g_orig_acquire_blur(canvas,filter,a2,a3,a4,a5,w6,s0);
-#endif
+    bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
     g_tls_ws_icon_capture_sample=previous_sample;
     if(measuring&&clock_gettime(CLOCK_MONOTONIC,&end)==0){
         static __thread struct {unsigned n,exact,live,compose,reflect,failed;uint64_t us,max_us;} batch;
@@ -530,6 +514,7 @@ static void ld_glass_filter_hook_install(const struct native_api *api)
             if (api->hook((void *)target, (void *)ld_unwrap_glass_hook, &backup) == 0 && backup) {
                 g_orig_unwrap_glass = (void *(*)(void *, int))backup;
                 unwrap_installed = true;
+                __atomic_store_n(&g_ws_motion_draw_skip_fn,ld_ws_motion_draw_skip,__ATOMIC_RELEASE);
                 ld_blog("glass Unwrap hook installed at %p (off=0x%lx)",
                         (void *)target, (unsigned long)(target - eng.elf_base));
             } else {

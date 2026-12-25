@@ -11,7 +11,6 @@
 #include "hyper_engine_resolver.h"
 #include "engine_1383_regions.h"
 #include "icon_exterior_clip.h"
-#include "ws_icon_batch.h"
 static uintptr_t g_ld_icon_rect_witness_base;
 
 struct ld_rf_hfa4 { float x,y,r,b; };
@@ -53,10 +52,6 @@ static void ld_rf_dispatch_ctor(void *self,void *context,void *target,unsigned a
         if(g_ld_icon_rect_witness->canvas)g_ld_icon_rect_witness=NULL;
         else g_ld_icon_rect_witness->canvas=(uint8_t*)self+0x1d0u;
     }
-    if(g_ld_ws_batch_frame&&lr==g_rf_engine_base+0xc63218u&&self){
-        if(g_ld_ws_batch_frame->canvas)g_ld_ws_batch_frame->canvas=NULL;
-        else g_ld_ws_batch_frame->canvas=(uint8_t*)self+0x1d0u;
-    }
     if (g_rf_root_draw && g_rf_root_draw->valid &&
         lr==g_rf_engine_base+0xc63218u && self) {
         if (g_rf_root_draw->canvas) g_rf_root_draw->valid=0;
@@ -81,30 +76,7 @@ static void ld_rf_render_target_scoped(void *context,void *target,void *list,
     scope.canvas=NULL;scope.valid=0;
     g_ld_icon_rect_witness=(!prior&&__atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE)&&
         (lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||lr==g_rf_engine_base+0xf4d2d0u))?&scope:NULL;
-    struct ld_ws_batch_frame frame={0};
-    struct ld_ws_batch_frame *prev_batch=g_ld_ws_batch_frame;
-    g_ld_ws_batch_frame=NULL;
-    if(!prev_batch&&g_ld_icon_rect_witness&&__atomic_load_n(&g_ld_ws_batch_engine_base,__ATOMIC_ACQUIRE)&&
-       __atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)){
-        struct ld_rf_root_map map;
-        frame.screen=atomic_load_explicit(&g_ld_screen_state,memory_order_acquire);
-        float vr[4]={rect.x,rect.y,rect.r,rect.b};
-        if(ld_rf_target_extent(target,g_rf_engine_base+0xdb2860u,&frame.w,&frame.h)&&
-           ld_rf_root_map_validate(frame.screen,vr,matrix,frame.w,frame.h,
-                  g_rf_rotated_root_ready&&lr==g_rf_engine_base+0xf4d2d0u,&map)==LD_RF_MAP_OK){
-            frame.context=context;frame.prior=g_ld_ws_batch_hint;g_ld_ws_batch_frame=&frame;
-        }
-    }
     g_rf_render_target_orig(context,target,list,rect,flag,matrix);
-    if(frame.observed.n){
-        g_ld_ws_batch_hint=(struct ld_ws_batch_hint){frame.observed,frame.w,frame.h,frame.screen};
-        if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)){
-            static __thread uint64_t report_ns;
-            uint64_t ns=ld_rf_render_now();
-            if(ns-report_ns>=500000000u){report_ns=ns;ld_blog("ws batch frame: draws=%u observed=%u seeded=%u hits=%u rejected=%u compose=%u",frame.draws,frame.observed.n,frame.seeded,frame.hits,frame.rejected,frame.compose);}
-        }
-    }
-    g_ld_ws_batch_frame=prev_batch;
     g_ld_icon_rect_witness=prior;
 }
 static void ld_rf_render_target(void *context,void *target,void *list,

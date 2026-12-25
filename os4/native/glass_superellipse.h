@@ -36,6 +36,8 @@
 
 #include "icon_shadow_diag.h"
 #include "glass_sampling_policy.h"
+#include "ws_glass_motion.h"
+static int (*g_ws_motion_draw_skip_fn)(void*,uintptr_t,int,float);
 #include <time.h>
 #include <errno.h>
 #include <math.h>
@@ -142,7 +144,6 @@ struct ld_gse_draw_kind {
     int known;
     void *canvas; /* synchronous native draw only; never retained */
     int icon_identity;
-    unsigned ws_batch_seq;
     /* Same top record as the attested engine, not an ancestor clip. */
     float effective_opacity;
     int opacity_known;
@@ -479,6 +480,11 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
     void *self, void *a1, void *a2, void *a3,
     void *a4, void *a5, void *a6, void *a7, float a8)
 {
+    uintptr_t caller=(uintptr_t)__builtin_return_address(0);
+    /* True is the native handled result: SaveLayer still pushes its stock
+     * canvas state and paints all children without backdrop capture. */
+    int (*skip_motion)(void*,uintptr_t,int,float)=__atomic_load_n(&g_ws_motion_draw_skip_fn,__ATOMIC_ACQUIRE);
+    if(skip_motion&&skip_motion(a1,caller,0,1.f))return (void*)(uintptr_t)1;
     enum ld_glass_kind prev_kind = g_ld_gse_tls_kind;
     int prev_known = g_ld_gse_tls_kind_known;
     enum ld_glass_kind glass_kind = LD_GLASS_KIND_NONE;
@@ -516,7 +522,8 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
                     uint64_t page = pages[idx >> 4];
                     if (!page) continue;
                     uint8_t *cand = (uint8_t *)page + (unsigned)(idx & 0xfu) * LD_GSE_REC_SIZE;
-                    if (step == 0 && __atomic_load_n(&g_ld_ws_icon_fade_sampling_ready,__ATOMIC_ACQUIRE) &&
+                    if (step == 0 && (__atomic_load_n(&g_ld_ws_icon_fade_sampling_ready,__ATOMIC_ACQUIRE)||
+                        __atomic_load_n(&g_ws_glass_motion_engine,__ATOMIC_ACQUIRE)) &&
                         __atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)) {
                         /* 1383 DrawHyperMaterial c3dcd8..dc and Acquire
                          * c45fc4/c46094 use this top-record alpha times s0. */
@@ -547,6 +554,8 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
             }
         }
 
+        if(opacity_known&&effective_opacity<1.f&&skip_motion&&skip_motion(a1,caller,1,effective_opacity))
+            return (void*)(uintptr_t)1;
         (void)call;
         (void)base_idx;
         (void)count;
