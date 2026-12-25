@@ -45,10 +45,23 @@ struct ld_drawer_parent_key_record {
     void *source_target; /* root target identity only */
     unsigned source_epoch; /* sibling masks change the root backdrop */
 };
+enum ld_drawer_pass_reuse_phase {
+    LD_DRAWER_PASS_STOCK, LD_DRAWER_PASS_PREPARED, LD_DRAWER_PASS_CLIP_DEFERRED,
+    LD_DRAWER_PASS_RECOVERING, LD_DRAWER_PASS_RECOVERED, LD_DRAWER_PASS_FAILED,
+};
+/* All pointers borrow the current Acquire call's native stack/pass only. */
+struct ld_drawer_pass_reuse {
+    enum ld_drawer_pass_reuse_phase phase;
+    void *pass,*target,*renderpass;
+    const void *clip_info;
+    ld_sp_t child_color;
+    float crop[4];
+};
 struct ld_drawer_parent_key_tx {
     struct ld_drawer_parent_key key;
     void *filter,*canvas,*ctx,*root_pass,*root_target;
-    unsigned index,active,prior_valid,did_remap,direct_root;
+    unsigned index,active,prior_valid,did_remap,direct_root,fresh,endpass_seen;
+    struct ld_drawer_pass_reuse reuse;
     int32_t original_rate;
 };
 static __thread struct {
@@ -287,7 +300,8 @@ static inline int ld_drawer_key_reserve(void *canvas,void *ctx,void *filter,uint
         const struct ld_drawer_parent_key_record *r=&g_tls_ld_drawer_parent_keys.records[i];
         if(r->ctx==ctx&&ld_drawer_parent_key_equal(&key,&r->key))break;
     }
-    if(i==g_tls_ld_drawer_parent_keys.count){
+    unsigned fresh=(i==g_tls_ld_drawer_parent_keys.count);
+    if(fresh){
         if(i==LD_DRAWER_PARENT_KEY_CAPACITY)return 0;
         g_tls_ld_drawer_parent_keys.records[i]=(struct ld_drawer_parent_key_record){.ctx=ctx,.key=key};
         ++g_tls_ld_drawer_parent_keys.count;
@@ -299,7 +313,7 @@ static inline int ld_drawer_key_reserve(void *canvas,void *ctx,void *filter,uint
     r->source_target=root_target;r->source_epoch=g_tls_ld_drawer_parent_keys.scope_count;
     *tx=(struct ld_drawer_parent_key_tx){.key=key,.filter=filter,.canvas=canvas,.ctx=ctx,
         .root_pass=root_pass,.root_target=root_target,.index=i,.active=1,.direct_root=direct,
-        .prior_valid=prior,.original_rate=rate};
+        .prior_valid=prior,.original_rate=rate,.fresh=fresh};
     g_tls_ld_drawer_parent_keys.tx=tx;
     memcpy((uint8_t *)filter+0x34u,&bits,4);
     return 1;
@@ -408,34 +422,30 @@ static inline int ld_drawer_parent_key_after(struct ld_drawer_parent_key_tx *tx,
     return hit?-1:0;
 }
 
-/* Caller independently proves this Acquire belongs to the exact AllApps icon.
- * Compose receives absolute crop coordinates, not child-local coordinates.
- * Replace its x1/backdrop and x4/backdrop_offset only. Leave wallpaper (x2),
- * crop (x3), wallpaper offset/transform (x5/x6) and command/pass untouched.
- * The engine's native dual-source GLSL computes premultiplied parent-over-wallpaper;
- * the x2-empty Prescale shader samples the parent with the same crop/offset.
- * Never synthesize wallpaper. Crops outside the parent are not admitted. */
-static inline int ld_drawer_parent_remap(void *canvas,void *ctx,const ld_sp_t *snap,
-        const ld_sp_t *wp,const float crop[4],const ld_sp_t **out_snap,const float **out_origin) {
+/* Single immutable-parent admission, shared by the pre-resolve witness and
+ * the real Compose call. This proof never publishes a cache result. */
+static inline const struct ld_drawer_parent_state *ld_drawer_parent_prove_crop(
+        void *canvas,void *ctx,const float crop[4]) {
     const struct ld_drawer_parent_state *s=&g_tls_ld_drawer_parent;
-    uintptr_t configs;unsigned depth;
-    if(!g_tls_ld_drawer_parent_keys.tx||!g_tls_ld_drawer_parent_keys.tx->active||
-       g_tls_ld_drawer_parent_keys.tx->direct_root||
-       s->phase!=LD_DRAWER_PARENT_ACTIVE||s->ctx!=ctx||!snap||
-       !wp||!crop||!out_snap||!out_origin||
-       !ld_drawer_parent_match(s,canvas,s->parent_depth+1u,&configs,&depth)||
-       ld_drawer_parent_pass(configs,s->parent_depth)!=s->child_pass||
-       ld_drawer_parent_ptr(s->child_pass,8)!=s->child_target)return 0;
-    /* We do not consume the original child texture: it may be empty or a
-     * swapped resolve. The exact Acquire transaction and child-pass chain
-     * witness the scope; no descendant may alias the retained parent.
-     * Keeping the original input's presence as an admission gate would turn
-     * a valid parent sample back into the wallpaper-only native branch. */
-    if(!ld_drawer_parent_child_target(s,configs,depth))return 0;
-    for(unsigned i=0;i<4;i++)if(!isfinite(crop[i]))return 0;
+    const struct ld_drawer_parent_key_tx *tx=g_tls_ld_drawer_parent_keys.tx;
+    if(!tx||!tx->active||tx->direct_root||tx->canvas!=canvas||tx->ctx!=ctx||!crop||
+       !ld_drawer_parent_scope_active(canvas,ctx))return NULL;
+    for(unsigned i=0;i<4;i++)if(!isfinite(crop[i]))return NULL;
     if(crop[2]<=crop[0]||crop[3]<=crop[1]||
        crop[0]<s->origin[0]||crop[1]<s->origin[1]||
-       crop[2]>s->origin[0]+(float)s->size.width||crop[3]>s->origin[1]+(float)s->size.height)return 0;
+       crop[2]>s->origin[0]+(float)s->size.width||crop[3]>s->origin[1]+(float)s->size.height)return NULL;
+    return s;
+}
+/* Compose receives absolute crop coordinates, not child-local coordinates.
+ * Replace its x1/backdrop and x4/backdrop_offset only. Leave wallpaper (x2),
+ * crop (x3), wallpaper offset/transform (x5/x6) and command/pass untouched.
+ * No child texture contents are consumed; preserve native single/dual-input
+ * composition and the original gradient pass. */
+static inline int ld_drawer_parent_remap(void *canvas,void *ctx,const ld_sp_t *snap,
+        const ld_sp_t *wp,const float crop[4],const ld_sp_t **out_snap,const float **out_origin) {
+    if(!snap||!wp||!out_snap||!out_origin)return 0;
+    const struct ld_drawer_parent_state *s=ld_drawer_parent_prove_crop(canvas,ctx,crop);
+    if(!s)return 0;
     *out_snap=&s->texture;*out_origin=s->origin;
     g_tls_ld_drawer_parent_keys.tx->did_remap=1;return 1;
 }

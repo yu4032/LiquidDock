@@ -263,3 +263,52 @@ uses the same crop/offset); no synthetic wallpaper is introduced. Nested
 unproven parents, unavailable/aliased textures and unsupported engine
 regions still decline safely. Low-rate outcome counters distinguish
 valid captures, fallback and native retries without affecting rendering.
+
+## Ordinary drawer: defer redundant child resolve and clip replay
+
+CI291 stabilized the parent source; the user confirmed scrolling no longer
+switches to wallpaper. Native Acquire still calls GetRenderPass at c467c8,
+EndPass(false) at c467dc, GetRenderPass at c46c80 and RestoreClipState at
+c46cb0 on its child-capture miss route. The actual Compose call at c46ef4
+replaces that resolved child texture with the already available immutable
+mask-parent texture. A direct-root draw is different: its source is mutable
+and still needs the stock resolve.
+
+The independently attested stock branch c46754 -> c46cb4 also leaves the
+child pass open before the same AutoCommandBuffer construction. Here we
+use two function-level hooks rather than changing the vendor rate, branch,
+clipping geometry, crop, shader, resolution, fade, or texture lease API.
+The new policy applies only to a fresh private native key in a verified
+mask-parent transaction. The exact native caller stack contains the actual
+negative rate at +480, key at +1248, four int64 crop components at
++528/536/544/552 and ClipRestoreInfo at +640 (the float crop is computed from
+these integers at c46e78..c46e9c). Require the same current Canvas, contexts,
+parent and non-aliasing current/alternate descendant textures, current
+InlinePassContext and current RenderPass. A duplicate native key may replace
+an existing lease; it must keep the stock EndPass. ID0 is allowed only for
+its first reservation in that scope, never reused for an elided producer.
+
+EndPass and RestoreClipState are a paired, call-local decision. The second
+native GetRenderPass returns the existing active pass (d88b80..d88ba8); no
+clip replay is needed on that same pass. Validate the same crop and pass again
+at Compose. If the proof no longer holds, recover the exact native EndPass,
+GetRenderPass and RestoreClipState with the original stack ClipRestoreInfo.
+If safe recovery is impossible, reject Compose with both native inputs empty
+and let Acquire use its ordinary failure path; never sample unresolved child
+color. No pointers are held after the native transaction. The remaining
+Compose, blur, reflection, shadow, original gradient, actual mask/leaf closes
+and all native cache key/lease operations are unmodified. The already-attested
+parent resolve is enqueued before the new offscreen AutoCommandBuffer, and
+native acquisition of unique output cache leases is retained at c4798c and
+c479ac; no current-scope manual eviction is added. Real Vulkan timing and
+lease/command ordering still require device validation.
+
+Install after the icon-clip exact region gate (it hashes RestoreClipState),
+before hooking Acquire; incomplete installation stays inactive. The host
+fixture checks actual-crop and native-key witnesses, pass/alias/root rejection,
+fresh versus repeated keys, matching restore, successful Compose, recovery,
+failed recovery and transaction cleanup. The `drawer capture batch` now
+reports `endpass_seen`, `endpass_elided`, `recovered`, and `reuse_failed`.
+These are real admission counts, not GPU time. The prerequisite dependency
+model for 32 mask-parent misses found 32 redundant EndPass boundaries
+removed with identical modeled pixels; it does not predict device FPS.

@@ -872,6 +872,7 @@ static inline void ld_sp_release_shared(uint8_t *ctrl)
 
 #ifdef LD_ICON_SF_RENDERER_H
 #include "drawer_parent_capture.h"
+#include "drawer_parent_pass_reuse.h"
 /* The native operation provenance installer is later in native_entry.c.
  * Keep the callback optional so partial attestation cannot change drawing. */
 static int (*g_prismal_drawer_replay_query)(void*,uintptr_t);
@@ -1330,18 +1331,29 @@ __attribute__((used)) static const ld_sp_t *ld_prismal_compose_sources(
     out->snap=snap;out->origin=origin;
 #if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
     struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
-    if(caller==g_ld_drawer_parent_engine_base+0xc46ef8u&&
+    /* A skipped native resolve must never feed an unfinished child texture
+     * to Compose. Complete the already-attested transaction even if a live
+     * settings publication arrived between EndPass and Compose. */
+    int reuse=ld_drawer_pass_reuse_compose(ctx,crop,caller),parent=0,root=0;
+    if(reuse){
+        struct ld_drawer_parent_key_tx *tx=g_tls_ld_drawer_parent_keys.tx;
+        if(reuse>0&&tx)parent=ld_drawer_parent_remap(tx->canvas,ctx,snap,wp,crop,&out->snap,&out->origin);
+        if(!parent&&!ld_drawer_pass_recover_current()){
+            static const ld_sp_t empty={0};out->snap=&empty;return &empty;
+        }
+    }
+    if(!parent&&caller==g_ld_drawer_parent_engine_base+0xc46ef8u&&
        g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_NATIVE&&
        draw&&ld_prismal_drawer_live_context(ctx)){
-        int parent=ld_drawer_parent_remap(draw->canvas,ctx,snap,wp,crop,&out->snap,&out->origin);
-        int root=parent?0:ld_drawer_root_observe_compose(draw->canvas,ctx,snap,crop);
-        if((parent||root)&&g_home_options.debug_logging){
-            static __thread uint64_t last;
-            struct timespec now;
-            if(!clock_gettime(CLOCK_MONOTONIC,&now)){
-                uint64_t ms=(uint64_t)now.tv_sec*1000u+now.tv_nsec/1000000u;
-                if(ms-last>=500u){last=ms;ld_blog("drawer glass live capture source=%s",parent?"mask-parent":"direct-root");}
-            }
+        parent=ld_drawer_parent_remap(draw->canvas,ctx,snap,wp,crop,&out->snap,&out->origin);
+        root=parent?0:ld_drawer_root_observe_compose(draw->canvas,ctx,snap,crop);
+    }
+    if((parent||root)&&g_home_options.debug_logging){
+        static __thread uint64_t last;
+        struct timespec now;
+        if(!clock_gettime(CLOCK_MONOTONIC,&now)){
+            uint64_t ms=(uint64_t)now.tv_sec*1000u+now.tv_nsec/1000000u;
+            if(ms-last>=500u){last=ms;ld_blog("drawer glass live capture source=%s",parent?"mask-parent":"direct-root");}
         }
     }
 #else
@@ -2425,6 +2437,11 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         g_icon_clip_engine_base=base;ld_blog("prismal icon leaf exterior clip exact engine gate ready");
         ld_icon_rect_witness_install(api,&eng);
     }
+    /* RestoreClipState is independently hashed by the icon clip installer.
+     * Only now may the paired optimization patch its function entry. */
+    if(g_icon_clip_engine_base==base&&g_ld_drawer_parent_engine_base==base&&
+       __atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE))
+        (void)ld_drawer_pass_reuse_install(api,&eng);
 #endif
     int prc = -1, b1 = -1, b2 = -1, t1 = -1, r1 = -1, m1 = -1, u1 = -1, c1 = -1, s1 = -1, sl1 = -1;
     if (api && api->hook) {

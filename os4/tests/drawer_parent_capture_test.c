@@ -9,6 +9,8 @@ static int releases;
 static void ld_sp_release_shared(uint8_t *ctrl) { assert(ctrl); ++releases; }
 #define LD_DRAWER_PARENT_CAPTURE_HOST_TEST 1
 #include "../native/drawer_parent_capture.h"
+#define LD_DRAWER_PASS_REUSE_HOST_TEST 1
+#include "../native/drawer_parent_pass_reuse.h"
 
 static unsigned char canvas[0x600],parent_pass[0x38],child_pass[0x38],grand_pass[0x38];
 static unsigned char parent_rt[0x100],child_rt[0x100],configs[0x48],origins[0x270];
@@ -72,6 +74,81 @@ static int remap(const float crop[4]) {
     if(ok) assert(out->ptr==snapshot && offset[0]==0 && offset[1]==0);
     else assert(out==&sn && offset==old);
     return ok;
+}
+/* Same masked parent, first producer, exact native crop and caller. A true
+ * child cache key collision, stale parent, or a mutable root must not bypass
+ * the native pass end. Recovery must end/reopen/restore exactly once. */
+static unsigned char acquire_stack[1760] __attribute__((aligned(16)));
+static unsigned char live_renderpass[16], reopened_renderpass[16];
+static ld_sp_t reopened;
+static unsigned native_ends, native_gets, native_restores;
+static bool fake_native_end(void *p,bool submit){assert(p==child_pass&&!submit);++native_ends;setptr(p,32,NULL);return true;}
+static bool fake_native_end_failed(void *p,bool submit){assert(p==child_pass&&!submit);++native_ends;return false;}
+static const ld_sp_t *fake_native_get(void *p){assert(p==child_pass);++native_gets;setptr(p,32,reopened_renderpass);reopened=(ld_sp_t){reopened_renderpass,ctrl};return &reopened;}
+static void fake_native_restore(const void *info,void *pass){assert(info==acquire_stack+640&&pass==reopened_renderpass);++native_restores;}
+static void pass_reuse_test(void){
+    struct ld_drawer_parent_key_tx tx={0};
+    const int64_t rect[4]={50,40,300,200};const float crop[4]={50,40,300,200},wrong[4]={50,40,301,200};
+    setup();assert(ld_drawer_parent_begin(canvas));setdepth(2);assert(ld_drawer_parent_after(canvas));
+    setptr(child_pass,32,live_renderpass);setptr(child_pass,40,ctrl);
+    memcpy(acquire_stack+528,rect,sizeof rect);
+    uintptr_t base=g_ld_drawer_parent_engine_base;
+    assert(ld_drawer_parent_key_before(canvas,filter,801,1,&tx));
+    memcpy(acquire_stack+480,&tx.key.rate,4);memcpy(acquire_stack+1248,&tx.key,sizeof tx.key);
+    setptr(acquire_stack,640,canvas+248);
+    assert(!ld_drawer_pass_reuse_prepare(child_pass,false,acquire_stack,base+0xc467e4));
+    assert(!ld_drawer_pass_reuse_prepare(child_pass,true,acquire_stack,base+0xc467e0));
+    assert(!ld_drawer_pass_reuse_prepare(parent_pass,false,acquire_stack,base+0xc467e0));
+    int64_t bad[4]={-1,40,300,200};memcpy(acquire_stack+528,bad,sizeof bad);
+    assert(!ld_drawer_pass_reuse_prepare(child_pass,false,acquire_stack,base+0xc467e0));
+    memcpy(acquire_stack+528,rect,sizeof rect);
+    /* A stale caller frame with another key must not acquire a bypass. */
+    acquire_stack[1248]^=1;assert(!ld_drawer_pass_reuse_prepare(child_pass,false,acquire_stack,base+0xc467e0));
+    acquire_stack[1248]^=1;
+    setsp(child_rt,0x10,snapshot);assert(!ld_drawer_pass_reuse_prepare(child_pass,false,acquire_stack,base+0xc467e0));
+    setsp(child_rt,0x10,child_tex);
+    assert(ld_drawer_pass_reuse_prepare(child_pass,false,acquire_stack,base+0xc467e0));
+    assert(!ld_drawer_pass_reuse_prepare(child_pass,false,acquire_stack,base+0xc467e0));
+    assert(ld_drawer_pass_reuse_clip(acquire_stack+640,live_renderpass,base+0xc46cb8)==0);
+    assert(ld_drawer_pass_reuse_clip(acquire_stack+640,live_renderpass,base+0xc46cb4)==1);
+    assert(ld_drawer_pass_reuse_compose(context,crop,base+0xc46ef8)==1);
+    assert(ld_drawer_pass_reuse_compose(context,wrong,base+0xc46ef8)==-1);
+    assert(ld_drawer_pass_reuse_recover(&tx,fake_native_end,fake_native_get,fake_native_restore));
+    assert(native_ends==1&&native_gets==1&&native_restores==1);
+    assert(ld_drawer_pass_reuse_recover(&tx,fake_native_end,fake_native_get,fake_native_restore));
+    assert(native_ends==1&&native_gets==1&&native_restores==1);
+    unsigned char result[168]={0};memcpy(result+88,&tx.key,sizeof tx.key);
+    const ld_sp_t sn={child_tex,ctrl},wp={wall,ctrl},*out=&sn;const float *origin=NULL;
+    assert(ld_drawer_parent_remap(canvas,context,&sn,&wp,crop,&out,&origin));
+    assert(ld_drawer_parent_key_after(&tx,true,result)==1);
+    assert(ld_drawer_parent_key_before(canvas,filter,801,1,&tx));
+    assert(!ld_drawer_pass_reuse_prepare(child_pass,false,acquire_stack,base+0xc467e0));
+    memcpy(result+88,&tx.key,sizeof tx.key);assert(ld_drawer_parent_key_after(&tx,true,result)==0);
+    /* A successful new producer defers both operations, but never carries
+       the state into the next native Acquire. */
+    assert(ld_drawer_parent_key_before(canvas,filter,803,1,&tx));
+    memcpy(acquire_stack+480,&tx.key.rate,4);memcpy(acquire_stack+1248,&tx.key,sizeof tx.key);
+    assert(ld_drawer_pass_reuse_prepare(child_pass,false,acquire_stack,base+0xc467e0));
+    assert(ld_drawer_pass_reuse_clip(acquire_stack+640,reopened_renderpass,base+0xc46cb4)==1);
+    assert(ld_drawer_pass_reuse_compose(context,crop,base+0xc46ef8)==1);
+    assert(ld_drawer_parent_remap(canvas,context,&sn,&wp,crop,&out,&origin));
+    memcpy(result+88,&tx.key,sizeof tx.key);assert(ld_drawer_parent_key_after(&tx,true,result)==1);
+    assert(tx.reuse.phase==LD_DRAWER_PASS_CLIP_DEFERRED&&native_ends==1);
+    assert(!ld_drawer_pass_reuse_compose(context,crop,base+0xc46ef8));
+    /* Failed real EndPass is never followed by a second clip replay or a
+       claimed recovered child texture. */
+    assert(ld_drawer_parent_key_before(canvas,filter,804,1,&tx));
+    memcpy(acquire_stack+480,&tx.key.rate,4);memcpy(acquire_stack+1248,&tx.key,sizeof tx.key);
+    assert(ld_drawer_pass_reuse_prepare(child_pass,false,acquire_stack,base+0xc467e0));
+    assert(ld_drawer_pass_reuse_clip(acquire_stack+640,reopened_renderpass,base+0xc46cb4)==1);
+    assert(!ld_drawer_pass_reuse_recover(&tx,fake_native_end_failed,fake_native_get,fake_native_restore));
+    assert(tx.reuse.phase==LD_DRAWER_PASS_FAILED&&native_ends==2&&native_gets==1&&native_restores==1);
+    assert(ld_drawer_pass_reuse_compose(context,crop,base+0xc46ef8)==-1);
+    assert(ld_drawer_parent_key_after(&tx,false,NULL)==-1);
+    setup();assert(ld_drawer_root_key_before(canvas,filter,802,1,&tx));
+    assert(!ld_drawer_pass_reuse_prepare(parent_pass,false,acquire_stack,base+0xc467e0));
+    memcpy(result+88,&tx.key,sizeof tx.key);assert(ld_drawer_parent_key_after(&tx,true,result)==0);
+    ld_drawer_parent_frame_end();
 }
 int main(void){
     float crop[4]={50,40,300,200},bad[4]={-1,40,300,200};
@@ -183,5 +260,6 @@ int main(void){
     assert(ld_drawer_parent_key_force_miss(context+872)); /* root changed after sibling */
     memcpy(miss+88,&tx.key,sizeof tx.key);assert(ld_drawer_parent_key_after(&tx,true,miss)==0);
     ld_drawer_parent_frame_end();
+    pass_reuse_test();
     puts("drawer parent capture: scope, origin, coverage, texture ownership and cleanup verified");return 0;
 }

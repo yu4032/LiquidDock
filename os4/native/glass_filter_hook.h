@@ -370,13 +370,17 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
     if(drawer_result<0)
         ok=g_orig_acquire_blur(canvas,filter,a2,a3,a4,a5,w6,s0);
     if(g_home_options.debug_logging&&ld_prismal_drawer_live_draw()){
-        static __thread unsigned proven,fallback,retry;
+        static __thread unsigned proven,fallback,retry,endpass,elided,recovered,reuse_failed;
         static __thread uint64_t last;
         proven+=drawer_result>0;fallback+=drawer_result<=0;retry+=drawer_result<0;
+        endpass+=drawer_tx.endpass_seen;
+        elided+=drawer_result>0&&drawer_tx.reuse.phase==LD_DRAWER_PASS_CLIP_DEFERRED;
+        recovered+=drawer_tx.reuse.phase==LD_DRAWER_PASS_RECOVERED;
+        reuse_failed+=drawer_tx.reuse.phase==LD_DRAWER_PASS_FAILED;
         struct timespec now;
         if(!clock_gettime(CLOCK_MONOTONIC,&now)){
             uint64_t ms=(uint64_t)now.tv_sec*1000u+now.tv_nsec/1000000u;
-            if(ms-last>=500u){last=ms;ld_blog("drawer capture batch: proven=%u fallback=%u retry=%u",proven,fallback,retry);proven=fallback=retry=0;}
+            if(ms-last>=500u){last=ms;ld_blog("drawer capture batch: proven=%u fallback=%u retry=%u endpass_seen=%u endpass_elided=%u recovered=%u reuse_failed=%u",proven,fallback,retry,endpass,elided,recovered,reuse_failed);proven=fallback=retry=endpass=elided=recovered=reuse_failed=0;}
         }
     }
 #endif
