@@ -118,7 +118,6 @@ static const uint32_t ld_pg_pat_set_scissor[8] = {
 static volatile int g_prismal_glass_active __attribute__((used));
 static volatile int g_soft_glass_se_active __attribute__((used));
 static volatile int g_soft_glass_corner_active __attribute__((used));
-static volatile int g_prismal_motion_downsample __attribute__((used)) = 1;
 static volatile int g_prismal_icon_fixed_wallpaper __attribute__((used));
 
 typedef struct {
@@ -1225,7 +1224,14 @@ __attribute__((used)) static float ld_compose_sampling_scale(float vendor)
     if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
         vendor != 0.25f) return 1.0f;
-    return ld_glass_sampling_target(ld_glass_sampling_current());
+    uint64_t sampling=ld_glass_sampling_current();
+    float target=ld_glass_sampling_target(sampling);
+    /* Keep live composition and full steady-state quality. The existing
+     * motion-quality opt-in permits half-resolution during an actual fade. */
+    if(g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_WS_FADE_ICON &&
+       (sampling&LD_SAMPLING_MOTION_CAPTURE_ENABLED) && target>0.5f)
+        target=0.5f;
+    return target;
 }
 
 /* Remember a native wallpaper input, but only an explicitly identified live
@@ -2247,6 +2253,11 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     struct ld_hyper_engine_info eng;
     if (!ld_hyper_engine_locate(&eng)) return;
     uintptr_t base = eng.elf_base;
+#ifdef LD_ICON_SF_RENDERER_H
+    /* Before any of the relevant engine entry points are patched. */
+    int ws_fade_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_FADE_SAMPLING,
+        "workstation icon fade sampling");
+#endif
 
     uintptr_t pipe_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller10PipelineVK6CreateE",
                                                       LD_HINT_PIPELINE_VK_CREATE,
@@ -2402,6 +2413,13 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
             c1 == 0 && g_orig_compose_textures != NULL &&
             __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)),
         __ATOMIC_RELEASE);
+#endif
+#ifdef LD_ICON_SF_RENDERER_H
+    __atomic_store_n(&g_ld_ws_icon_fade_sampling_ready,
+        ws_fade_verified && c1==0 && g_orig_compose_textures &&
+        __atomic_load_n(&g_ld_compose_scale_verified,__ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
+    ld_blog("workstation icon fade sampling ready=%d",g_ld_ws_icon_fade_sampling_ready);
 #endif
     ld_blog("prismal v2.7.9 hooks: pipe=%d baseBlur=%d reflBlur=%d tint=%d render=%d mask=%d ubo=%d sc=%d compose=%d savelayer=%d spv=%zu",
             prc, b1, b2, t1, r1, m1, u1, s1, c1, sl1, sizeof g_prismal_os4_spv);

@@ -178,6 +178,21 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
         return LD_GLASS_ACQUIRE_FOLDER;
     if (downsample_icon)
         return LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON;
+#ifdef LD_GSE_ICON_IDENTITY
+    /* Do not infer transition from draw cadence, workspace page latches or
+     * a timer. The actual draw's partial opacity is a synchronous witness.
+     * Only exact ordinary icon ownership and the verified engine qualify.
+     * Keep rate=-1 and all native capture inputs untouched. */
+    if (prismal_active && g_home_options.glass_enabled && g_home_options.glass_icons &&
+        (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
+        __atomic_load_n(&g_ld_ws_icon_fade_sampling_ready,__ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE) &&
+        (raw_scope==LD_GLASS_SCOPE_GLOBAL || raw_scope==LD_GLASS_SCOPE_ICON) &&
+        exact_icon_draw && g_ld_gse_draw_kind->opacity_known &&
+        g_ld_gse_draw_kind->effective_opacity >= 0.f &&
+        g_ld_gse_draw_kind->effective_opacity < 1.f)
+        return LD_GLASS_ACQUIRE_WS_FADE_ICON;
+#endif
     return LD_GLASS_ACQUIRE_NATIVE;
 }
 
@@ -195,6 +210,12 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
     if (filter && (g_home_options.soft_glass_enabled ||
                    __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) {
         mode = ld_glass_apply_obj_with_policy(filter, 0, sampling);
+#ifdef LD_GSE_ICON_IDENTITY
+        /* A nested Acquire on a different Canvas is not the witnessed draw. */
+        if (mode==LD_GLASS_ACQUIRE_WS_FADE_ICON &&
+            (!canvas || canvas!=g_ld_gse_draw_kind->canvas))
+            mode=LD_GLASS_ACQUIRE_NATIVE;
+#endif
 #ifdef LD_PREVIEW_DIAG_H
         /* Observe producer-side Acquire even outside DrawHyperMaterial.
          * Its caller offset is raw evidence, not an inferred folder model ID. */
@@ -223,7 +244,27 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         static unsigned calls;
         unsigned n = __atomic_fetch_add(&calls, 1u, __ATOMIC_RELAXED);
         float orig_s0 = s0;
+        if (mode==LD_GLASS_ACQUIRE_WS_FADE_ICON) {
+            if (__atomic_load_n(&g_prismal_motion_downsample,__ATOMIC_ACQUIRE))
+                sampling |= LD_SAMPLING_MOTION_CAPTURE_ENABLED;
+            if (g_home_options.debug_logging) {
+                /* Time is only a debug-log throttle, never a rendering
+                 * decision. Keep later transitions observable after startup. */
+                static __thread int64_t last_report_ns;
+                struct timespec now;
+                if (clock_gettime(CLOCK_MONOTONIC,&now)==0) {
+                    int64_t ns=(int64_t)now.tv_sec*1000000000LL+now.tv_nsec;
+                    if (!last_report_ns || ns-last_report_ns>=500000000LL) {
+                        last_report_ns=ns;
+                        ld_blog("ws icon fade sampling: opacity=%.3f native_alpha=%.3f motion=%d",
+                            (double)g_ld_gse_draw_kind->effective_opacity,(double)s0,
+                            !!(sampling&LD_SAMPLING_MOTION_CAPTURE_ENABLED));
+                    }
+                }
+            }
+        }
         if (mode != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+            mode != LD_GLASS_ACQUIRE_WS_FADE_ICON &&
             (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
             s0 > 0.0f && s0 < 1.0f) {
             s0 = 1.0f;

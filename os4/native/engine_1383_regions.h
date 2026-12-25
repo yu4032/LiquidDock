@@ -11,6 +11,7 @@ enum ld_engine_1383_feature {
     LD_ENGINE_1383_PRE_ROTATION=1u<<3,
     LD_ENGINE_1383_RETURN_PROBE=1u<<4,
     LD_ENGINE_1383_PREVIEW_SCENE=1u<<5,
+    LD_ENGINE_1383_WS_FADE_SAMPLING=1u<<6,
 };
 static const struct ld_engine_region ld_engine_1383_regions[]={
     {"Canvas::ClipGeometry",0xc394ecu,0x1c4cu,"d5560b111561f1cc1332c7f58300a58bd827c709ac176cc915a3899772b36d92",LD_ENGINE_1383_ICON_CLIP|LD_ENGINE_1383_FILL_RECT},
@@ -18,7 +19,7 @@ static const struct ld_engine_region ld_engine_1383_regions[]={
     {"EntityPassClipStack constructor",0xd7b30cu,0x17cu,"9b730197cd98b178ef87bb1689e12af33e76fac0d889ec6dd2b98980303816d2",LD_ENGINE_1383_ICON_CLIP},
     {"ClipContents::Render",0xc907b4u,0x7b8u,"05c0407177b044fbd1856b39fe64530dc8af39cedda193ce5a36c9054361e362",LD_ENGINE_1383_ICON_CLIP},
     {"SetClipScissor",0xc2e6e8u,0x16cu,"f20846b1b5b53d13d8a48ba4ae43fe7f62617042cbe2dea4f95c04dfd874b967",LD_ENGINE_1383_ICON_CLIP},
-    {"Canvas::DrawHyperMaterial",0xc3c20cu,0x5834u,"d898880c9060e1e07fbb4831fd4736d95a067eb0dc4ab2602784fd8ff2b29de7",LD_ENGINE_1383_ICON_CLIP|LD_ENGINE_1383_ROOT_RENDER},
+    {"Canvas::DrawHyperMaterial",0xc3c20cu,0x5834u,"d898880c9060e1e07fbb4831fd4736d95a067eb0dc4ab2602784fd8ff2b29de7",LD_ENGINE_1383_ICON_CLIP|LD_ENGINE_1383_ROOT_RENDER|LD_ENGINE_1383_WS_FADE_SAMPLING},
     {"RenderPassVK::SetScissor",0xe01148u,0xc0u,"f4d724fb2701c4a68068fa0b0a7b961e6f439102a77611e96b7e3aef5413497b",LD_ENGINE_1383_ICON_CLIP},
     {"MiGlassContents::Render",0xd69e00u,0x1c9cu,"5e8719f541aad515e6f985345f211433d831c93d4a82733abcc4a519f5c32d01",LD_ENGINE_1383_ICON_CLIP},
     {"InlinePassContext::GetRenderPass",0xd88b5cu,0x11a8u,"378c8d3cf2d4fb71305d1a36b8b1a092560dc9eca2914e85a05d692be34673e1",LD_ENGINE_1383_ICON_CLIP},
@@ -60,7 +61,7 @@ static const struct ld_engine_region ld_engine_1383_regions[]={
     {"GPUSurfaceVulkanImpeller::AcquireFrame",0xf48c3cu,0x2428u,"59231e591c892f51da300a76be007b1185844ea85f2b82eee6a99491c4cc8fea",LD_ENGINE_1383_PRE_ROTATION},
     {"Quarter-turn matrix load thunk",0x1152cc8u,0x8u,"ab5676fabe1aa1ce05c9bb5fc068b24745d58cd9d010af728bcd7674f0fed1fb",LD_ENGINE_1383_PRE_ROTATION},
     {"Canvas::EndReplay",0xc4d868u,0x1498u,"6619aa38d3e1ec76ad000671e2becb95cf2589d67c7bd44ba06b9ada5bc59420",LD_ENGINE_1383_RETURN_PROBE},
-    {"AcquireGlassBlurTextures",0xc45964u,0x2d68u,"5d93f3fee620a6d9af51305ab3f54625321fbea0fd71cf5ce47ffb4e746cba82",LD_ENGINE_1383_RETURN_PROBE},
+    {"AcquireGlassBlurTextures",0xc45964u,0x2d68u,"5d93f3fee620a6d9af51305ab3f54625321fbea0fd71cf5ce47ffb4e746cba82",LD_ENGINE_1383_RETURN_PROBE|LD_ENGINE_1383_WS_FADE_SAMPLING},
     {"PassBlurState::ConsumePendingAHB",0xc3be0cu,0x254u,"05ab94794d0b647aa2b37d55d516a097f2fc0913030a71eff97cda8524583981",LD_ENGINE_1383_RETURN_PROBE},
     {"RuntimeController::Render",0xf336a4u,0x5acu,"9963190eb4bf260313536c69214f375b0ed57fb60da838d4bd14959bed18e5e4",LD_ENGINE_1383_PREVIEW_SCENE},
     {"Engine::Render",0xe2c964u,0x5c4u,"d34750ddfb2d02ecdf0a83f0f025cbb06978c7e8911886a6ea052dbcdbf8dee8",LD_ENGINE_1383_PREVIEW_SCENE},

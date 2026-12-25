@@ -35,6 +35,7 @@
 #define LD_GLASS_SUPERELLIPSE_H
 
 #include "icon_shadow_diag.h"
+#include "glass_sampling_policy.h"
 #include <time.h>
 #include <errno.h>
 #include <math.h>
@@ -141,6 +142,9 @@ struct ld_gse_draw_kind {
     int known;
     void *canvas; /* synchronous native draw only; never retained */
     int icon_identity;
+    /* Same top record as the attested engine, not an ancestor clip. */
+    float effective_opacity;
+    int opacity_known;
     unsigned icon_identity_reasons; /* debug-only classification, never used to admit */
 #ifdef LD_ICON_SF_RENDERER_H
     int rf_match, rf_identity, rf_decided;
@@ -482,6 +486,8 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
     int rf_match=0;
 #endif
     float observed_rect[4] = {0};
+    float effective_opacity = 1.0f;
+    int opacity_known = 0;
     {
         unsigned call = __atomic_fetch_add(&g_ld_gse_calls, 1u, __ATOMIC_RELAXED);
         uintptr_t canvas = (uintptr_t)self;
@@ -509,6 +515,17 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
                     uint64_t page = pages[idx >> 4];
                     if (!page) continue;
                     uint8_t *cand = (uint8_t *)page + (unsigned)(idx & 0xfu) * LD_GSE_REC_SIZE;
+                    if (step == 0 && __atomic_load_n(&g_ld_ws_icon_fade_sampling_ready,__ATOMIC_ACQUIRE) &&
+                        __atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)) {
+                        /* 1383 DrawHyperMaterial c3dcd8..dc and Acquire
+                         * c45fc4/c46094 use this top-record alpha times s0. */
+                        float clip_alpha;
+                        memcpy(&clip_alpha,cand + 0x58u,sizeof clip_alpha);
+                        if (clip_alpha >= 0.f && clip_alpha <= 1.f && a8 >= 0.f && a8 <= 1.f) {
+                            effective_opacity = clip_alpha * a8;
+                            opacity_known = 1;
+                        }
+                    }
                     unsigned ckind = cand[LD_GSE_OFF_KIND];
                     float crad[2] = {0, 0};
                     memcpy(crad, cand + LD_GSE_OFF_RADII, sizeof crad);
@@ -609,7 +626,8 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
             memcpy(observed_rect, rect, sizeof observed_rect);
     }
 
-    struct ld_gse_draw_kind draw_kind = {.kind = glass_kind, .known = kind_known, .canvas=self};
+    struct ld_gse_draw_kind draw_kind = {.kind = glass_kind, .known = kind_known, .canvas=self,
+        .effective_opacity=effective_opacity,.opacity_known=opacity_known};
 #ifdef LD_ICON_SF_RENDERER_H
     draw_kind.rf_match=rf_match;
 #endif

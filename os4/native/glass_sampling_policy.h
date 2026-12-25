@@ -26,6 +26,10 @@ static inline int ld_sampling_capability(int checked, int verified, int ready)
  * 1x1-icon exemption and the Compose target resolution cannot tear. */
 #define LD_SAMPLING_OVERRIDE_ENABLED (UINT64_C(1) << 32)
 #define LD_SAMPLING_ICON_ENABLED (UINT64_C(1) << 33)
+/* Captured per Acquire only, never published as a persistent setting. */
+#define LD_SAMPLING_MOTION_CAPTURE_ENABLED (UINT64_C(1) << 34)
+static int g_ld_ws_icon_fade_sampling_ready __attribute__((unused));
+static volatile int g_prismal_motion_downsample __attribute__((used)) = 1;
 static uint64_t g_ld_glass_sampling_policy; /* zero until first config publication */
 static __thread int g_tls_in_glass_acquire;
 static __thread uint64_t g_tls_glass_sampling_policy;
