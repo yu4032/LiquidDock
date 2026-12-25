@@ -11,6 +11,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: liquiddock-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -20,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -73,7 +78,15 @@ jobs:
           APKS=(build/outputs/apk/debug/*.apk)
           [[ "${#APKS[@]}" -eq 1 ]] || { echo "Expected exactly one debug APK" >&2; exit 1; }
           bash scripts/ci_package_os4_apk.sh "${APKS[0]}" os4/out/LiquidDock-os4-debug.apk
-      # PR-only A/B experiment: build the optimized Release variant, but sign it
+          {
+            echo "Source: $GITHUB_REPOSITORY"
+            echo "Commit: $GITHUB_SHA"
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Signature: Public, fixed LiquidDock debug test key (not release)"
+            sha256sum os4/out/LiquidDock-os4-debug.apk
+            sha256sum os4/out/libliquiddock4.so
+          } > os4/out/LiquidDock4-provenance.txt
+      # PR validation: build the optimized Release variant, but sign it
       # with the SAME public debug key as assembleDebug. The resulting two APKs
       # differ by build type/R8, not by signing identity.
       - name: Assemble optimized Release and verify Xposed entry
@@ -113,7 +126,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: LiquidDock-os4-debug-${{ github.sha }}
-          path: os4/out/LiquidDock-os4-debug.apk
+          path: |
+            os4/out/LiquidDock-os4-debug.apk
+            os4/out/LiquidDock4-provenance.txt
           if-no-files-found: error
           retention-days: 5
           compression-level: 0

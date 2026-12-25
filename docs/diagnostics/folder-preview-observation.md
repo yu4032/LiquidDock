@@ -1,10 +1,16 @@
-# Temporary large-folder preview diagnostics (1383 only)
+# Historical large-folder preview investigation (8.01.03.1383)
 
-This branch does not enable preview icon glass or change capture policies. It
-collects evidence before choosing a shared backdrop or single-parent-pass design.
-Install only as an investigative build. The ordinary build is the control.
+**Historical record, not current build or installation instructions.** This
+investigation began before preview icon glass was implemented and includes
+superseded parser and owner-association hypotheses. CI numbers below identify
+the original evidence, not supported build versions. The production feature
+now uses the native owner and scene contracts documented in
+[initial owner](folder-preview-initial-owner.md) and
+[preview motion](folder-preview-motion-1383.md). Keep the exact ABI observations
+here for future launcher-version comparison; do not reintroduce a historical
+experimental path based only on these traces.
 
-## Collect two short traces
+## Original trace collection procedure
 
 1. In LiquidDock, open **模块日志 → 运行诊断 → 诊断日志**. This switch is
    off by default. Enable it and let the normal settings publisher update the

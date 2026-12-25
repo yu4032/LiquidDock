@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.hellovoid.liquiddock.config.ConfigKey
 import com.hellovoid.liquiddock.config.ConfigSchema
+import com.hellovoid.liquiddock.os4.LauncherPrismalScopes
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.SmallTitle
 
@@ -130,6 +131,9 @@ internal fun ScopedGlassSettingsPage(
                             edit.remove(key).remove("${key}_tenths")
                         }
                         edit.remove(normalsKey)
+                        if (os4Launcher) {
+                            LauncherPrismalScopes.edgeOverrideKeys(scope).forEach { edit.remove(it) }
+                        }
                         if (ScopedGlassOptics.isMenuScope(scope)) {
                             for (setting in profileHighlightSpecs) {
                                 edit.remove(ScopedGlassOptics.menuHighlightKey(scope, setting.global))

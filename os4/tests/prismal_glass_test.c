@@ -23,6 +23,7 @@ static int render_test_clock(clockid_t clk, struct timespec *ts) {
 #define clock_gettime render_test_clock
 #include "prismal_glass.h"
 #undef clock_gettime
+#include "engine_region_attestation.h"
 
 static float read_f32(const uint8_t *buf, size_t off) {
     float v = 0.0f;
@@ -364,6 +365,74 @@ static void test_pipeline_shared_module_serialization(void){
     g_prismal_vk_module=g_prismal_vk_device=0;
     g_prismal_glass_active=0;g_orig_pipeline_vk_create=NULL;
 }
+/* libc++ std::map traversal must ascend from left child to parent.
+ * The native fragment stage can be the root, not only a right subtree. */
+static void test_pipeline_fragment_tree(void){
+    _Alignas(8) uint8_t desc[0x48]={0},nodes[4][0x38]={{0}},frag[0x50]={0};
+    uintptr_t end=(uintptr_t)(desc+0x38),l=(uintptr_t)nodes[0],root=(uintptr_t)nodes[1],r=(uintptr_t)nodes[2],rl=(uintptr_t)nodes[3];
+    pipe_write64(desc,0x30,l);
+    pipe_write64(nodes[0],0x10,root);pipe_write64(nodes[1],0,l);pipe_write64(nodes[1],8,r);
+    pipe_write64(nodes[1],0x10,end);pipe_write64(nodes[2],0x10,root);
+    ld_write_u32(nodes[0],0x20,1);ld_write_u32(nodes[1],0x20,2);ld_write_u32(nodes[2],0x20,3);
+    pipe_write64(nodes[1],0x28,(uintptr_t)frag);
+    assert(ld_find_frag_shader_in_desc((uintptr_t)desc,NULL,NULL)==(uintptr_t)frag);
+    /* Single-node fragment and successor in the minimum of a right subtree. */
+    pipe_write64(desc,0x30,root);assert(ld_find_frag_shader_in_desc((uintptr_t)desc,NULL,NULL)==(uintptr_t)frag);
+    pipe_write64(desc,0x30,l);ld_write_u32(nodes[1],0x20,1);
+    pipe_write64(nodes[2],0,rl);pipe_write64(nodes[3],0x10,r);
+    ld_write_u32(nodes[3],0x20,2);pipe_write64(nodes[3],0x28,(uintptr_t)frag);
+    assert(ld_find_frag_shader_in_desc((uintptr_t)desc,NULL,NULL)==(uintptr_t)frag);
+    ld_write_u32(nodes[3],0x20,1);assert(!ld_find_frag_shader_in_desc((uintptr_t)desc,NULL,NULL));
+}
+static int blur_destroy_shared,blur_destroy_ctrl;
+static void blur_shared_destroy(void *ctrl){(void)ctrl;++blur_destroy_shared;}
+static void blur_ctrl_destroy(void *ctrl){(void)ctrl;++blur_destroy_ctrl;}
+static void test_empty_blur_releases_existing_output(void){
+    void *vt[5]={0};vt[2]=(void*)(uintptr_t)blur_shared_destroy;vt[4]=(void*)(uintptr_t)blur_ctrl_destroy;
+    struct {void **vt;int64_t shared,weak;} ctrl={vt,1,1};
+    ld_sp_t out={.ptr=(void*)0x1000,.ctrl=(uint8_t*)&ctrl},ret={0};
+    g_prismal_glass_active=1;
+    g_orig_make_base_blur=NULL;g_orig_make_reflect_blur=NULL;
+    repl_make_base_blur(&ret,NULL,NULL,&out,NULL,0.f,1.f);
+    assert(!ret.ptr&&!ret.ctrl&&!out.ptr&&!out.ctrl&&ctrl.shared==0);
+    out=(ld_sp_t){.ptr=(void*)0x1000,.ctrl=(uint8_t*)&ctrl};
+    ctrl.weak=0;
+    repl_make_reflect_blur(&ret,NULL,NULL,&out,NULL,0.f,1.f);
+    assert(!ret.ptr&&!ret.ctrl&&!out.ptr&&!out.ctrl&&blur_destroy_shared==1&&blur_destroy_ctrl==1);
+    g_prismal_glass_active=0;
+}
+static void test_distinct_blur_resolution(void){
+    uintptr_t pair[2]={0},hits[3]={0x1000,0x2000,0x3000};
+    assert(!ld_prismal_blur_pair(pair,hits,1)&&!pair[0]&&!pair[1]);
+    assert(!ld_prismal_blur_pair(pair,hits,3)&&!pair[0]&&!pair[1]);
+    assert(ld_prismal_blur_pair(pair,hits,2)&&pair[0]==hits[0]&&pair[1]==hits[1]);
+    pair[0]=hits[1];pair[1]=0;
+    assert(ld_prismal_blur_pair(pair,hits,2)&&pair[1]==hits[0]);
+    pair[0]=0;pair[1]=hits[0];
+    assert(ld_prismal_blur_pair(pair,hits,2)&&pair[0]==hits[1]);
+    pair[0]=hits[2];pair[1]=0;
+    assert(!ld_prismal_blur_pair(pair,hits,2)&&!pair[1]);
+    pair[0]=pair[1]=hits[0];assert(!ld_prismal_blur_pair(pair,hits,2));
+    pair[0]=pair[1]=0;hits[1]=hits[0];assert(!ld_prismal_blur_pair(pair,hits,2));
+}
+static void test_grouped_engine_attestation(void){
+    static unsigned char bytes[6]={'a','b','c','a','b','c'};
+    struct ld_hyper_engine_info eng={.elf_base=(uintptr_t)bytes,.text_start=(uintptr_t)bytes,.text_end=(uintptr_t)(bytes+sizeof bytes)};
+    static const struct ld_engine_region regions[]={
+        {"first",0,3,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",1u},
+        {"shared",3,3,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",3u}
+    };
+    assert(ld_engine_regions_match(&eng,regions,2,1,"fixture"));
+    assert(ld_engine_regions_match(&eng,regions,2,2,"fixture"));
+    bytes[0]='x';
+    assert(!ld_engine_regions_match(&eng,regions,2,1,"fixture"));
+    assert(ld_engine_regions_match(&eng,regions,2,2,"fixture"));
+    bytes[0]='a';bytes[3]='x';
+    assert(!ld_engine_regions_match(&eng,regions,2,1,"fixture"));
+    assert(!ld_engine_regions_match(&eng,regions,2,2,"fixture"));
+    bytes[3]='a';assert(!ld_engine_regions_match(&eng,regions,2,4,"fixture"));
+    assert(!ld_engine_region_hash_match(&eng,UINTPTR_MAX,3,regions[0].sha256));
+}
 int main(void) {
     test_reused_pass_and_app_open();
     test_popup_compose_isolation();
@@ -473,6 +542,10 @@ int main(void) {
     test_fade_work_is_scoped();
     test_reload_during_render();
     test_pipeline_shared_module_serialization();
+    test_pipeline_fragment_tree();
+    test_empty_blur_releases_existing_output();
+    test_distinct_blur_resolution();
+    test_grouped_engine_attestation();
     puts("PASS prismal_glass_test");
     return 0;
 }

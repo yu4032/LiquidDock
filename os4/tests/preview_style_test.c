@@ -44,12 +44,31 @@ int main(void) {
     assert(ld_preview_style_make(20,0,&m,&b));
     assert(ld_preview_style_radius(a)<=20&&ld_preview_style_radius(b)<=10&&closef(ld_preview_style_radius(a),2*ld_preview_style_radius(b)));
     assert(ld_preview_style_edge(a)<=40*.035f&&ld_preview_style_edge(b)<=20*.035f&&closef(ld_preview_style_edge(a),2*ld_preview_style_edge(b)));
-    assert(ld_preview_style_lens(a)<=40*.16f+.0001f&&ld_preview_style_lens(b)<=20*.16f+.0001f&&closef(ld_preview_style_lens(a),2*ld_preview_style_lens(b)));
+    assert(fabsf(ld_preview_style_lens(a)-m.lens*(40*.18f/m.reach))<=1./32+.001);
+    assert(fabsf(ld_preview_style_lens(b)-m.lens*(20*.18f/m.reach))<=1./32+.001);
     assert(ld_preview_style_outline(a.outline)<=40*.025f+.004f);
     assert(ld_preview_style_make(40,NAN,&m,&a));
     struct ld_preview_icon_material big=m;big.radius=1e9;big.edge=1e9;big.lens=1e9;big.reach=1e9;big.outline=1e9;
     assert(ld_preview_style_make(30,100,&big,&a));
-    assert(ld_preview_style_radius(a)<=15&&ld_preview_style_edge(a)<=30*.18f+.001f&&ld_preview_style_lens(a)<=30*.16f+.001f&&ld_preview_style_reach(a)<=30*.49f+.001f);
+    assert(ld_preview_style_radius(a)<=15&&ld_preview_style_edge(a)<=30*.18f+.001f&&ld_preview_style_lens(a)<=30*.85f+.001f&&ld_preview_style_reach(a)<=30*.49f+.001f);
+    /* The ordinary icon amplitude is capped at .85 of the full dimension.
+     * Default-scale children must still respond to the same lens gain rather
+     * than saturating at .16 long before the ordinary icon reaches its cap. */
+    struct ld_preview_icon_material gain=m;
+    const float ratios[]={0,.5f,1,1.3f,2,8};
+    const float raw_per_gain=8*3*(1+.55f*1.3f)*2*1.15f,reference=58*3;
+    float previous=-1;
+    for(size_t i=0;i<sizeof ratios/sizeof *ratios;i++) {
+        gain.lens=raw_per_gain*ratios[i];
+        assert(ld_preview_style_make(80,reference,&gain,&a));
+        assert(ld_preview_style_make(40,reference,&gain,&b));
+        float expected=fminf(gain.lens*80/reference,80*.85f);
+        float main=ld_preview_style_lens(a),mini=ld_preview_style_lens(b);
+        assert(fabsf(main-expected)<=1./32+.001);
+        assert(fabsf(mini-main*.5f)<=1./16+.001);
+        if(i<=4) assert(main>previous); else assert(main==previous);
+        previous=main;
+    }
     assert(!ld_preview_style_make(NAN,200,&m,&a));
     assert(!ld_preview_style_make(4,200,&m,&a));
     assert(sizeof a==28 && offsetof(struct ld_preview_icon_style,outline)==20);

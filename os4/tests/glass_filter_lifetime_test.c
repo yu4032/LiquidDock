@@ -64,6 +64,19 @@ static void test_widget(void) {
     previous_filter = 0;
 }
 static void test_scope(void) {
+    /* Unrecorded deeper frames must never inherit the last saved scope.
+     * Unwinding restores the exact previous frame, not a guessed identity. */
+    for(unsigned i=0;i<LD_GLASS_SCOPE_STACK_MAX;i++)ld_glass_scope_push(LD_GLASS_SCOPE_ICON);
+    assert(ld_glass_scope_top()==LD_GLASS_SCOPE_ICON);
+    ld_glass_scope_push(LD_GLASS_SCOPE_POPUP);
+    assert(ld_glass_scope_top()==LD_GLASS_SCOPE_GLOBAL);
+    ld_glass_scope_push(LD_GLASS_SCOPE_WIDGET);
+    assert(ld_glass_scope_top()==LD_GLASS_SCOPE_GLOBAL);
+    ld_glass_scope_pop();assert(ld_glass_scope_top()==LD_GLASS_SCOPE_GLOBAL);
+    ld_glass_scope_pop();assert(ld_glass_scope_top()==LD_GLASS_SCOPE_ICON);
+    for(unsigned i=0;i<LD_GLASS_SCOPE_STACK_MAX;i++)ld_glass_scope_pop();
+    assert(ld_glass_scope_top()==LD_GLASS_SCOPE_GLOBAL);
+
     unsigned base_active = __atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE);
     _Alignas(8) uint8_t filter[8];
     uintptr_t key = (uintptr_t)filter;
@@ -368,6 +381,65 @@ static void test_icon_sampling_policy(void) {
     ld_glass_sampling_publish(0, 1, 1.0);
 }
 
+/* The lazy native filter is constructed with global scope after the
+ * exact ordinary icon Element has already been witnessed. The native
+ * clone must qualify for the user's existing shared-background setting. */
+static bool exact_icon_sampling_acquire(void *canvas,void *filter,void *a2,void *a3,
+                                        void *a4,void *a5,int w6,float scale) {
+    (void)canvas;(void)a2;(void)a3;(void)a4;(void)a5;(void)w6;
+    assert(filter==sampling_other&&scale==0.25f);
+    assert(g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON);
+    return true;
+}
+static void test_exact_icon_owner_sampling(void) {
+    uintptr_t vt=(uintptr_t)&g_home_options;
+    memcpy(sampling_icon,&vt,sizeof vt);memcpy(sampling_other,&vt,sizeof vt);
+    g_glass_vt_expect=vt;g_prismal_glass_active=1;
+    g_home_options.glass_enabled=1;g_home_options.glass_icons=1;
+    ld_glass_sampling_publish(1,1,1.0);
+    struct ld_gse_draw_kind draw={.kind=LD_GLASS_KIND_SMALL_ICON,.known=1};
+    g_ld_gse_draw_kind=&draw;g_ld_gse_tls_kind=draw.kind;g_ld_gse_tls_kind_known=1;
+    const uintptr_t src=(uintptr_t)sampling_icon,dst=(uintptr_t)sampling_other;
+    sampling_other[0x38]=1; /* stock window background path */
+    ld_glass_filter_scope_put(src,LD_GLASS_SCOPE_GLOBAL);
+    ld_glass_filter_scope_put(dst,LD_GLASS_SCOPE_GLOBAL);
+    ld_icon_bg_owner_mark(src,1);ld_icon_bg_owner_copy(src,dst);
+    assert(ld_icon_bg_owner_get(dst)==1);
+    assert(!ld_glass_filter_is_icon(dst,LD_GLASS_SCOPE_GLOBAL));
+    set_sampling_rate(sampling_other,-1);
+    assert(ld_glass_apply_obj(sampling_other,1)==LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON);
+    assert(get_sampling_rate(sampling_other)==0);
+    g_orig_acquire_blur=exact_icon_sampling_acquire;
+    assert(ld_acquire_blur_hook(NULL,sampling_other,NULL,NULL,NULL,NULL,0,0.25f));
+    assert(g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_OUTSIDE);
+    draw.icon_identity=0;sampling_other[0x38]=0;set_sampling_rate(sampling_other,0);
+    assert(ld_glass_apply_obj(sampling_other,1)!=LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON);
+    assert(get_sampling_rate(sampling_other)==-1);
+    sampling_other[0x38]=1;
+    /* Do not infer the exception from geometry or a contradictory scope. */
+    const int excluded[]={LD_GLASS_SCOPE_LARGE_FOLDER,LD_GLASS_SCOPE_DOCK,LD_GLASS_SCOPE_WIDGET,LD_GLASS_SCOPE_POPUP,LD_GLASS_SCOPE_RECENTS};
+    for(unsigned i=0;i<sizeof excluded/sizeof excluded[0];i++){
+        draw.icon_identity=0;ld_glass_filter_scope_put(dst,excluded[i]);set_sampling_rate(sampling_other,0);
+        assert(ld_glass_apply_obj(sampling_other,1)!=LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON);
+        assert(get_sampling_rate(sampling_other)==-1);
+    }
+    draw.icon_identity=0;ld_glass_filter_scope_put(dst,LD_GLASS_SCOPE_GLOBAL);
+    ld_glass_sampling_publish(1,0,1.0);set_sampling_rate(sampling_other,0);
+    assert(ld_glass_apply_obj(sampling_other,1)!=LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON);
+    assert(get_sampling_rate(sampling_other)==-1);
+    ld_glass_sampling_publish(1,1,1.0);
+    draw.kind=LD_GLASS_KIND_LARGE_FOLDER;g_ld_gse_tls_kind=draw.kind;
+    assert(ld_glass_apply_obj(sampling_other,1)!=LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON);
+    draw.kind=LD_GLASS_KIND_SMALL_ICON;g_ld_gse_tls_kind=draw.kind;draw.known=0;
+    assert(ld_glass_apply_obj(sampling_other,1)!=LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON);
+    draw.known=1;draw.icon_identity=0;ld_icon_bg_owner_mark(dst,0);
+    assert(ld_icon_bg_owner_get(dst)==-1);
+    assert(ld_glass_apply_obj(sampling_other,1)!=LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON);
+    ld_glass_filter_scope_erase(src);ld_glass_filter_scope_erase(dst);
+    g_ld_gse_draw_kind=NULL;g_ld_gse_tls_kind=LD_GLASS_KIND_NONE;g_ld_gse_tls_kind_known=0;
+    g_home_options.glass_enabled=0;g_home_options.glass_icons=0;sampling_other[0x38]=0;
+    ld_glass_sampling_publish(0,1,1.0);
+}
 static int snapshot_depth;
 static bool test_sampling_snapshot_cb(void *canvas, void *filter, void *a2, void *a3,
                                      void *a4, void *a5, int w6, float scale) {
@@ -445,8 +517,8 @@ static void test_clone_scope_lifetime(void) {
     ld_glass_filter_scope_erase(parent);
     assert(ld_glass_filter_scope_lookup(parent)==LD_GLASS_SCOPE_GLOBAL);
 
-    /* Clone capacity cannot displace original scopes. A collision only
-     * loses an icon exemption, and erasing the old key is harmless. */
+    /* Independent live sampling clones must not silently lose their
+     * downsample exemption when native allocator addresses collide. */
     ld_glass_filter_scope_put(parent,LD_GLASS_SCOPE_ICON);
     ld_glass_filter_scope_put(unknown,LD_GLASS_SCOPE_POPUP);
     uintptr_t same_slot=child+8;
@@ -454,7 +526,18 @@ static void test_clone_scope_lifetime(void) {
         same_slot+=8;
     ld_glass_filter_scope_clone(parent,child);
     ld_glass_filter_scope_clone(parent,same_slot);
-    assert(!ld_glass_filter_icon_clone_lookup(child));
+    assert(ld_glass_filter_icon_clone_lookup(child));
+    assert(ld_glass_filter_icon_clone_lookup(same_slot));
+    uintptr_t keys[9]={child,same_slot};
+    for(unsigned i=2;i<9;i++){keys[i]=keys[i-1]+8;while(ld_glass_icon_clone_slot(keys[i])!=ld_glass_icon_clone_slot(child))keys[i]+=8;}
+    for(unsigned i=2;i<8;i++)ld_glass_filter_scope_clone(parent,keys[i]);
+    ld_glass_filter_scope_clone(parent,keys[8]);
+    for(unsigned i=0;i<8;i++)assert(ld_glass_filter_icon_clone_lookup(keys[i]));
+    assert(!ld_glass_filter_icon_clone_lookup(keys[8]));
+    ld_glass_filter_icon_clone_erase(keys[4]);
+    ld_glass_filter_scope_clone(parent,keys[8]);
+    assert(!ld_glass_filter_icon_clone_lookup(keys[4]));
+    assert(ld_glass_filter_icon_clone_lookup(keys[8]));
     ld_glass_filter_icon_clone_erase(child);
     assert(ld_glass_filter_icon_clone_lookup(same_slot));
     for(uintptr_t copy=0x200000;copy<0x200000+4096u*8u;copy+=8)
@@ -504,6 +587,7 @@ int main(int argc, char **argv) {
     if (argc == 1 || !strcmp(argv[1], "popup")) test_popup();
     if (argc == 1 || !strcmp(argv[1], "capture")) test_capture_scope();
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_icon_sampling_policy();
+    if (argc == 1 || !strcmp(argv[1], "sampling")) test_exact_icon_owner_sampling();
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_sampling_snapshot();
     puts("PASS glass_filter_lifetime_test");
 }

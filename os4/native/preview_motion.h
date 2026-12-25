@@ -17,19 +17,36 @@ struct ld_preview_motion_item { int64_t id; uint64_t layout_generation; unsigned
 struct ld_preview_scene_packet { uintptr_t tree,root; uint64_t generation; unsigned count; struct ld_preview_motion_item item[LD_PREVIEW_MOTION_ITEMS]; };
 static struct ld_preview_pose ld_preview_motion_poses[LD_PREVIEW_MOTION_POSES];
 static pthread_mutex_t ld_preview_motion_lock=PTHREAD_MUTEX_INITIALIZER;
-static inline unsigned ld_preview_motion_pose_index(int64_t id) { uint64_t k=(uint64_t)id; return (unsigned)(k^(k>>9))&(LD_PREVIEW_MOTION_POSES-1u); }
+static inline unsigned ld_preview_motion_pose_index(int64_t id) {
+    uint64_t k=(uint64_t)id;
+    return ((unsigned)(k^(k>>9))&(LD_PREVIEW_MOTION_POSES/LD_PREVIEW_MODEL_WAYS-1u))*LD_PREVIEW_MODEL_WAYS;
+}
+/* Match the lattice cache's bounded collision policy. A stationary model
+ * may occupy an unused way but cannot evict an active gesture. */
+static inline struct ld_preview_pose *ld_preview_pose_find_locked(int64_t id,int create){
+    if(id<=0)return NULL;
+    unsigned base=ld_preview_motion_pose_index(id);
+    struct ld_preview_pose *vacant=NULL,*oldest=NULL;
+    for(unsigned i=base;i<base+LD_PREVIEW_MODEL_WAYS;i++){
+        struct ld_preview_pose *p=&ld_preview_motion_poses[i];
+        if(p->id==id)return p;
+        if(!p->id&&!vacant)vacant=p;
+        else if(create&&p->id&&!ld_preview_motion_is_tracked(p->id)&&(!oldest||p->generation<oldest->generation))oldest=p;
+    }
+    return create?(vacant?vacant:oldest):NULL;
+}
 static inline void ld_preview_motion_begin(int64_t id,uint64_t gen) {
     if(id<=0||!gen)return;
     pthread_mutex_lock(&ld_preview_motion_lock);
-    struct ld_preview_pose *p=&ld_preview_motion_poses[ld_preview_motion_pose_index(id)];
-    if(p->id!=id||p->generation<gen){memset(p,0,sizeof *p);p->id=id;p->generation=gen;}
+    struct ld_preview_pose *p=ld_preview_pose_find_locked(id,1);
+    if(p&&(p->id!=id||p->generation<gen)){memset(p,0,sizeof *p);p->id=id;p->generation=gen;}
     pthread_mutex_unlock(&ld_preview_motion_lock);
 }
 static inline int ld_preview_motion_observe(int64_t id,uint64_t gen,uint64_t frame_epoch,unsigned i,double dx,double dy,double sx,double sy,double alpha) {
     if(id<=0||!gen||!frame_epoch||i>=32)return 0;
     pthread_mutex_lock(&ld_preview_motion_lock);
-    struct ld_preview_pose *p=&ld_preview_motion_poses[ld_preview_motion_pose_index(id)];
-    if(p->id!=id||p->generation!=gen){pthread_mutex_unlock(&ld_preview_motion_lock);return 0;}
+    struct ld_preview_pose *p=ld_preview_pose_find_locked(id,0);
+    if(!p||p->generation!=gen){pthread_mutex_unlock(&ld_preview_motion_lock);return 0;}
     const uint32_t bit=1u<<i;struct ld_preview_pose_slot *s=&p->slot[i];
     if(frame_epoch<s->frame_epoch){pthread_mutex_unlock(&ld_preview_motion_lock);return 0;}
     int valid=isfinite(dx)&&isfinite(dy)&&isfinite(sx)&&isfinite(sy)&&isfinite(alpha)&&fabs(dx)<=64&&fabs(dy)<=LD_PREVIEW_POSE_POS_EPS&&fabs(sx-1)<=LD_PREVIEW_POSE_SCALE_EPS&&fabs(sy-1)<=LD_PREVIEW_POSE_SCALE_EPS&&alpha>=-LD_PREVIEW_POSE_ALPHA_EPS&&alpha<=1+LD_PREVIEW_POSE_ALPHA_EPS;
@@ -66,12 +83,12 @@ static inline enum ld_preview_motion_status ld_preview_motion_build(const struct
     if(!mask||!ld_preview_encode(v,(int)v->direction,out->fw,out->fh,&l))return LD_PREVIEW_MOTION_INVALID;
     /* A busy bounded POD writer is not invalid motion evidence. */
     pthread_mutex_lock(&ld_preview_motion_lock);
-    const struct ld_preview_pose *p=&ld_preview_motion_poses[ld_preview_motion_pose_index(v->id)];
-    int ok=p->id==v->id&&p->generation==gen&&(p->seen&mask)==mask&&!(p->bad&mask);
+    const struct ld_preview_pose *p=ld_preview_pose_find_locked(v->id,0);
+    int ok=p&&p->generation==gen&&(p->seen&mask)==mask&&!(p->bad&mask);
     double min_dx=INFINITY,max_dx=-INFINITY,min_a=INFINITY,max_a=-INFINITY;
     for(unsigned i=0;ok&&i<v->count;i++)if(mask&(1u<<i)){const struct ld_preview_pose_slot *s=&p->slot[i];min_dx=fmin(min_dx,s->dx);max_dx=fmax(max_dx,s->dx);min_a=fmin(min_a,s->alpha);max_a=fmax(max_a,s->alpha);}
     double mini_dx=0,mini_a=0;
-    int mini_ok=mini_slots && p->id==v->id&&p->generation==gen&&(p->seen&mini_slots)==mini_slots&&!(p->bad&mini_slots);
+    int mini_ok=mini_slots && p&&p->generation==gen&&(p->seen&mini_slots)==mini_slots&&!(p->bad&mini_slots);
     if(mini_ok){
         double lo=INFINITY,hi=-INFINITY,alo=INFINITY,ahi=-INFINITY;
         for(unsigned i=0;i<v->count;i++)if(mini_slots&(1u<<i)){const struct ld_preview_pose_slot *s=&p->slot[i];lo=fmin(lo,s->dx);hi=fmax(hi,s->dx);alo=fmin(alo,s->alpha);ahi=fmax(ahi,s->alpha);}

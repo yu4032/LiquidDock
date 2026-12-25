@@ -19,10 +19,16 @@ internal object ModuleLogFiles {
         if (content.isBlank()) null else name to content.trimEnd()
     }
 
-    fun clear(dir: File, fileName: String) {
-        for (name in names(fileName)) runCatching {
-            val file = File(dir, name)
-            if (file.exists()) file.writeText("")
+    /** Clearing a missing file is already satisfied; report any failed truncation. */
+    fun clear(dir: File, fileName: String): Boolean {
+        var succeeded = true
+        for (name in names(fileName)) {
+            val cleared = runCatching {
+                val file = File(dir, name)
+                if (file.exists()) file.writeText("")
+            }.isSuccess
+            succeeded = succeeded && cleared
         }
+        return succeeded
     }
 }

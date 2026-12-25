@@ -130,8 +130,8 @@ static __thread int g_ld_gse_tls_kind_known;
 struct ld_gse_folder_trace {
     int seen, scope, unwraps, acquisitions, compositions;
     int32_t rate, group;
-    int64_t model;
-    uintptr_t filter, context;
+    int64_t model, unwrap_model, acquire_model;
+    uintptr_t filter, context, unwrap_filter, acquire_filter;
     unsigned window_blur, snap, wp;
     float observed_rect[4];
 };
@@ -150,9 +150,9 @@ struct ld_gse_draw_kind {
 };
 static __thread struct ld_gse_draw_kind *g_ld_gse_draw_kind;
 
-/* Debug-only, synchronous observations owned by the current draw, not a
- * persistent UI-mode flag. A folder draw with unwrap>0/acquire=0 may have
- * been satisfied by the engine cache before AcquireGlassBlurTextures. */
+/* Synchronous draw-local observations. The exact model/filter association
+ * feeds preview material selection; counters and capture log are optional
+ * diagnostics. Neither persists a UI-mode flag. */
 static inline int ld_gse_preview_active(void) {
 #ifdef LD_PREVIEW_LATTICE_H
     return __atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE);
@@ -174,8 +174,8 @@ static inline void ld_gse_note_folder_filter(uintptr_t filter, int raw_scope, in
     t->rate = rate;
     t->window_blur = window_blur;
     t->group = group;
-    if (from_unwrap) ++t->unwraps;
-    else ++t->acquisitions;
+    if (from_unwrap) {++t->unwraps;t->unwrap_model=model;t->unwrap_filter=filter;}
+    else {++t->acquisitions;t->acquire_model=model;t->acquire_filter=filter;}
 }
 
 static inline void ld_gse_note_folder_compose(uintptr_t context, int snap, int wp)
@@ -198,6 +198,8 @@ static inline void ld_gse_log_folder_trace(const struct ld_gse_folder_trace *t, 
         last.window_blur == t->window_blur && last.unwraps == t->unwraps &&
         last.acquisitions == t->acquisitions && last.compositions == t->compositions &&
         last.snap == t->snap && last.wp == t->wp && last.group == t->group && last.model == t->model &&
+        last.unwrap_model==t->unwrap_model && last.acquire_model==t->acquire_model &&
+        (last.unwrap_filter==last.acquire_filter)==(t->unwrap_filter==t->acquire_filter) &&
         !memcmp(last.observed_rect, t->observed_rect, sizeof t->observed_rect)) return;
     last = *t;
     /* Alternating folder owners and subpixel animation changes defeat a
@@ -208,15 +210,17 @@ static inline void ld_gse_log_folder_trace(const struct ld_gse_folder_trace *t, 
     if(clock_gettime(CLOCK_MONOTONIC,&ts))return;
     uint64_t ms=(uint64_t)ts.tv_sec*1000u+(uint64_t)ts.tv_nsec/1000000u;
     if(!ld_icon_diag_burst_claim(&budget,t->model>0,ms,500u,32u))return;
-    ld_blog("folder capture: filter=%p canvas=%p ctx=%p scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u no_downsample=%d rect=%.3f,%.3f,%.3f,%.3f model_id=%lld",
+    ld_blog("folder capture: filter=%p canvas=%p ctx=%p scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u no_downsample=%d rect=%.3f,%.3f,%.3f,%.3f model_id=%lld unwrap_id=%lld acquire_id=%lld same_filter=%d",
             (void *)t->filter, canvas, (void *)t->context,
             t->scope, t->rate, t->window_blur, t->group, t->unwraps,
             t->acquisitions, t->compositions, t->snap, t->wp,
             g_home_options.prismal.disable_stationary_downsample,
             t->observed_rect[0], t->observed_rect[1],
-            t->observed_rect[2], t->observed_rect[3], (long long)t->model);
+            t->observed_rect[2], t->observed_rect[3], (long long)t->model,
+            (long long)t->unwrap_model,(long long)t->acquire_model,
+            t->unwrap_filter&&t->unwrap_filter==t->acquire_filter);
 #ifdef LOGI
-    /* The investigative APK collects all three boundaries in one logcat. */
+    /* Keep the optional logcat and persistent capture records consistent. */
     LOGI("preview diag folder-draw scope=%d rate=%d window=%u group=%d unwrap=%d acquire=%d compose=%d snap=%u wp=%u rect=%.3f,%.3f,%.3f,%.3f model_id=%lld",
          t->scope, t->rate, t->window_blur, t->group, t->unwraps, t->acquisitions,
          t->compositions, t->snap, t->wp, t->observed_rect[0], t->observed_rect[1],

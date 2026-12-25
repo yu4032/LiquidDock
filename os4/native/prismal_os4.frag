@@ -68,7 +68,7 @@ layout(set = 0, binding = 64, std140) uniform UBO {
 
 layout(set = 0, binding = 65) uniform sampler2D u_blurredTexture;
 layout(set = 0, binding = 66) uniform sampler2D u_backgroundTexture;
-layout(set = 0, binding = 67) uniform sampler2D uSdfTex;
+// Binding 67 is reserved by the native ABI; Prismal uses an analytic SDF.
 
 float sdLegacyRoundedRect(vec2 coord, vec2 halfSize, float radius) {
     vec2 cornerCoord = abs(coord) - (halfSize - vec2(radius));
@@ -183,22 +183,9 @@ float sdLegacyRoundBox(vec2 p, vec2 b, float r, float k) {
     return c + length(ql) - r;
 }
 
-float sdRoundBox(vec2 p, vec2 b, float r, float k, bool cont) {
-    return cont ? sdContinuousGlass(p, b, r) : sdLegacyRoundBox(p, b, r, k);
-}
-
 float getHeightFromDist(float dist, float tw) {
     float t = clamp(-dist / tw, 0.0, 1.0);
     return sqrt(max(0.0, 2.0 * t - t * t));
-}
-
-vec2 computeGradientHeight(vec2 pPx, vec2 halfSz, float cr, float k, float tw, bool cont) {
-    vec2 s = vec2(cont ? max(k, 1.0) : 1.0);
-    float hpx = getHeightFromDist(sdRoundBox(pPx + vec2(s.x, 0.0), halfSz, cr, k, cont), tw);
-    float hnx = getHeightFromDist(sdRoundBox(pPx - vec2(s.x, 0.0), halfSz, cr, k, cont), tw);
-    float hpy = getHeightFromDist(sdRoundBox(pPx + vec2(0.0, s.y), halfSz, cr, k, cont), tw);
-    float hny = getHeightFromDist(sdRoundBox(pPx - vec2(0.0, s.y), halfSz, cr, k, cont), tw);
-    return vec2(hpx - hnx, hpy - hny) * 0.5 / s;
 }
 
 vec3 applyVibrancy(vec3 rgb, float sat) {
@@ -419,7 +406,7 @@ void main() {
     vec2 halfSz = innerSize * 0.5;
     float minDim = min(halfSz.x, halfSz.y);
     float pxNorm = clamp(minDim / 108.0, 0.36, 1.0) + smoothstep(88.0, 220.0, minDim) * 0.45;
-    float smallGlass = smoothstep(128.0, 46.0, minDim * 2.0);
+    float smallGlass = (1.0 - smoothstep(46.0, 128.0, minDim * 2.0));
     float cr = min(max(ubo.uGeoPxSize.z, 1.0), minDim);
 
     // Match prismal_fragment.glsl coordinates:
@@ -482,7 +469,7 @@ void main() {
     float os4EdgeT = clamp(edgeDist / max(os4EdgeWidthPx, 1.0), 0.0, 1.0);
     float os4EdgeMask = os4EdgeBand(edgeDist, os4EdgeWidthPx, edgeAa);
 
-    float reflShell = smoothstep(clamp(minDim * 0.09 * opticalEdgeScale, 1.8, 18.0), 0.0, edgeDist)
+    float reflShell = (1.0 - smoothstep(0.0, clamp(minDim * 0.09 * opticalEdgeScale, 1.8, 18.0), edgeDist))
             * smoothstep(-3.0, 0.0, distMask);
     reflShell *= mix(0.78, 0.42, smallGlass);
 
@@ -630,7 +617,7 @@ void main() {
     vec2 gradH = mix(gradHSig, gCap, domeW);
 
     vec3 N = normalize(vec3(-gradH.x * ubo.p_normalStrength, -gradH.y * ubo.p_normalStrength, 1.0));
-    float menBlend = smoothstep(tw * 0.42 * opticalEdgeScale, 0.0, edgeDist) * smoothstep(-4.0, 0.0, distMask) * 0.62;
+    float menBlend = (1.0 - smoothstep(0.0, tw * 0.42 * opticalEdgeScale, edgeDist)) * smoothstep(-4.0, 0.0, distMask) * 0.62;
     menBlend *= mix(1.0, 0.15, smallGlass);
     if (menBlend > 0.001) {
         float menW = clamp(edgeDist / tw, 0.0, 1.0);
@@ -643,7 +630,7 @@ void main() {
     float cosVN = clamp(N.z, 0.0, 1.0);
     float r0 = ubo.p_invariantFresnelR0;
     float silW = clamp(minDim * 0.12 * opticalEdgeScale, 2.5, 34.0);
-    float edgeSil = smoothstep(silW, 0.0, edgeDist) * smoothstep(-4.5, 0.0, distMask);
+    float edgeSil = (1.0 - smoothstep(0.0, silW, edgeDist)) * smoothstep(-4.5, 0.0, distMask);
     float tiltW = clamp(length(N.xy) * 2.4, 0.0, 1.0);
     float grazingW = clamp(edgeSil * 0.94 + tiltW * 0.55, 0.0, 1.0);
     float cosVNrim = mix(cosVN, max(0.04, cosVN * 0.22 + 0.07 * tiltW), grazingW);
@@ -776,7 +763,7 @@ void main() {
                 float childReach = max(0.0, previewReachPx * childStyleScale);
                 if (childReach > 0.001) {
                     float childDepth = clamp(-childSd / childReach, 0.0, 1.0);
-                    float lensCap = min(max(previewLensPx * childStyleScale, 0.0), childMin * 0.32);
+                    float lensCap = min(max(previewLensPx * childStyleScale, 0.0), childMin * 1.70);
                     previewBendPx = -childNormal * lensCap *
                             circleMapRealistic(1.0 - childDepth) * previewBody;
                 }

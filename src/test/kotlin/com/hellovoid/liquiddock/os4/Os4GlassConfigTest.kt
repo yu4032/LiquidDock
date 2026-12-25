@@ -60,8 +60,13 @@ class Os4GlassConfigTest {
             assertTrue(conf.contains("prismal_backlit_strength=0.2\n"))
             assertFalse(conf.contains("prismal_icon_outer_shadow_enabled="))
         }
-        val reset = Os4MainScreenOptions.fromPreferences(base)!!
-        assertFalse(reset.contains("prismal_scope_"))
+        val local = GlassEdgeEffects.key(GlassEdgeEffects.FOLDER, ConfigSchema.Glass.OUTER_SHADOW_RADIUS)
+        val unrelated = GlassEdgeEffects.key(GlassEdgeEffects.ICON, ConfigSchema.Glass.OUTER_SHADOW_RADIUS)
+        val saved = base + mapOf(local to 8, "${local}_tenths" to 75, unrelated to 3)
+        val resetKeys = LauncherPrismalScopes.edgeOverrideKeys("large_folder")
+        val reset = Os4MainScreenOptions.fromPreferences(saved - resetKeys.toSet())!!
+        assertFalse(reset.contains("prismal_scope_large_folder_"))
+        assertTrue(reset.contains("prismal_scope_icon_outer_shadow_radius=3.0\n"))
         assertTrue(reset.contains("prismal_outer_shadow_radius=5.0\n"))
     }
 

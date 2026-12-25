@@ -1,4 +1,5 @@
 import collections
+import hashlib
 import math
 import struct
 import pathlib
@@ -12,8 +13,19 @@ class PreviewShaderAbiTest(unittest.TestCase):
         text = (ROOT / "prismal_os4_spv.h").read_text()
         words = [int(h, 16) for h in re.findall(r"0x([0-9a-f]+)u", text)]
         self.assertEqual(words[:2], [0x07230203, 0x00010300])
-        offsets = collections.defaultdict(list)
-        binds = set()
+        source_hash = re.search(r"Source SHA-256: ([0-9a-f]{64})", text)
+        binary_hash = re.search(r"SPIR-V SHA-256: ([0-9a-f]{64})", text)
+        self.assertIsNotNone(source_hash, "regenerate the shader header with its source digest")
+        self.assertIsNotNone(binary_hash, "regenerate the shader header with its binary digest")
+        self.assertEqual(source_hash.group(1), hashlib.sha256((ROOT / "prismal_os4.frag").read_bytes()).hexdigest())
+        self.assertEqual(binary_hash.group(1), hashlib.sha256(struct.pack(f"<{len(words)}I", *words)).hexdigest())
+        declared = re.search(r"g_prismal_os4_spv\[(\d+)\]", text)
+        self.assertIsNotNone(declared)
+        self.assertEqual(int(declared.group(1)), len(words))
+
+        offsets = collections.defaultdict(dict)
+        bindings = collections.defaultdict(dict)
+        types, structs = {}, {}
         counts = collections.Counter()
         i = 5
         while i < len(words):
@@ -22,17 +34,44 @@ class PreviewShaderAbiTest(unittest.TestCase):
             self.assertLessEqual(i+n, len(words))
             counts[op] += 1
             if op == 72 and n == 5 and words[i+3] == 35:
-                offsets[words[i+1]].append(words[i+4])
-            if op == 71 and n == 4 and words[i+2] == 33:
-                binds.add(words[i+3])
+                offsets[words[i+1]][words[i+2]] = words[i+4]
+            if op == 71 and n == 4 and words[i+2] in (33, 34):
+                bindings[words[i+1]][words[i+2]] = words[i+3]
+            if op == 22 and n == 3:
+                types[words[i+1]] = ("f", words[i+2], 1)
+            elif op == 21 and n == 4:
+                types[words[i+1]] = ("i" if words[i+3] else "u", words[i+2], 1)
+            elif op == 23 and n == 4 and words[i+2] in types:
+                scalar = types[words[i+2]]
+                types[words[i+1]] = (scalar[0], scalar[1], words[i+3])
+            elif op == 30:
+                structs[words[i+1]] = words[i+2:i+n]
             i += n
         self.assertEqual(i, len(words))
-        ubo = next(v for v in offsets.values() if 0x160 in v and 0x140 in v)
-        self.assertEqual(ubo[-11:], [0x140, 0x150, 0x158, 0x160,
-                                      0x164, 0x168, 0x16c, 0x170, 0x174, 0x178, 0x17c])
-        self.assertIn(0x7c, ubo)
-        self.assertIn(0x94, ubo)
-        self.assertEqual(binds, {64, 65, 66})
+        ids = [k for k, v in offsets.items() if 0x160 in v.values() and 0x140 in v.values()]
+        self.assertEqual(len(ids), 1)
+        uid = ids[0]
+        expected_offsets = [0x0,0x8,0x10,0x1c,0x20,0x24,0x28,0x30,0x3c,0x40,
+            0x44,0x48,0x4c,0x50,0x54,0x58,0x5c,0x60,0x70,0x74,0x78,0x7c,
+            0x80,0x88,0x90,0x94,0x98,0x9c,0xa0,0xa8,0xb0,0xbc,0xc0,0xd0,
+            0xe0,0xf0,0x100,0x110,0x120,0x130,0x140,0x150,0x158,0x160,
+            0x164,0x168,0x16c,0x170,0x174,0x178,0x17c]
+        self.assertEqual(offsets[uid], dict(enumerate(expected_offsets)))
+        expected_types = [("f",32,1)] * len(expected_offsets)
+        for j in (0,1,22,23,28,29):
+            expected_types[j] = ("f",32,2)
+        for j in (2,7,30):
+            expected_types[j] = ("f",32,3)
+        for j in (17,*range(32,40)):
+            expected_types[j] = ("f",32,4)
+        for j in (24,25,*range(44,51)):
+            expected_types[j] = ("u",32,1)
+        expected_types[40] = ("u",32,4)
+        expected_types[41] = expected_types[42] = ("u",32,2)
+        expected_types[43] = ("i",32,1)
+        self.assertEqual([types[t] for t in structs[uid]], expected_types)
+        self.assertTrue(all(33 in b and 34 in b for b in bindings.values()))
+        self.assertEqual({(b[34],b[33]) for b in bindings.values()}, {(0,64),(0,65),(0,66)})
         # Baseline compiled by the same glslc target had 22 static image sample
         # opcodes. The child embeds its displacement into existing samples,
         # not an extra sample loop. This is an instruction-budget check,
@@ -67,6 +106,8 @@ class PreviewShaderAbiTest(unittest.TestCase):
         for uniform in ("RadiusPx", "EdgePx", "LensPx", "ReachPx"):
             self.assertIn(f"preview{uniform} * childStyleScale", text)
         self.assertIn("outlineBase * childStyleScale", text)
+        self.assertIn("childMin * 1.70", text)
+        self.assertNotIn("childMin * 0.32", text)
         # One common shading branch, not a second independently sampled child.
         self.assertEqual(text.count("previewBendPx = -childNormal"), 1)
 

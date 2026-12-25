@@ -1,11 +1,53 @@
 #ifndef LD_FOLDER_PREVIEW_REBUILD_H
 #define LD_FOLDER_PREVIEW_REBUILD_H
 #include "folder_preview_inset.h"
+#include <stdint.h>
+#include <stddef.h>
+#define LD_FLS_MAX_PREVIEW_ITEMS 32u
+#define LD_FLS_PREVIEW_SLOTS 16u
+
+struct ld_fls_preview_slot {
+    int valid;
+    uint32_t cid;
+    uint32_t big_mask;
+    int span_x, span_y;
+    unsigned len;
+    double fw, fh, pad0, big_w;
+    double applied_inset;
+    int applied_pct;
+    int written_valid;
+    struct ld_folder_preview_rect orig[LD_FLS_MAX_PREVIEW_ITEMS];
+    struct ld_folder_preview_rect written[LD_FLS_MAX_PREVIEW_ITEMS];
+};
+
+static inline struct ld_fls_preview_slot *ld_fls_get_preview_slot(struct ld_fls_preview_slot *slots,unsigned count,uint32_t cid,uint32_t big_mask)
+{
+    struct ld_fls_preview_slot *free_slot = NULL;
+    for (unsigned i = 0; i < count; i++) {
+        if (slots[i].valid &&
+            slots[i].cid == cid &&
+            slots[i].big_mask == big_mask)
+            return &slots[i];
+        if (!slots[i].valid && !free_slot)
+            free_slot = &slots[i];
+    }
+    /* Losing an applied baseline is irreversible until native rebuild.
+     * Refuse a new unsupported shape rather than evicting a decorated one. */
+    return free_slot;
+}
+
 static inline int ld_fls_preview_rects_match(const struct ld_folder_preview_rect *a,
         const struct ld_folder_preview_rect *b,unsigned len) {
     for(unsigned i=0;i<len;i++) if(!(fabs(a[i].x-b[i].x)<.05 && fabs(a[i].y-b[i].y)<.05 &&
         fabs(a[i].width-b[i].width)<.05 && fabs(a[i].height-b[i].height)<.05))return 0;
     return 1;
+}
+/* A written baseline is identified by the complete strategy key and the
+ * complete local rectangle list, never just matching first/last sizes. */
+static inline int ld_fls_preview_was_written(const struct ld_fls_preview_slot *slot,uint32_t cid,uint32_t mask,
+        const struct ld_folder_preview_rect *cur,unsigned len) {
+    return slot&&slot->valid&&slot->written_valid&&slot->cid==cid&&slot->big_mask==mask&&
+        slot->len==len&&len&&len<=LD_FLS_MAX_PREVIEW_ITEMS&&ld_fls_preview_rects_match(cur,slot->written,len);
 }
 static inline void ld_fls_adjust_preview_rects(const struct ld_folder_preview_rect *orig,unsigned len,
         double fw,double fh,double pad0,double big_w,int is_ten_icon,double inset,int pct,

@@ -270,23 +270,6 @@ static unsigned ld_fls_shift_preview_items(uintptr_t strat, uintptr_t x28,
  * preview rendering, folder open/close animations, and app launch/return
  * animations all target the exact same adjusted icon rectangles. */
 #define LD_FLS_TEN_ICON_COUNT 13u
-#define LD_FLS_MAX_PREVIEW_ITEMS 32u
-#define LD_FLS_PREVIEW_SLOTS 16u
-
-struct ld_fls_preview_slot {
-    int valid;
-    uint32_t cid;
-    uint32_t big_mask;
-    int span_x, span_y;
-    unsigned len;
-    double fw, fh, pad0, big_w;
-    double applied_inset;
-    int applied_pct;
-    int written_valid;
-    struct ld_folder_preview_rect orig[LD_FLS_MAX_PREVIEW_ITEMS];
-    struct ld_folder_preview_rect written[LD_FLS_MAX_PREVIEW_ITEMS];
-};
-
 static struct ld_fls_preview_slot g_fls_preview_slots[LD_FLS_PREVIEW_SLOTS];
 
 static int ld_fls_folder_icon_pct_for_span(int span_x, int span_y, unsigned len)
@@ -331,19 +314,6 @@ static int ld_fls_cid_has_modified_slot(uint32_t cid)
     return 0;
 }
 
-static struct ld_fls_preview_slot *ld_fls_get_preview_slot(uint32_t cid, uint32_t big_mask)
-{
-    struct ld_fls_preview_slot *free_slot = NULL;
-    for (unsigned i = 0; i < LD_FLS_PREVIEW_SLOTS; i++) {
-        if (g_fls_preview_slots[i].valid &&
-            g_fls_preview_slots[i].cid == cid &&
-            g_fls_preview_slots[i].big_mask == big_mask)
-            return &g_fls_preview_slots[i];
-        if (!g_fls_preview_slots[i].valid && !free_slot)
-            free_slot = &g_fls_preview_slots[i];
-    }
-    return free_slot ? free_slot : &g_fls_preview_slots[0];
-}
 
 static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t null_low,
                                        uint32_t cid, int span_x, int span_y,
@@ -409,7 +379,8 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
      * where the last large slot is full-sized) and "3-large + 2x2 mini" modes. Key
      * the baseline cache on (cid, big_mask) so neither mode poisons the other. */
     uint32_t big_mask = ld_fls_compute_big_mask(cur, len);
-    struct ld_fls_preview_slot *slot = ld_fls_get_preview_slot(cid, big_mask);
+    struct ld_fls_preview_slot *slot = ld_fls_get_preview_slot(g_fls_preview_slots,LD_FLS_PREVIEW_SLOTS,cid,big_mask);
+    if (!slot) return;
     if (pct == 100 && inset == 0.0 &&
         (!slot->valid || (slot->applied_pct == 100 && slot->applied_inset == 0.0))) {
         return;
@@ -418,15 +389,7 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
     int same_shape = slot->valid && slot->cid == cid && slot->big_mask == big_mask &&
                      slot->len == len &&
                      fabs(fw - slot->fw) <= 0.5 && fabs(fh - slot->fh) <= 0.5;
-    int cur_is_our_written = 0;
-    if (slot->valid && slot->written_valid && slot->len == len) {
-        if (fabs(cur[0].width - slot->written[0].width) < 0.25 &&
-            fabs(cur[0].height - slot->written[0].height) < 0.25 &&
-            fabs(cur[len - 1].width - slot->written[len - 1].width) < 0.25 &&
-            fabs(cur[len - 1].height - slot->written[len - 1].height) < 0.25) {
-            cur_is_our_written = 1;
-        }
-    }
+    int cur_is_our_written=ld_fls_preview_was_written(slot,cid,big_mask,cur,len);
     if (!same_shape) {
         if (cur_is_our_written) {
             /* Margins or folder size changed, but previewItemInfos still holds
@@ -467,17 +430,7 @@ static void ld_fls_sync_ten_icon_inset(uintptr_t strat, uintptr_t x28, uint32_t 
 
     if (!from_cal_item_size && fabs(inset - slot->applied_inset) < 0.01 &&
         pct == slot->applied_pct) {
-        int all_match = 1;
-        for (unsigned i = 0; i < len; i++) {
-            if (fabs(cur[i].x - adj[i].x) >= 0.05 ||
-                fabs(cur[i].y - adj[i].y) >= 0.05 ||
-                fabs(cur[i].width - adj[i].width) >= 0.05 ||
-                fabs(cur[i].height - adj[i].height) >= 0.05) {
-                all_match = 0;
-                break;
-            }
-        }
-        if (all_match) return;
+        if (ld_fls_preview_rects_match(cur,adj,len)) return;
     }
 
     for (unsigned i = 0; i < len; i++) {

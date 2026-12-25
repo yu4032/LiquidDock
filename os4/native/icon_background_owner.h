@@ -11,7 +11,7 @@ enum ld_icon_bg_stage {LD_ICON_BG_STATE=1,LD_ICON_BG_DIRECT_NOT_VERIFIED,LD_ICON
     LD_ICON_BG_ANCESTORS,LD_ICON_BG_STACK,LD_ICON_BG_OK};
 struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];};
 static inline int ld_icon_bg_patch_words_ok(int installed,const uint32_t a[9],const uint32_t b[9]){
-    /* CI264 actual registered 9-word replacement of each original Obx
+    /* Attested 1383 registered 9-word replacement of each original Obx
      * allocation. Direct buildFolderGlass@147eb40 then branch to ClipRRect. */
     const uint32_t expected_a[9]={0x91402764u,0xf947a884u,0x97e6721eu,0xf81f83a0u,0x14000005u,
         0xd503201fu,0xd503201fu,0xd503201fu,0xd503201fu};

@@ -4,6 +4,8 @@
  * scene builder returned its actual native filter wrapper, and has not
  * yet invoked the native pushBackdropFilterWithRect FFI/clone. */
 #include "preview_scene_tree.h"
+#include "preview_heap_read_cache.h"
+#include "preview_scene_path_cache.h"
 #include "preview_scene_owner_sig.h"
 static void *g_orig_preview_scene_owner __attribute__((used));
 static void *g_orig_preview_scene_owner_norect __attribute__((used));
@@ -18,13 +20,33 @@ static struct ld_preview_visit_method g_preview_visit_methods[]={
 };
 struct ld_preview_scene_match {
     const struct ld_dart_context *ctx;
+    const struct ld_preview_heap *traversal_heap;
+    const struct ld_preview_tree_path *traversal_path;
     uintptr_t target_layer,target_recipe;
-    int icon_candidate,folder_candidate,icon_match,folder_match,target_found;
+    int icon_candidate,folder_candidate,icon_match,folder_match,target_found,index_only;
+    unsigned indexed_paths,target_depth;
     struct ld_icon_bg_probe icon_probe;
 };
 static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     struct ld_preview_scene_match *m=opaque;
     const struct ld_dart_context *c=m->ctx;
+    const struct ld_preview_heap *h=m->traversal_heap;
+    if(h){
+        /* Fast rejection and opportunistic navigation indexing only. A
+         * candidate must still pass the current uncached exact proof below. */
+        uintptr_t w=ld_preview_source_ref(h,element,0x17);
+        if(ld_preview_source_cid(h,w)!=0x21ddu)return 0;
+        uintptr_t r=ld_preview_source_ref(h,element,0x3b);
+        if(ld_preview_source_cid(h,r)!=0x17fau)return 0;
+        uintptr_t recipe=ld_preview_source_ref(h,r,0x6f);
+        uintptr_t handle=ld_preview_source_ref(h,r,0x33),layer=ld_preview_source_ref(h,handle,0xb);
+        if(m->traversal_path&&ld_preview_source_cid(h,layer)==0x170du&&
+           ld_preview_source_cid(h,recipe)==0x27bfu&&ld_preview_source_ref(h,layer,0x4f)==recipe){
+            ld_preview_path_put(layer,m->traversal_path,0);++m->indexed_paths;
+        }
+        if(recipe!=m->target_recipe||layer!=m->target_layer)return 0;
+    }
+    if(m->index_only)return 0;
     uintptr_t widget=ld_preview_diag_ref(c,element,0x17);
     if(ld_preview_diag_cid(widget)!=0x21ddu)return 0;
     uintptr_t render=ld_preview_diag_ref(c,element,0x3b);
@@ -32,6 +54,7 @@ static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     uintptr_t handle=ld_preview_diag_ref(c,render,0x33);
     if(ld_preview_diag_ref(c,handle,0xb)!=m->target_layer)return 0;
     m->target_found=1;
+    if(m->traversal_path){m->target_depth=m->traversal_path->depth;ld_preview_path_put(m->target_layer,m->traversal_path,1);}
     /* Exact parent ownership already demonstrated in retained-update logs.
      * Here no inference from rectangle, group, draw order or matching text. */
     uintptr_t glass_el=ld_preview_diag_ref(c,element,7);
@@ -50,6 +73,12 @@ static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     if(!ld_preview_diag_model(c->x[28]<<32,c->x[22],ctrl,&id,&sx,&sy)||sx<2||sy<2||
        !ld_read_heap(parent+0xb,&wid,8)||wid!=id)return 1;
     m->folder_match=1;return id;
+}
+static int64_t ld_preview_scene_match_indexed(void *opaque,uintptr_t element,const struct ld_preview_tree_path *path,int index_only){
+    struct ld_preview_scene_match *m=opaque;
+    m->traversal_path=path;m->index_only=index_only;
+    int64_t id=ld_preview_scene_match_element(m,element);
+    m->traversal_path=NULL;m->index_only=0;return id;
 }
 static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect) {
     if((!ld_icon_bg_enabled()&&!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))||
@@ -89,9 +118,16 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
     int folder_candidate=__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)&&
         !ld_preview_owner_get(filter)&&ld_preview_lattice_size_candidate(width,height);
     if(icon_candidate||folder_candidate){
+        /* Existing native open/startAnim(false) observers report the stock
+         * transition. Neither is a rendering suppression flag. */
+        const uint64_t open_epoch=__atomic_load_n(&g_fsp_folder_open_epoch,__ATOMIC_ACQUIRE);
+        const int opening=__atomic_load_n(&g_fsp_folder_open,__ATOMIC_ACQUIRE);
+        const uint64_t probe_epoch=(open_epoch<<1)|!!opening;
         struct ld_preview_scene_match match={.ctx=c,.target_layer=layer,.target_recipe=recipe,
             .icon_candidate=icon_candidate,.folder_candidate=folder_candidate};
         int64_t id=0;unsigned nodes=0,unsupported=0;
+        struct ld_preview_read_stats cache_stats={0};
+        uint64_t walk_us=0;unsigned path_nodes=0,nearby_nodes=0;int path_hit=0,fallback=0;
         /* Stock trace creator (if already populated) provides the exact
          * current RenderObjectElement without traversing the root. Never
          * enable tracing or trust its pointer without layer+recipe checks. */
@@ -111,20 +147,64 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
                 if(folder_candidate){
                     struct timespec now={0};(void)clock_gettime(CLOCK_MONOTONIC,&now);
                     uint64_t ms=(uint64_t)now.tv_sec*1000u+(uint64_t)now.tv_nsec/1000000u;
-                    folder_candidate=ld_preview_probe_due(filter,ms);
+                    folder_candidate=ld_preview_probe_due_epoch(filter,ms,probe_epoch);
                 }
                 match.icon_candidate=icon_candidate;match.folder_candidate=folder_candidate;
                 if(icon_candidate||folder_candidate){
                     struct ld_preview_tree tree={.heap={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap},
                         .dispatch=c->x[21],.method=g_preview_visit_methods,.methods=sizeof(g_preview_visit_methods)/sizeof(g_preview_visit_methods[0])};
-                    id=ld_preview_tree_find(&tree,root,ld_preview_scene_match_element,&match);
+                    int timing=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED);
+                    struct timespec begin={0},end={0};
+                    if(timing)clock_gettime(CLOCK_MONOTONIC,&begin);
+                    int cached=ld_preview_read_cache_begin(ld_read_heap);
+                    if(cached){tree.heap.read=ld_preview_read_cache_read;match.traversal_heap=&tree.heap;}
+                    struct ld_preview_tree_path path;
+                    int hint=ld_preview_path_get(layer,&path);
+                    if(hint){
+                        /* CI279: expanded-folder targets are adjacent in
+                         * the live DFS order (typically 93 nodes apart).
+                         * Rebuild the pending siblings during checked path
+                         * replay, then walk its immediate successor only.
+                         * A hint is never sufficient owner evidence. */
+                        struct ld_preview_tree_frontier frontier={0};
+                        int nearby=opening&&icon_candidate&&!folder_candidate;
+                        uintptr_t el=nearby?ld_preview_tree_replay_frontier(&tree,root,&path,&frontier):
+                            ld_preview_tree_replay_path(&tree,root,&path);
+                        path_nodes=tree.visited;
+                        if(el)id=ld_preview_scene_match_indexed(&match,el,&path,0);
+                        if(match.target_found)path_hit=hint;
+                        else if(el&&nearby){
+                            unsigned before=tree.visited;
+                            id=ld_preview_tree_continue_indexed(&tree,el,&path,&frontier,ld_preview_scene_match_indexed,&match);
+                            nearby_nodes=tree.visited-before;
+                            if(match.target_found)path_hit=3;
+                        }
+                        /* Neither a failed replay nor the bounded neighbour
+                         * search consumes the normal DFS budget. */
+                        if(!match.target_found){ld_preview_path_forget(layer);tree.visited=tree.unsupported=0;id=0;}
+                    }
+                    if(!match.target_found){
+                        /* A full index on the first opening miss used to
+                         * deliberately visit 6000 nodes even after the match.
+                         * CI279 found the next 18 targets outside those
+                         * reusable layer hashes, so retain only ordinary
+                         * opportunistic indexing and stop at the exact match. */
+                        fallback=1;
+                        id=ld_preview_tree_find_indexed(&tree,root,ld_preview_scene_match_indexed,&match);
+                    }
+                    match.traversal_heap=NULL;
+                    if(cached){cache_stats=ld_preview_read_stats;ld_preview_read_cache_end();}
+                    if(timing&&clock_gettime(CLOCK_MONOTONIC,&end)==0){
+                        int64_t ns=(int64_t)(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
+                        if(ns>0)walk_us=(uint64_t)ns/1000u;
+                    }
                     nodes=tree.visited;unsupported=tree.unsupported;
                 }
             }
         }
         if(match.icon_candidate&&nodes){
             if(match.icon_match)ld_icon_bg_owner_mark(filter,1);
-            ld_icon_bg_report(nodes==1?"creator":"first material",match.target_found,&match.icon_probe,nodes);
+            ld_icon_bg_report(path_hit==3?"nearby":path_hit?"path":nodes==1?"creator":"first material",match.target_found,&match.icon_probe,nodes);
         }
         if(match.folder_match&&id>0&&folder_candidate){
             __atomic_store_n(&ld_preview_owner_active,1,__ATOMIC_RELEASE);
@@ -132,9 +212,15 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
             if(ld_preview_owner_get(filter)!=id)id=0;
         }else id=0;
         if(nodes&&__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)){
-            static unsigned reports;
-            if(ld_preview_diag_claim(&reports,1,64))
-                ld_blog("preview scene owner id=%lld nodes=%u unsupported=%u",(long long)id,nodes,unsupported);
+            /* Startup-only cap hid the actual CI278 opening intervals.
+             * Keep a limited sample for each observed open/close transition. */
+            static __thread uint64_t last_epoch;
+            static __thread unsigned reports;
+            if(last_epoch!=probe_epoch){last_epoch=probe_epoch;reports=0;}
+            if(reports<32u){++reports;
+                ld_blog("preview scene owner id=%lld nodes=%u unsupported=%u walk_us=%llu cache_raw=%u cache_hits=%u path=%d path_nodes=%u nearby_nodes=%u fallback=%d depth=%u indexed_routes=%u epoch=%llu open=%d icon=%d folder=%d found=%d folder_match=%d scope=%d",
+                    (long long)id,nodes,unsupported,(unsigned long long)walk_us,cache_stats.raw_reads,cache_stats.block_hits,path_hit,path_nodes,nearby_nodes,fallback,match.target_depth,match.indexed_paths,(unsigned long long)probe_epoch,opening,icon_candidate,folder_candidate,match.target_found,match.folder_match,ld_glass_filter_scope_lookup(filter));}
+
         }
     }
 

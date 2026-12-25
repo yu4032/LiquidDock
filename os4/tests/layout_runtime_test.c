@@ -112,6 +112,20 @@ int main(void) {
  ld_load_items(&load_ctx);
  assert(g_load_prepared);
  g_initial_restore=0; g_initial_restore_mask=0; /* startup completed */
+ /* Full HOME must not persist a requested target or bypass vendor transform
+  * when a changed model is readonly. The surviving cells must remain intact. */
+ struct ld_layout_memory before_ro,after_ro;
+ assert(ld_layout_load(LD_LAYOUT_FILE,&before_ro));
+ g_ld_dart_ro_state=2;g_ld_dart_ro_count=1;
+ g_ld_dart_ro_start[0]=obj[15]-1;g_ld_dart_ro_end[0]=obj[15]+0x100;
+ ld_observe_process(&c);ld_process_mid(&c);
+ assert(!g_restore_ready&&g_process_mid_next==g_orig_process_mid);
+ assert(ld_layout_load(LD_LAYOUT_FILE,&after_ro)&&!memcmp(&before_ro,&after_ro,sizeof before_ro));
+ for(int i=0;i<3;i++){
+  assert(ld_heap_i64(obj[12+i],0xb)==source[i].x&&ld_heap_i64(obj[12+i],0x13)==source[i].y);
+  assert(ld_heap_i64(obj[15+i],0x37)==source[i].x&&ld_heap_i64(obj[15+i],0x3f)==source[i].y);
+ }
+ g_ld_dart_ro_count=0;
  assert(!g_restore_ready); ld_observe_process(&c); assert(g_restore_ready);
  for(int i=0;i<3;i++) {
   assert(ld_heap_i64(obj[12+i],11)==target[i].x && ld_heap_i64(obj[12+i],19)==target[i].y);
@@ -373,6 +387,59 @@ int main(void) {
    assert(ld_heap_i64(cell,0xb)==full.items[0][i].x&&ld_heap_i64(cell,0x13)==full.items[0][i].y);
    assert(ld_heap_i64(model,0x37)==full.items[0][i].x&&ld_heap_i64(model,0x3f)==full.items[0][i].y);
   }
+  /* A confirmed move can arrive after the last complete snapshot. In the
+   * 8x4→4x8 rotation, 24 roots plus the reserved 4x2 rectangle still form a
+   * complete valid old-grid layout. Preserve this live edit and the missing
+   * root's slot, without allowing the stock 4-column occupancy pass. */
+  struct ld_layout_item edited[25];memcpy(edited,full.items[0],sizeof edited);
+  edited[2].x=full.items[0][7].x;edited[7].x=full.items[0][2].x;
+  assert(ld_layout_valid(edited,25,8,4));
+  for(int i=0;i<24;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   integer(cell,0xb,edited[i].x);integer(cell,0x13,edited[i].y);
+   integer(model,0x37,edited[i].x);integer(model,0x3f,edited[i].y);
+  }
+  integer(obj[0],7,8);integer(obj[0],15,4);c.x[3]=4;c.x[5]=8;
+  g_runtime_columns=4;g_runtime_rows=8;g_runtime_direction=g_rotation_direction=1;
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(g_restore_ready&&g_process_mid_next==(void*)g_process_resume);
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.active_direction==1);
+  assert(retained.count[0]==25&&retained.count[1]==25);
+  assert(!memcmp(retained.items[0],edited,sizeof edited));
+  assert(!memcmp(retained.items[1],full.items[1],25*sizeof(struct ld_layout_item)));
+  /* A rotation in the other direction must restore the newly observed edit. */
+  integer(obj[0],7,4);integer(obj[0],15,8);c.x[3]=8;c.x[5]=4;
+  g_runtime_columns=8;g_runtime_rows=4;g_runtime_direction=g_rotation_direction=0;
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(g_restore_ready&&g_process_mid_next==(void*)g_process_resume);
+  for(int i=0;i<24;i++) {
+   uintptr_t model=object(18+2*i),cell=object(19+2*i);
+   assert(ld_heap_i64(cell,0xb)==edited[i].x&&ld_heap_i64(cell,0x13)==edited[i].y);
+   assert(ld_heap_i64(model,0x37)==edited[i].x&&ld_heap_i64(model,0x3f)==edited[i].y);
+  }
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.active_direction==0);
+  /* Identity and page/span membership still must match. A profile must not
+   * be reconciled with an unrelated root or a moved/resized detached root. */
+  struct ld_layout_memory candidate=retained;
+  struct ld_layout_item bad_live[24],bad_target[24];
+  memcpy(bad_live,edited,sizeof bad_live);
+  for(int bad=0;bad<3;bad++) {
+   memcpy(bad_live,edited,sizeof bad_live);candidate=retained;
+   if(bad==0) bad_live[0].id=987654;
+   if(bad==1) bad_live[0].screen=99;
+   if(bad==2) bad_live[0].sx=2;
+   assert(!ld_layout_rotation_subset(&candidate,bad_live,24,1,8,4,4,8,bad_target));
+   assert(!memcmp(&candidate,&retained,sizeof retained));
+  }
+  /* Do not turn an overlap with the detached widget into a valid snapshot. */
+  integer(obj[0],7,8);integer(obj[0],15,4);c.x[3]=4;c.x[5]=8;
+  g_runtime_columns=4;g_runtime_rows=8;g_runtime_direction=g_rotation_direction=1;
+  uintptr_t model=object(18),cell=object(19);
+  integer(cell,0xb,4);integer(cell,0x13,2);integer(model,0x37,4);integer(model,0x3f,2);
+  ld_observe_process(&c);ld_process_mid(&c);
+  assert(!g_restore_ready&&g_process_mid_next==g_orig_process_mid);
+  assert(ld_layout_load(LD_LAYOUT_FILE,&retained)&&retained.active_direction==0);
+  assert(!memcmp(retained.items[0],edited,sizeof edited));
  }
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  (void)g_orig_orientation; (void)g_layout_mid_ready;

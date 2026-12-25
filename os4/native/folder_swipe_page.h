@@ -139,6 +139,7 @@ static void *g_orig_fsp_value_to __attribute__((used));
 static uintptr_t g_fn_fsp_alpha_alloc __attribute__((used));
 static int32_t g_fsp_alpha_ctx_fp_off __attribute__((used));
 static uintptr_t g_fn_fsp_run_load __attribute__((used));
+static uintptr_t g_fsp_size_run_ret;
 static uintptr_t g_fn_fsp_cancel_pointer __attribute__((used));
 static uintptr_t g_fn_fsp_anim_normal __attribute__((used));
 static uintptr_t g_fn_fsp_value_set __attribute__((used));
@@ -148,7 +149,6 @@ static __thread int g_fsp_tls_depth;
 static __thread int g_fsp_tls_offset;
 static __thread int g_fsp_tls_total_count;
 static __thread int g_fsp_tls_folder_idx = -1;
-static __thread uintptr_t g_fsp_tls_strat;
 static __thread int g_fsp_anim_in_scope;
 static __thread int g_fsp_anim_depth;
 static __thread int g_fsp_anim_instant;
@@ -321,7 +321,6 @@ static void ld_fsp_enter_load(struct ld_ws_ctx *c)
         g_fsp_tls_offset = 0;
         g_fsp_tls_total_count = 0;
         g_fsp_tls_folder_idx = -1;
-        g_fsp_tls_strat = strat;
 
         if (model) {
             uint32_t ccid = ld_fsp_obj_cid(ctrl);
@@ -382,7 +381,6 @@ static void ld_fsp_exit_load(struct ld_ws_ctx *c)
         g_fsp_tls_offset = 0;
         g_fsp_tls_total_count = 0;
         g_fsp_tls_folder_idx = -1;
-        g_fsp_tls_strat = 0;
     }
 }
 
@@ -418,15 +416,37 @@ __attribute__((used)) static void ld_fsp_post_get_count(struct ld_ws_ctx *c)
     }
 }
 
+static uintptr_t ld_fsp_find_live_ctrl(const struct ld_dart_context *c, struct ld_fsp_folder *f);
+/* The native update may allocate and trigger Scavenger GC. Resolve the
+ * controller from the attested caller's rooted frame (1383) or from the
+ * existing verified GetX lookup, then re-read its current strategy. Never
+ * carry a raw strategy address from runLoadAction entry into this callback. */
+static uintptr_t ld_fsp_current_update_strategy(const struct ld_ws_ctx *c,struct ld_fsp_folder *f)
+{
+    struct ld_dart_context live={0};
+    memcpy(live.x,c->x,sizeof live.x);
+    uintptr_t ctrl=0;
+    if(g_fsp_size_run_ret&&c->x[30]==g_fsp_size_run_ret) {
+        if(!ld_read_heap(c->x[29]-8,&ctrl,8))return 0;
+    } else ctrl=ld_fsp_find_live_ctrl(&live,f);
+    if(!ctrl||ld_fsp_obj_cid(ctrl)!=g_fsp_ctrl_cid)return 0;
+    uintptr_t model=ld_heap_pointer(&live,ctrl,g_fsp_model_off);
+    if(!model||ld_fsp_obj_cid(model)!=g_fsp_model_cid||
+       ld_heap_i64(model,g_ld_off.item_id)!=f->folder_id)return 0;
+    uintptr_t strat=ld_heap_pointer(&live,ctrl,g_fsp_strat_off);
+    uint32_t cid=ld_fsp_obj_cid(strat);
+    return cid&&(!f->strat_cid||cid==f->strat_cid)?strat:0;
+}
+
 /* Post FolderLayoutStrategy.updateFolderItemsCount: inspect previewItemInfos to
  * dynamically learn large_icon_num whenever a bottom-right mini-thumbnail is present. */
 __attribute__((used)) static void ld_fsp_post_update_items_count(struct ld_ws_ctx *c)
 {
     if (!c || g_fsp_tls_depth <= 0 || g_fsp_tls_folder_idx < 0 || !g_fls_list_off) return;
-    uintptr_t strat = g_fsp_tls_strat;
-    if (!strat) return;
     struct ld_fsp_folder *f = &g_fsp_folders[g_fsp_tls_folder_idx];
     if (f->span_x < 2 || f->span_y < 2) return;
+    uintptr_t strat=ld_fsp_current_update_strategy(c,f);
+    if(!strat)return;
 
     uint64_t x28 = c->x[28];
     uint32_t null_low = (uint32_t)c->x[22];
@@ -461,14 +481,14 @@ __attribute__((used)) static void ld_fsp_post_update_items_count(struct ld_ws_ct
     }
 }
 
-/* CI269: runLoadAction changes real count before updateFolderItemsCount.
+/* Native runLoadAction changes real count before updateFolderItemsCount.
  * The latter may clear/rebuild previewItemInfos through resetPositions. Use
  * one exact hook on that actual producer, including the fresh strategy used
  * by _startLayoutThresholdAnim, before either list is consumed. */
 static void *g_orig_fsp_size_reset __attribute__((used));
 static uintptr_t g_fsp_size_update_ret,g_fsp_size_ctor_ret,g_fsp_size_wrap_ret,
                  g_fsp_size_factory_direct_ret,g_fsp_size_factory_lo,g_fsp_size_factory_hi,
-                 g_fsp_size_threshold_ret,g_fsp_size_run_ret;
+                 g_fsp_size_threshold_ret;
 struct ld_fsp_size_reset_frame { int64_t id;unsigned mode,cid;int sx,sy; };
 static __thread struct ld_fsp_size_reset_frame g_fsp_size_frames[LD_WS_SHADOW_MAX];
 /* LR and rooted Dart frame slots (not saved receiver addresses) are exact
@@ -591,7 +611,6 @@ static void ld_fsp_size_reset_install(const struct native_api *api,const ld_lib_
     }
 }
 
-static uintptr_t ld_fsp_find_live_ctrl(const struct ld_dart_context *c, struct ld_fsp_folder *f);
 #include "folder_swipe_anim.h"
 
 __attribute__((used)) static void ld_fsp_pre_get_item(struct ld_dart_context *c)
@@ -707,7 +726,7 @@ static int64_t ld_fsp_query_cur_screen_id(const struct ld_dart_context *c)
 
 /* --- Pointer Gesture Interception & Page Flip --- */
 
-static uintptr_t ld_fsp_find_live_ctrl(const struct ld_dart_context *c, struct ld_fsp_folder *f);
+
 
 /* Refresh live cell/span/screen coordinates from FolderInfoModel so dragging or resizing
  * a folder on the desktop never leaves stale hit-test coordinates. */
