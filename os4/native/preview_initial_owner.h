@@ -70,7 +70,7 @@ static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     if(!parent||parent!=ld_preview_diag_ref(c,state,0xb))return 1;
     uintptr_t ctrl=ld_preview_diag_ref(c,parent,0x13);
     int64_t id=-1,wid=-1,sx=-1,sy=-1;
-    if(!ld_preview_diag_model(c->x[28]<<32,c->x[22],ctrl,&id,&sx,&sy)||sx<2||sy<2||
+    if(!ld_preview_diag_model(c->x[28]<<32,c->x[22],ctrl,&id,&sx,&sy)||!ld_preview_large_span(sx,sy)||
        !ld_read_heap(parent+0xb,&wid,8)||wid!=id)return 1;
     m->folder_match=1;return id;
 }

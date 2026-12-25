@@ -5,6 +5,14 @@
 #include <string.h>
 #include "native_glass_schema.h"
 
+/* Lazy icon creation may inherit the WIDGET fallback scope. When the
+ * current draw has exact icon identity, apply its own material rather than
+ * widget settings. Raw filter metadata and sampling routes are unchanged. */
+static inline int ld_glass_effective_scope(int raw,int exact_icon){
+    return exact_icon&&(raw==LD_GLASS_SCOPE_GLOBAL||raw==LD_GLASS_SCOPE_WIDGET)
+        ? LD_GLASS_SCOPE_ICON : raw;
+}
+
 /* Report the observed capability, not whether the user enabled the override.
  * A resolved engine with no verified Compose layout needs adaptation; a
  * verified layout with incomplete hook installation is a separate condition. */

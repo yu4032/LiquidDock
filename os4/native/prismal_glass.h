@@ -1000,9 +1000,9 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
      * parent's existing pass, never a second capture or a child filter. */
     if (ld_gse_preview_active() && g_home_options.glass_enabled &&
         g_home_options.glass_icons && g_home_options.large_folder_glass &&
-        !is_small_icon && kind==LD_GLASS_KIND_LARGE_FOLDER) {
+        !is_small_icon && (kind==LD_GLASS_KIND_LARGE_FOLDER||kind==LD_GLASS_KIND_LARGE_FOLDER_2X1)) {
         const struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
-        if (draw && draw->known && draw->kind==LD_GLASS_KIND_LARGE_FOLDER &&
+        if (draw && draw->known && (draw->kind==LD_GLASS_KIND_LARGE_FOLDER||draw->kind==LD_GLASS_KIND_LARGE_FOLDER_2X1) &&
             draw->folder.seen && draw->folder.model>0) {
             const float *rect=draw->folder.observed_rect;
             float rw=rect[2]-rect[0],rh=rect[3]-rect[1];

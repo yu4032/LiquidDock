@@ -17,13 +17,13 @@ static void cid(uintptr_t p,unsigned c){w32(p-1u,c<<12);}
 /* The actual CI257 folder capacities were 9+4 and 3+4 strategy slots.
  * Synthetic rect positions serve only to exercise both ABI-correct shapes
  * and actual observed parent dimensions, not to reconstruct device geometry. */
-static void test_shape(unsigned large,unsigned cols,double width,double height){
+static void test_shape(unsigned large,unsigned cols,double width,double height,unsigned sx,unsigned sy){
     memset(mem,0,sizeof mem);
     const struct ld_preview_heap h={BASE,OBJ(32),rd,7,0xf,0x1f,0x27};
     uintptr_t ctrl=OBJ(256),model=OBJ(768),strat=OBJ(1024),rx=OBJ(1536);
     uintptr_t list=OBJ(1792),geo=OBJ(2048),copy=OBJ(2304),la=OBJ(6000),ga=OBJ(6200),ca=OBJ(6400);
     unsigned count=large+4;
-    ref(ctrl+0x83,model);w64(model+7,123);w64(model+0x1f,large==3?2:4);w64(model+0x27,2);
+    ref(ctrl+0x83,model);w64(model+7,123);w64(model+0x1f,sx);w64(model+0x27,sy);
     ref(ctrl+0x1a3,strat);ref(ctrl+0x163,rx);ref(rx+0xf,list);
     wd(strat+0xf,width);wd(strat+0x17,height);wd(strat+0x37,26.8);wd(strat+0x2f,27.325);
     ref(strat+0x4b,geo);
@@ -37,8 +37,10 @@ static void test_shape(unsigned large,unsigned cols,double width,double height){
         ref(la+0xf+i*4,e);ref(ca+0xf+i*4,e);ref(ga+0xf+i*4,r);
         cid(e,0xa9e);cid(r,0xa99);cid(m,0x8d9);
         w64(e+0xf,0);ref(e+0x1f,m);w64(m+7,200+i);w64(m+0xf,0);w64(m+0x1f,1);w64(m+0x27,1);
-        double w=i<large?50:20, x=36.8+(i%cols)*70,y=37.325+(i/cols)*70;
-        if(i>=large){unsigned k=i-large;x=36.8+(large%cols)*70+(k&1)*22;y=37.325+(large/cols)*70+(k>>1)*22;}
+        int slim=sx==1||sy==1;
+        double body=slim?40:50,mini=slim?16:20,pitch=slim?55:70,mini_pitch=slim?18:22;
+        double w=i<large?body:mini, x=36.8+(i%cols)*pitch,y=37.325+(i/cols)*pitch;
+        if(i>=large){unsigned k=i-large;x=36.8+(large%cols)*pitch+(k&1)*mini_pitch;y=37.325+(large/cols)*pitch+(k>>1)*mini_pitch;}
         wd(r+7,w);wd(r+0xf,w);wd(r+0x17,x);wd(r+0x1f,y);
     }
     struct ld_preview_view v;struct ld_preview_lattice l;
@@ -46,7 +48,30 @@ static void test_shape(unsigned large,unsigned cols,double width,double height){
     assert(ld_preview_source_page_checked(&h,ctrl,copy,&v,&probe));
     assert(probe.stage==LD_PREVIEW_PARSE_DONE&&probe.live.backing_cid==0x5a&&probe.copy.backing_cid==0x5a&&probe.geo.backing_cid==0x5a);
     assert(ld_preview_encode(&v,1,(float)width,(float)height,&l)&&l.mask==ld_preview_bits(large));
-    assert(l.dims==(cols|(2u<<8)));
+    unsigned expect_cols=cols<large?cols:large,expect_rows=(large+cols-1)/cols;
+    assert(l.dims==(expect_cols|(expect_rows<<8)));
+    if(sx==1||sy==1){
+        v.direction=1;
+        struct ld_preview_mini m;
+        assert(ld_preview_encode_mini(&v,&m,NULL)&&m.mask==15);
+        assert(ld_preview_groups_disjoint(&l,&m,v.fw,v.fh));
+        uint32_t packed[8];assert(ld_preview_pack_compact(&l,&m,packed));
+        /* Every accepted singleton axis must be mirrored by the same native
+         * one-cell lattice, including the RTL transformation. */
+        struct ld_preview_lattice rtl;
+        assert(ld_preview_encode(&v,2,(float)width,(float)height,&rtl));
+        assert(rtl.dims==l.dims&&rtl.mask==l.mask);
+        v.actual_build=1;assert(ld_preview_lattice_publish(&v));
+        assert(ld_preview_lattice_size_candidate(width,height));
+        w64(model+0x1f,1);w64(model+0x27,1);
+        assert(!ld_preview_source_page_checked(&h,ctrl,copy,&v,&probe));
+        w64(model+0x1f,sx);w64(model+0x27,sy);
+        /* CI285 briefly exposed seven live children and six slot rects
+         * during resize. Unknown geometry must never become a valid grid. */
+        w32(geo+0xb,(count-1)*2);
+        assert(!ld_preview_source_page_checked(&h,ctrl,copy,&v,&probe)&&probe.stage==LD_PREVIEW_PARSE_GEO_LENGTH);
+        w32(geo+0xb,count*2);
+    }
     w32(la-1,0x5921c); /* previous VM assumption, must not be admitted */
     assert(!ld_preview_source_page_checked(&h,ctrl,copy,&v,&probe)&&probe.stage==LD_PREVIEW_PARSE_LIVE_LIST&&probe.live.backing_cid==0x59);
     w32(la-1,0x5a41c);
@@ -199,7 +224,9 @@ int main(void){
     assert(ld_preview_lattice_publish(&v));
     assert(ld_preview_lattice_has_snapshot(v.id));
     assert(!ld_preview_encode(&v,1,170,169.689f,&l));
-    test_shape(9,5,393.078,169.689);
-    test_shape(3,2,169.739,169.689);
+    test_shape(9,5,393.078,169.689,4,2);
+    test_shape(3,2,169.739,169.689,2,2);
+    test_shape(2,3,169.739,58.02,2,1);
+    test_shape(2,1,58.02,169.739,1,2);
     return 0;
 }

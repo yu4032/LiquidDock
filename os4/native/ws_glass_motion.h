@@ -3,6 +3,11 @@
 #include <stdint.h>
 #include <math.h>
 enum { LD_WS_MOTION_TRANSITION=1u, LD_WS_MOTION_SCROLL=2u };
+/* Only the exact verified AllApps owner, never an ordinary desktop
+ * icon or any independently associated folder backdrop. */
+static inline int ld_ws_glass_owner_allowed(unsigned state,int64_t folder_owner){
+    return state==3u&&folder_owner==0;
+}
 static inline int ld_ws_glass_suppress(int enabled,int allapps,unsigned motion,int alpha_known,float alpha){
     return enabled && allapps && ((motion&(LD_WS_MOTION_TRANSITION|LD_WS_MOTION_SCROLL)) ||
            (alpha_known && alpha>=0.f && alpha<1.f));

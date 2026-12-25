@@ -159,3 +159,31 @@ older configs. Disabling immediately inhibits both the motion observer's
 heap reads and the native glass bypass; no hook is removed/reinstalled.
 The setting is independent of sampling/downsample and retains CI285's
 workstation AllApps scope (entry, exit and paging).
+
+## Folder and drawer regression follow-up
+
+The current device log identified `preview motion UI disabled: mismatch
++1d3c514`. The AllApps entry hook had changed the compositeFrame region
+that the folder preview installer independently attests. Both consumers
+now attach to one attested FlutterView.render scene observer with separate
+readiness, and compositeFrame remains pristine. AllApps suppression is
+restricted to exact AllApps icon ownership and rejects any folder owner.
+
+Slim 2x1 / 1x2 preview sources use the large-span predicate and the
+corresponding distinct render kind. Singleton-axis geometry is supported;
+a stock resize transition with mismatched actual icon/geometry counts
+still declines rather than inventing or truncating slots.
+
+In the ordinary drawer (laptop=0), 11 observed owner lookups visited 49,199
+nodes with 78.796 ms aggregate CPU walk time, including an individual
+12.965 ms walk. Extend the exact stock creator route to ordinary mode
+without changing its ABI, class/caller/recipe checks. For exact small icon
+draws only, normalize inherited WIDGET/GLOBAL material scope to ICON;
+raw scope metadata, sampling and wallpaper routing remain unchanged.
+
+The ordinary drawer's stock TopFadeMask can isolate child painting from
+the separately composed drawer background. The user wants to retain the
+native fade, so no mask bypass or wallpaper substitution is made. Obtaining
+the correct parent background through that isolation remains a separate
+rendering investigation. The fixes above do not claim to resolve that
+source mismatch or to measure real device FPS.

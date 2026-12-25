@@ -5,8 +5,7 @@
  * MiGlassFilterHelper in Canvas::DrawHyperMaterial (icons, folders, dock, widgets). */
 static void *(*g_orig_unwrap_glass)(void *filter, int depth);
 /* Stock SaveLayer tests DrawHyperMaterial's bool and takes Canvas::Save
- * on true. Return handled only for an exact ordinary icon backdrop during AllApps motion (or an
- * exact AllApps backdrop with partial opacity), never a
+ * on true. Return handled only for an exact AllApps icon backdrop, never a
  * folder, Dock, popup, or an ambiguous/missing owner. No filter or layer
  * is mutated or retained, so a completed animation simply draws normally. */
 static int ld_ws_motion_draw_skip(void *filter,uintptr_t caller,int alpha_known,float alpha){
@@ -20,7 +19,7 @@ static int ld_ws_motion_draw_skip(void *filter,uintptr_t caller,int alpha_known,
     void *obj=g_orig_unwrap_glass(filter,0);
     if(!obj)return 0;
     unsigned owner=ld_icon_bg_owner_state((uintptr_t)obj);
-    if(owner!=3u&&!(owner==1u&&motion))return 0;
+    if(!ld_ws_glass_owner_allowed(owner,ld_preview_owner_get((uintptr_t)obj)))return 0;
     int scope=ld_glass_filter_scope_lookup((uintptr_t)obj);
     if(scope!=LD_GLASS_SCOPE_GLOBAL&&scope!=LD_GLASS_SCOPE_ICON)return 0;
     if(g_home_options.debug_logging){
@@ -114,7 +113,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             g_ld_gse_draw_kind->rf_identity=1;
     }
 #endif
-    int scope = raw_scope;
+    int scope = ld_glass_effective_scope(raw_scope,exact_icon_draw);
     uint8_t window_blur;
     memcpy(&window_blur, (const uint8_t *)obj + 0x38u, sizeof window_blur);
 #ifdef LD_GLASS_SUPERELLIPSE_H

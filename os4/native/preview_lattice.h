@@ -95,6 +95,11 @@ static inline unsigned ld_preview_find_slot_locked(int64_t id,int create){
     }
     return create?(vacant<LD_PREVIEW_LATTICE_SLOTS?vacant:oldest):LD_PREVIEW_LATTICE_SLOTS;
 }
+/* Preview rendering covers all genuine large folders, including stock
+ * single-axis spans. Paging motion has its own narrower policy. */
+static inline int ld_preview_large_span(int64_t sx,int64_t sy) {
+    return sx>=1&&sx<=32&&sy>=1&&sy<=32&&(sx>1||sy>1);
+}
 static inline uint32_t ld_preview_bits(unsigned n) {
     return n>=32?UINT32_MAX:(1u<<n)-1u;
 }

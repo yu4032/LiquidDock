@@ -8,6 +8,8 @@
 static void *g_orig_preview_motion_child __attribute__((used));
 static void *g_orig_preview_motion_render __attribute__((used));
 static int g_preview_motion_ui_attempted,g_preview_motion_ui_ready;
+static int g_shared_scene_render_attempted,g_shared_scene_render_ready;
+static void (*g_shared_scene_render_pre_observer)(struct ld_ws_ctx *);
 static uintptr_t g_preview_motion_render_return;
 static __thread struct ld_preview_scene_packet g_preview_ui_packet;
 static __thread uint64_t g_preview_ui_epoch=1;
@@ -284,6 +286,12 @@ __attribute__((used)) static void ld_preview_motion_render_pre(struct ld_ws_ctx 
      * its post callback. Unexpected nested render also fails closed. */
     g_preview_motion_ui=NULL;
     if(w->x[30]!=g_preview_motion_render_return)return;
+    /* This is the actual scene submission through the independently
+     * attested RenderView.compositeFrame call site. Both features consume
+     * the same synchronous live UI state without patching our caller. */
+    void (*observe)(struct ld_ws_ctx *)=__atomic_load_n(&g_shared_scene_render_pre_observer,__ATOMIC_ACQUIRE);
+    if(observe)observe(w);
+    if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;
     uint64_t fpsr=0;
 #if defined(__aarch64__)
     __asm__ volatile("mrs %0,fpsr":"=r"(fpsr));
@@ -301,6 +309,7 @@ __attribute__((used)) static void ld_preview_motion_render_post(struct ld_ws_ctx
      * A merely built or exceptional/unsubmitted Dart scene does not count. */
     int submitted=w->x[30]==g_preview_motion_render_return&&g_preview_ui_packet.count&&!g_preview_motion_ui;
     g_preview_motion_ui=NULL;
+    if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;
     for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++){
         struct ld_preview_ui_arm_state *s=&g_preview_ui_arm_states[i];
         struct ld_preview_arm *a=&g_preview_arms[i];
@@ -341,23 +350,55 @@ static int ld_preview_motion_pad_variant(const ld_lib_info *lib,uintptr_t va,siz
     if(!recorded||!ld_preview_diag_body(lib,va,n,ld_preview_motion_pad_body_sha,NULL))return 0;
     ld_blog("preview motion UI: exact registered Pad bypass variant accepted");return 1;
 }
+/* These two exact regions are shared preconditions, not optional
+ * exemptions: the renderer call site and original callee must both attest
+ * while pristine, before the first and only callee hook. */
+static inline int ld_scene_render_shared_region(uintptr_t va){
+    return va==0xc1042cu||va==0x1d3c514u;
+}
+static int ld_shared_scene_render_install(const struct native_api *api,const ld_lib_info *lib){
+    if(g_shared_scene_render_attempted)return g_shared_scene_render_ready;
+    g_shared_scene_render_attempted=1;
+    if(!api||!api->hook)return 0;
+    unsigned verified=0;
+    for(size_t i=0;i<sizeof(ld_preview_motion_ui_sig)/sizeof(ld_preview_motion_ui_sig[0]);i++){
+        uintptr_t va=ld_preview_motion_ui_sig[i].va;
+        if(!ld_scene_render_shared_region(va))continue;
+        if(!ld_preview_diag_body(lib,va,ld_preview_motion_ui_sig[i].n,ld_preview_motion_ui_sig[i].sha,NULL)){
+            ld_blog("shared scene render disabled: mismatch +%lx",(unsigned long)va);return 0;
+        }
+        verified++;
+    }
+    uintptr_t render=0;
+    if(verified!=2||
+       !ld_vaddr_to_runtime(lib,0xc1042c,&render)||
+       !ld_vaddr_to_runtime(lib,0x1d3c60c,&g_preview_motion_render_return)||
+       !ld_hook_site_safe(render,"shared-scene-render")||!ld_pin_code_pages_soft(render,16))return 0;
+    g_shared_scene_render_ready=api->hook((void*)render,(void*)repl_preview_motion_render,&g_orig_preview_motion_render)==0&&g_orig_preview_motion_render;
+    ld_blog("shared scene render observer ready=%d",g_shared_scene_render_ready);
+    return g_shared_scene_render_ready;
+}
 static int ld_preview_motion_ui_install(const struct native_api *api,const ld_lib_info *lib){
     if(g_preview_motion_ui_attempted)return g_preview_motion_ui_ready;
     if(!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))return 0;
     g_preview_motion_ui_attempted=1;
-    for(size_t i=0;i<sizeof(ld_preview_motion_ui_sig)/sizeof(ld_preview_motion_ui_sig[0]);i++)
-        if(!ld_preview_diag_body(lib,ld_preview_motion_ui_sig[i].va,ld_preview_motion_ui_sig[i].n,ld_preview_motion_ui_sig[i].sha,NULL)&&
-           !ld_preview_motion_pad_variant(lib,ld_preview_motion_ui_sig[i].va,ld_preview_motion_ui_sig[i].n)){
-            ld_blog("preview motion UI disabled: mismatch +%lx",(unsigned long)ld_preview_motion_ui_sig[i].va);return 0;
+    for(size_t i=0;i<sizeof(ld_preview_motion_ui_sig)/sizeof(ld_preview_motion_ui_sig[0]);i++){
+        uintptr_t va=ld_preview_motion_ui_sig[i].va;
+        /* Shared render checks belong to the single installer below, which
+         * attests both unmodified regions before installing its hook. */
+        if(ld_scene_render_shared_region(va))continue;
+        if(!ld_preview_diag_body(lib,va,ld_preview_motion_ui_sig[i].n,ld_preview_motion_ui_sig[i].sha,NULL)&&
+           !ld_preview_motion_pad_variant(lib,va,ld_preview_motion_ui_sig[i].n)){
+            ld_blog("preview motion UI disabled: mismatch +%lx",(unsigned long)va);return 0;
         }
-    uintptr_t child=0,render=0;
-    if(!ld_vaddr_to_runtime(lib,0x17ca750,&child)||!ld_vaddr_to_runtime(lib,0xc1042c,&render)||
-       !ld_vaddr_to_runtime(lib,0x1d3c60c,&g_preview_motion_render_return)||
-       !ld_hook_site_safe(child,"preview-actual-pose")||!ld_hook_site_safe(render,"preview-motion-render")||
-       !ld_pin_code_pages_soft(child,16)||!ld_pin_code_pages_soft(render,16))return 0;
+    }
+    uintptr_t child=0;
+    if(!ld_shared_scene_render_install(api,lib)||
+       !ld_vaddr_to_runtime(lib,0x17ca750,&child)||
+       !ld_hook_site_safe(child,"preview-actual-pose")||!ld_pin_code_pages_soft(child,16))return 0;
     int a=api->hook((void*)child,(void*)repl_preview_motion_child,&g_orig_preview_motion_child)==0&&g_orig_preview_motion_child;
-    int b=api->hook((void*)render,(void*)repl_preview_motion_render,&g_orig_preview_motion_render)==0&&g_orig_preview_motion_render;
-    g_preview_motion_ui_ready=a&&b;
-    ld_blog("preview motion UI installed child=%d render=%d",!!a,!!b);return g_preview_motion_ui_ready;
+    g_preview_motion_ui_ready=a;
+    ld_blog("preview motion UI installed child=%d render=%d",!!a,g_shared_scene_render_ready);
+    return g_preview_motion_ui_ready;
 }
 #endif

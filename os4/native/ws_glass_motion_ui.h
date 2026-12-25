@@ -2,7 +2,6 @@
 #define LD_WS_GLASS_MOTION_UI_H
 #include "ws_glass_motion_sig.h"
 
-static void *g_orig_ws_motion_composite __attribute__((used));
 static uintptr_t ld_ws_motion_static(const struct ld_preview_heap *h,uintptr_t fields,unsigned off){
     uintptr_t value=0;
     return fields&&h->read(fields+off,&value,8)&&(value&1u)&&value!=h->null_obj&&
@@ -110,9 +109,12 @@ __attribute__((used)) static void ld_ws_motion_composite(struct ld_dart_context 
     (void)fpsr;
 #endif
 }
-#if defined(__aarch64__)
-LD_DART_OBSERVER(repl_ws_motion_composite,ld_ws_motion_composite,g_orig_ws_motion_composite)
-#endif
+/* Called only from the shared exact FlutterView.render call site's pre
+ * observer after our independent AOT reader attestation succeeded. */
+static __attribute__((unused)) void ld_ws_motion_scene_pre(struct ld_ws_ctx *w){
+    struct ld_dart_context c={0};memcpy(c.x,w->x,sizeof c.x);
+    ld_ws_motion_composite(&c);
+}
 static void ld_ws_motion_ui_install(const struct native_api *api,const ld_lib_info *lib){
 #if defined(__aarch64__)
     static int attempted;
@@ -122,10 +124,10 @@ static void ld_ws_motion_ui_install(const struct native_api *api,const ld_lib_in
         if(!ld_preview_diag_body(lib,ld_ws_glass_motion_sig[i].va,ld_ws_glass_motion_sig[i].n,ld_ws_glass_motion_sig[i].sha,NULL)){
             ld_blog("ws icon motion disabled: AOT mismatch +%lx",(unsigned long)ld_ws_glass_motion_sig[i].va);return;
         }
-    uintptr_t entry=0;
-    if(ld_vaddr_to_runtime(lib,0x1d3c514,&entry)&&ld_hook_site_safe(entry,"ws-glass-motion")&&ld_pin_code_pages_soft(entry,16)&&
-       api->hook((void*)entry,(void*)repl_ws_motion_composite,&g_orig_ws_motion_composite)==0&&g_orig_ws_motion_composite)
-        ld_blog("ws icon motion composite observer ready");
+    if(ld_shared_scene_render_install(api,lib)){
+        __atomic_store_n(&g_shared_scene_render_pre_observer,ld_ws_motion_scene_pre,__ATOMIC_RELEASE);
+        ld_blog("ws icon motion shared scene observer ready");
+    }
 #else
     (void)api;(void)lib;
 #endif

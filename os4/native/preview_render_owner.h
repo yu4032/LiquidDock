@@ -67,8 +67,10 @@ __attribute__((naked,used)) static void ld_icon_bg_creator_stock_body(void){
 }
 __attribute__((used)) static void ld_icon_bg_route_creator(struct ld_dart_context *c){
     c->reserved=(uintptr_t)g_orig_icon_bg_creator;
+    /* Both workspace pages and the ordinary drawer lazily materialize the
+     * same Flutter BackdropFilter. The creator ABI is not mode-dependent. */
     if(!__atomic_load_n(&g_icon_bg_direct_creator_ready,__ATOMIC_ACQUIRE)||
-       !ld_icon_bg_enabled()||!__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)||
+       !ld_icon_bg_enabled()||
        (c->x[30]!=g_icon_bg_creator_mount_lr&&c->x[30]!=g_icon_bg_creator_update_lr))return;
     const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
     if(ld_icon_bg_creator_needs_stock(&h,c->x[1]))
@@ -82,10 +84,6 @@ __attribute__((naked,used)) static void repl_icon_bg_creator(void){
     __asm__ volatile(
         "adrp x16, g_icon_bg_direct_creator_ready\n"
         "add x16, x16, :lo12:g_icon_bg_direct_creator_ready\n"
-        "ldar w16, [x16]\n"
-        "cbz w16, 1f\n"
-        "adrp x16, g_ws_is_laptop_mode\n"
-        "add x16, x16, :lo12:g_ws_is_laptop_mode\n"
         "ldar w16, [x16]\n"
         "cbz w16, 1f\n"
         "tbz w1, #0, 1f\n"
@@ -126,7 +124,7 @@ static void ld_icon_bg_direct_creator_install(const struct native_api *api,const
     }
     /* Stock paint copies RenderObject.debugCreator to Layer.debugCreator
      * with its original GC write barrier. Only skip its trace-enable test;
-     * unrelated BackdropFilters keep their native null creator. */
+     * render objects without a populated creator still propagate null. */
     int rc=ld_patch_text_word(guard,0x37200320u,0xd503201fu);
     if(rc==0){
         __atomic_store_n(&g_icon_bg_direct_creator_ready,1,__ATOMIC_RELEASE);

@@ -2,6 +2,10 @@
 #include <stdio.h>
 #include "../native/ws_glass_motion.h"
 int main(void){
+    assert(ld_ws_glass_owner_allowed(3u,0));
+    assert(!ld_ws_glass_owner_allowed(1u,0)); /* ordinary or unknown page */
+    assert(!ld_ws_glass_owner_allowed(4u,0)); /* conflicting scope */
+    assert(!ld_ws_glass_owner_allowed(3u,117)); /* exact folder owner wins */
     /* Exact AllApps icon: real animation can suppress even at opacity 1. */
     assert(ld_ws_glass_suppress(1,1,LD_WS_MOTION_TRANSITION,1,1.f));
     assert(ld_ws_glass_suppress(1,1,LD_WS_MOTION_SCROLL,1,1.f));

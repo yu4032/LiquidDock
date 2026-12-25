@@ -41,7 +41,9 @@ static int ld_preview_diag_claim(unsigned*p,unsigned n,unsigned lim){(void)p;(vo
 static void ld_blog(const char*f,...){(void)f;}
 /* Simulate runtime whole-body hashes from exact 1383 stock and the one
  * already installed Pad bypass instruction. Other unknown changes fail. */
-static int mock_pad_hash;
+static int mock_pad_hash,mock_child_fail;
+static unsigned mock_render_hooks,mock_child_hooks,mock_scene_calls;
+static uintptr_t mock_bad_shared;
 static struct {int folder_pad_targets_present,big_folder_enabled;} g_home_options;
 struct ld_pin_patch_site{uintptr_t site;uint32_t words[4];uint8_t n_words;};
 static struct ld_pin_patch_site g_pin_sites[512];
@@ -50,24 +52,57 @@ static pthread_mutex_t g_pin_sites_lock __attribute__((unused))=PTHREAD_MUTEX_IN
 static const unsigned char expected_pad_sha[32]={0xdc,0x7b,0x32,0xe4,0x1a,0x75,0xc2,0x52,0x33,0x3f,0xe8,0x75,0x51,0x45,0xd3,0xd4,0x1b,0xba,0x66,0x5f,0xb7,0x00,0x8a,0x12,0x12,0x69,0x62,0x2e,0xae,0xb9,0x42,0x94};
 static int ld_preview_diag_body(const ld_lib_info*l,uintptr_t a,size_t n,const unsigned char*h,uintptr_t*r){
     (void)l;(void)n;(void)r;
+    /* The real inline hook changes callee bytes. Never accept an already
+     * patched body as pristine, and simulate unknown shared-code variants. */
+    if(a==mock_bad_shared||(a==0xc1042cu&&mock_render_hooks))return 0;
     if(a==0x17d99b4u&&mock_pad_hash)return mock_pad_hash==1&&!memcmp(h,expected_pad_sha,32);
     return 1;
 }
-static int mock_hook(void *at,void *repl,void **orig){(void)at;*orig=repl;return 0;}
+static int mock_hook(void *at,void *repl,void **orig){
+    if((uintptr_t)at==0xc1042cu)mock_render_hooks++;
+    if((uintptr_t)at==0x17ca750u){mock_child_hooks++;if(mock_child_fail)return -1;}
+    *orig=repl;return 0;
+}
 static int ld_vaddr_to_runtime(const ld_lib_info*l,uintptr_t a,uintptr_t*r){(void)l;*r=a;return 1;}
 static int ld_hook_site_safe(uintptr_t a,const char*n){(void)a;(void)n;return 1;}
 static int ld_pin_code_pages_soft(uintptr_t a,size_t n){(void)a;(void)n;return 1;}
 #define LD_DART_OBSERVER(name,cb,orig) static void name(void){struct ld_dart_context c={0};cb(&c);(void)orig;}
 #define LD_WS_PRE_POST_OBSERVER_GC_SAFE(name,pre,post,orig) static void name(void){struct ld_ws_ctx c={0};pre(&c);post(&c);(void)orig;}
 #include "preview_motion_ui.h"
+static void mock_scene_observer(struct ld_ws_ctx *w){
+    assert(w->x[30]==g_preview_motion_render_return);
+    mock_scene_calls++;
+}
+static void reset_installers(void){
+    g_preview_motion_ui_attempted=g_preview_motion_ui_ready=0;
+    g_shared_scene_render_attempted=g_shared_scene_render_ready=0;
+    g_orig_preview_motion_child=g_orig_preview_motion_render=NULL;
+    g_shared_scene_render_pre_observer=NULL;
+    mock_render_hooks=mock_child_hooks=mock_scene_calls=0;mock_bad_shared=0;mock_child_fail=0;
+}
 int main(void){
     /* Regression: authorized Pad bypass changes the whole child-builder
      * hash even though motion closure itself is untouched. */
+    struct native_api api={mock_hook};
+    /* Workstation first while preview feature is disabled. The actual
+     * scene callback can run independently; unexpected render calls do not
+     * issue a snapshot. Preview can opt in later without rehashing patched code. */
+    reset_installers();
+    __atomic_store_n(&g_preview_lattice_enabled,0,__ATOMIC_RELEASE);
+    assert(!ld_preview_motion_ui_install(&api,NULL));
+    assert(ld_shared_scene_render_install(&api,NULL));
+    g_shared_scene_render_pre_observer=mock_scene_observer;
+    struct ld_ws_ctx shared_frame={0};shared_frame.x[30]=g_preview_motion_render_return;
+    ld_preview_motion_render_pre(&shared_frame);ld_preview_motion_render_post(&shared_frame);
+    assert(mock_scene_calls==1&&mock_render_hooks==1&&!g_preview_motion_ui);
+    shared_frame.x[30]=0x1234;ld_preview_motion_render_pre(&shared_frame);
+    assert(mock_scene_calls==1);
     __atomic_store_n(&g_preview_lattice_enabled,1,__ATOMIC_RELEASE);
-    struct native_api api={mock_hook};mock_pad_hash=1;
+    mock_pad_hash=1;
     g_home_options.folder_pad_targets_present=g_home_options.big_folder_enabled=1;
     g_pin_sites[0]=(struct ld_pin_patch_site){.site=0x17d9f48u,.words={0x1100c2c1u},.n_words=1};g_pin_site_count=1;
     assert(ld_preview_motion_ui_install(&api,NULL));
+    assert(mock_render_hooks==1&&mock_child_hooks==1);
     /* Exact variant only: disabled owning option, wrong/no recorded patch,
      * or modified body cannot make the stock signature pass. */
     g_home_options.big_folder_enabled=0;assert(!ld_preview_motion_pad_variant(NULL,0x17d99b4,0x748));
@@ -79,11 +114,29 @@ int main(void){
     mock_pad_hash=1;assert(!ld_preview_motion_pad_variant(NULL,0x17d99b4,0x744));assert(ld_preview_motion_pad_variant(NULL,0x17d99b4,0x748));
     /* Fresh installer state: stock body requires no Pad override; arbitrary
      * non-stock/non-approved full digest cannot enable even with a record. */
-    g_preview_motion_ui_attempted=g_preview_motion_ui_ready=0;g_orig_preview_motion_child=g_orig_preview_motion_render=NULL;
+    reset_installers();
     mock_pad_hash=2;assert(!ld_preview_motion_ui_install(&api,NULL));
-    g_preview_motion_ui_attempted=g_preview_motion_ui_ready=0;g_orig_preview_motion_child=g_orig_preview_motion_render=NULL;
+    /* Invalid preview-only body cannot poison independent scene observer. */
+    assert(!mock_render_hooks&&!mock_child_hooks);
+    assert(ld_shared_scene_render_install(&api,NULL)&&mock_render_hooks==1);
+    reset_installers();
+    /* Unknown shared caller or callee is never bypassed. */
+    for(unsigned i=0;i<2;i++){
+        mock_bad_shared=i?0xc1042cu:0x1d3c514u;
+        assert(!ld_shared_scene_render_install(&api,NULL));
+        assert(!mock_render_hooks);
+        reset_installers();
+    }
     mock_pad_hash=0;g_pin_site_count=0;g_home_options.folder_pad_targets_present=g_home_options.big_folder_enabled=0;
+    /* Preview first, workstation joining after callee bytes are patched. */
     assert(ld_preview_motion_ui_install(&api,NULL));
+    assert(ld_shared_scene_render_install(&api,NULL));
+    assert(mock_render_hooks==1&&mock_child_hooks==1);
+    /* Failure to mount child observer doesn't revoke successful shared hook. */
+    reset_installers();mock_child_fail=1;
+    assert(!ld_preview_motion_ui_install(&api,NULL));
+    assert(ld_shared_scene_render_install(&api,NULL)&&mock_render_hooks==1&&mock_child_hooks==1);
+    reset_installers();assert(ld_preview_motion_ui_install(&api,NULL));
     uintptr_t ctrl=OBJ(256),model=OBJ(1024),map=OBJ(1280),data=OBJ(1536),rx=OBJ(1792),list=OBJ(2048),fp=BASE+12288;
     cid(ctrl,g_fsp_ctrl_cid);cid(model,g_fsp_model_cid);cid(data,0x5a);cid(list,0x5a);
     ref(ctrl+0x83,model);w64(model+7,117);w64(model+0x1f,2);w64(model+0x27,2);
