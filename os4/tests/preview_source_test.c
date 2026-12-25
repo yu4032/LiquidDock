@@ -128,9 +128,30 @@ static void test_direct_creator(void){
     ref(e+0x17,h.null_obj);assert(!ld_icon_bg_creator_element(&h,layer,recipe)); /* unmounted */
 }
 
+static void test_exact_allapps_scope(void){
+    memset(mem,0,sizeof mem);
+    const struct ld_preview_heap h={BASE,OBJ(32),rd,7,0xf,0x1f,0x27};
+    uintptr_t branch=OBJ(100),bw=OBJ(200),closure=OBJ(300),ctx=OBJ(400),
+        owner=OBJ(500),ctrl=OBJ(700),item=OBJ(1200),page=OBJ(1500),pw=OBJ(1600),
+        pcl=OBJ(1700),pctx=OBJ(1800),screen=OBJ(1900),sw=OBJ(2000);
+    uintptr_t outer_entry=0x7123456780,page_entry=0x7123456790;
+    ref(branch+0x17,bw);cid(bw,0x25cb);ref(bw+0xb,closure);cid(closure,0x39);
+    w64(closure+0x1f,outer_entry);ref(closure+0x17,ctx);cid(ctx,0x1d);w32(ctx+7,1);
+    ref(ctx+0xf,owner);ref(owner+0x2b,ctrl);ref(ctrl+0x15b,item);w64(item+0x47,-104);
+    ref(branch+7,page);ref(page+0x17,pw);cid(pw,0x25cb);ref(pw+0xb,pcl);cid(pcl,0x39);
+    w64(pcl+0x1f,page_entry);ref(pcl+0x17,pctx);cid(pctx,0x1d);w32(pctx+7,1);
+    ref(pctx+0xf,sw);ref(page+7,screen);ref(screen+0x17,sw);
+    assert(ld_icon_bg_allapps_witness(&h,branch,outer_entry,page_entry));
+    w64(item+0x47,-100);assert(!ld_icon_bg_allapps_witness(&h,branch,outer_entry,page_entry));
+    w64(item+0x47,-104);ref(page+7,h.null_obj);assert(!ld_icon_bg_allapps_witness(&h,branch,outer_entry,page_entry));
+    ref(page+7,screen);w64(pcl+0x1f,page_entry+4);
+    assert(!ld_icon_bg_allapps_witness(&h,branch,outer_entry,page_entry));
+}
+
 int main(void){
     test_icon_background_owner();
     test_direct_creator();
+    test_exact_allapps_scope();
     const struct ld_preview_heap h={BASE,OBJ(32),rd,7,0xf,0x1f,0x27};
     uintptr_t ctrl=OBJ(256),model=OBJ(768),strat=OBJ(1024),rx=OBJ(1536),list=OBJ(1792),geo=OBJ(2048),copy=OBJ(2304);
     ref(ctrl+0x83,model);w64(model+7,12);w64(model+0x1f,4);w64(model+0x27,2);

@@ -203,7 +203,7 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
             }
         }
         if(match.icon_candidate&&nodes){
-            if(match.icon_match)ld_icon_bg_owner_mark(filter,1);
+            if(match.icon_match)ld_icon_bg_owner_mark_scope(filter,1,match.icon_probe.allapps);
             ld_icon_bg_report(path_hit==3?"nearby":path_hit?"path":nodes==1?"creator":"first material",match.target_found,&match.icon_probe,nodes);
         }
         if(match.folder_match&&id>0&&folder_candidate){
@@ -220,19 +220,19 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
             /* Report bursts independently of folder-open sampling. AllApps
              * page changes do not increment that epoch; the old first-32
              * diagnostic cap masked subsequent batches. CPU wall time only. */
-            static __thread struct {unsigned direct,walk,miss,visited;uint64_t us;} agg;
+            static __thread struct {unsigned direct,walk,miss,visited,allapps;uint64_t us;} agg;
             static __thread uint64_t last_report_ms;
             if(__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)){
                 agg.direct+=nodes==1;agg.walk+=nodes>1;agg.miss+=!match.target_found;
-                agg.visited+=nodes;agg.us+=walk_us;
+                agg.visited+=nodes;agg.us+=walk_us;agg.allapps+=match.icon_probe.allapps!=0;
             }else memset(&agg,0,sizeof agg);
             struct timespec now={0};
             if(clock_gettime(CLOCK_MONOTONIC,&now)==0){
                 uint64_t ms=(uint64_t)now.tv_sec*1000u+(uint64_t)now.tv_nsec/1000000u;
                 if(__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
                    (agg.direct+agg.walk>=8u||ms-last_report_ms>=500u)){
-                    ld_blog("ws owner lookup batch: direct=%u walk=%u miss=%u visited=%u walk_us=%llu",
-                        agg.direct,agg.walk,agg.miss,agg.visited,(unsigned long long)agg.us);
+                    ld_blog("ws owner lookup batch: direct=%u walk=%u miss=%u visited=%u allapps=%u walk_us=%llu",
+                        agg.direct,agg.walk,agg.miss,agg.visited,agg.allapps,(unsigned long long)agg.us);
                     memset(&agg,0,sizeof agg);last_report_ms=ms;
                 }
             }

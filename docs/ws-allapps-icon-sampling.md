@@ -93,3 +93,31 @@ has vanished: real-device validation must compare both actual direct
 lookup admission and frame timing for enter/exit and page swipes.
 
 The `ws icon acquire batch` diagnostic additionally reports the actual native live-rate draws, Compose and reflect calls, and synchronous Acquire wall time, at most twice per second on the rendering thread. It measures CPU-side capture work, not GPU execution or FPS; compare against the existing atrace GPU completion and buffer-release intervals.
+
+## CI283 follow-up: coalescing live capture
+
+CI283's 24 lookup batches show direct=142, walk=0, so the owner
+traversal is no longer the measured bottleneck. During opening the native
+Acquire wall total reached 207.022 ms per 500 ms; during paging the log
+records 3066 Compose/Reflect pairs over two seconds. These are inclusive
+CPU wall times, not GPU timestamps.
+
+The exact 1383 engine's Acquire/QueryGlassCache/TryGet/Remove paths were
+cross-checked against disassembly. Negative-rate keys use a live canvas
+capture; native cache lookup checks padded rectangle containment and
+wallpaper generation, and returns native per-request UV geometry. Rate
+zero and merely adjusting the grouped blur ID do not solve this workload.
+An exact AllApps owner witness and root-frame scope allow a private
+negative-rate cache entry: the first icon retains original capture, one
+union is captured before its draw, then contained icons sample that
+same live background. This deliberately excludes earlier icon draws from
+the shared background, rather than reproducing their incidental feedback.
+It retains full-resolution sampling and does not substitute wallpaper.
+No cached native texture pointer crosses frames. Incompatible material,
+transform, render pass, scale, or geometry declines to the ordinary path.
+
+The 24-icon synthetic model counts two producers instead of 24 once
+the preceding frame supplies bounded union geometry. The native ABI
+mock checks shared reference ownership transfer and miss fallback. This
+is a capture-count model, not a device FPS measurement; exact admission
+and performance on real animation frames are still to be verified.

@@ -822,6 +822,15 @@ static inline float ld_prismal_current_blur_px_for_scope(int scope)
     return v;
 }
 
+#ifdef LD_WS_ICON_BATCH_H
+static inline int ld_prismal_batch_unit_scale(void){
+    const struct ld_prismal_snapshot *s=ld_prismal_snapshot_enter();
+    const float *scale=s->scope[LD_GLASS_SCOPE_ICON].scale;
+    int ok=scale[0]==1.f&&scale[1]==1.f;
+    ld_prismal_snapshot_leave();
+    return ok;
+}
+#endif
 static inline float ld_prismal_current_blur_px(void)
 {
     return ld_prismal_current_blur_px_for_scope(LD_GLASS_SCOPE_GLOBAL);
@@ -2253,6 +2262,8 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     /* Before any of the relevant engine entry points are patched. */
     int ws_fade_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_FADE_SAMPLING,
         "workstation icon fade sampling");
+    int ws_batch_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_BATCH,
+        "workstation live backdrop batch");
 #endif
 
     uintptr_t pipe_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller10PipelineVK6CreateE",
@@ -2416,6 +2427,11 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         __atomic_load_n(&g_ld_compose_scale_verified,__ATOMIC_ACQUIRE) &&
         __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
     ld_blog("workstation icon fade sampling ready=%d",g_ld_ws_icon_fade_sampling_ready);
+    if(ws_batch_verified&&c1==0&&g_orig_compose_textures&&
+       __atomic_load_n(&g_ld_compose_scale_verified,__ATOMIC_ACQUIRE)&&
+       __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))
+        __atomic_store_n(&g_ld_ws_batch_engine_base,base,__ATOMIC_RELEASE);
+    ld_blog("workstation live backdrop batch ready=%d",g_ld_ws_batch_engine_base!=0);
 #endif
     ld_blog("prismal v2.7.9 hooks: pipe=%d baseBlur=%d reflBlur=%d tint=%d render=%d mask=%d ubo=%d sc=%d compose=%d savelayer=%d spv=%zu",
             prc, b1, b2, t1, r1, m1, u1, s1, c1, sl1, sizeof g_prismal_os4_spv);

@@ -5,6 +5,9 @@
  * MiGlassFilterHelper in Canvas::DrawHyperMaterial (icons, folders, dock, widgets). */
 static void *(*g_orig_unwrap_glass)(void *filter, int depth);
 static bool (*g_orig_acquire_blur)(void *canvas, void *filter, void *a2, void *a3, void *a4, void *a5, int w6, float s0);
+#ifdef LD_WS_ICON_BATCH_H
+#include "ws_icon_batch_native.h"
+#endif
 static void (*g_orig_glass_emplace_destroy)(void *ctrl);
 static void (*g_orig_glass_dtor_d2)(void *self);
 static void (*g_orig_glass_dtor_d0)(void *self);
@@ -72,6 +75,12 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             }
         }else if(g_ld_gse_draw_kind->icon_identity==0)g_ld_gse_draw_kind->icon_identity=1;
         exact_icon_draw=bg==1&&!other_scope&&g_ld_gse_draw_kind->icon_identity==1;
+#ifdef LD_WS_ICON_BATCH_H
+        if(exact_icon_draw&&(raw_scope==LD_GLASS_SCOPE_GLOBAL||raw_scope==LD_GLASS_SCOPE_ICON)&&
+           g_ld_ws_batch_frame&&g_ld_ws_batch_frame->canvas==g_ld_gse_draw_kind->canvas&&
+           ld_icon_bg_owner_allapps((uintptr_t)obj)&&!g_ld_gse_draw_kind->ws_batch_seq)
+            g_ld_gse_draw_kind->ws_batch_seq=++g_ld_ws_batch_frame->draws;
+#endif
     }
 #endif
 #ifdef LD_ICON_SF_RENDERER_H
@@ -293,8 +302,44 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         }
     }
 #endif
+    bool ok;
+#ifdef LD_WS_ICON_BATCH_H
+    struct ld_ws_batch_frame *batch_frame=g_ld_ws_batch_frame;
+    struct ld_icon_clip_rect batch_rect={0};
+    int batch_eligible=batch_frame&&g_ld_ws_batch_engine_base&&w6==0&&filter&&a5&&
+        (uintptr_t)__builtin_return_address(0)==g_ld_ws_batch_engine_base+0xc3f2a0u&&
+        __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE)&&
+        (sampling&LD_SAMPLING_OVERRIDE_ENABLED)&&!(sampling&LD_SAMPLING_ICON_ENABLED)&&
+        ld_glass_sampling_target(sampling)==1.f&&g_ld_gse_draw_kind&&
+        g_ld_gse_draw_kind->ws_batch_seq&&g_ld_gse_draw_kind->icon_identity==1&&
+        ld_icon_bg_owner_allapps((uintptr_t)filter)&&ld_prismal_batch_unit_scale()&&
+        !__atomic_load_n(&g_prismal_icon_fixed_wallpaper,__ATOMIC_ACQUIRE)&&
+        ld_ws_batch_draw_rect(batch_frame,canvas,a2,&batch_rect);
+    uint32_t material[8]={0};
+    if(batch_eligible)ld_ws_batch_material(filter,material);
+    int batch_hit=batch_eligible&&ld_ws_batch_can_hit(batch_frame,batch_rect)&&ld_ws_batch_transform_equal(batch_frame)&&
+        !memcmp(material,batch_frame->material,sizeof material)&&
+        ld_ws_batch_query_hit(batch_frame,canvas,filter,a2,a5);
+    g_tls_ws_icon_capture_sample=(measuring||batch_eligible)?&sample:NULL;
+    if(batch_hit){++batch_frame->hits;ok=true;}
+    else{
+        ok=g_orig_acquire_blur(canvas,filter,a2,a3,a4,a5,w6,s0);
+        /* Do not expand a frame which was already satisfied by the stock
+         * cache or was preceded by another AllApps glass draw. Capture
+         * before returning to DrawHyperMaterial (before the first icon is
+         * drawn), preserving the real, already-painted live background. */
+        if(batch_eligible&&ok&&sample.compose&&
+           !batch_frame->attempted&&batch_frame->draws==1&&
+           g_ld_gse_draw_kind->ws_batch_seq==1)
+            (void)ld_ws_batch_seed(batch_frame,canvas,filter,batch_rect,a5,s0);
+        if(batch_eligible&&batch_frame->seeded&&!batch_hit&&g_ld_gse_draw_kind->ws_batch_seq>1)
+            ++batch_frame->rejected;
+    }
+    if(batch_eligible)batch_frame->compose+=sample.compose;
+#else
     g_tls_ws_icon_capture_sample=measuring?&sample:NULL;
-    bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
+    ok=g_orig_acquire_blur(canvas,filter,a2,a3,a4,a5,w6,s0);
+#endif
     g_tls_ws_icon_capture_sample=previous_sample;
     if(measuring&&clock_gettime(CLOCK_MONOTONIC,&end)==0){
         static __thread struct {unsigned n,exact,live,compose,reflect,failed;uint64_t us,max_us;} batch;

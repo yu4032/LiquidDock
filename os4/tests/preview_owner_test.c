@@ -87,7 +87,17 @@ static void test_folder_associative_collision(void){
     }
 }
 
+static void test_allapps_owner_scope(void){
+    uintptr_t a=0x780000,b=0x780008;
+    ld_icon_bg_owner_mark_scope(a,1,1);assert(ld_icon_bg_owner_get(a)==1&&ld_icon_bg_owner_allapps(a));
+    ld_icon_bg_owner_copy(a,b);assert(ld_icon_bg_owner_allapps(b));
+    ld_icon_bg_owner_mark_scope(a,1,0);assert(ld_icon_bg_owner_get(a)==1&&!ld_icon_bg_owner_allapps(a));
+    ld_icon_bg_owner_mark_scope(a,1,1);assert(!ld_icon_bg_owner_allapps(a));
+    ld_icon_bg_owner_copy(a,b);assert(ld_icon_bg_owner_get(b)==1&&!ld_icon_bg_owner_allapps(b));
+    ld_icon_bg_owner_erase(a);ld_icon_bg_owner_erase(b);
+}
 int main(void) {
+    test_allapps_owner_scope();
     uintptr_t a=0x1000,b=0x2128,c=a+8u;
     while(ld_preview_owner_bucket(c)!=ld_preview_owner_bucket(a))c+=8u;
     assert(ld_preview_probe_once(a));

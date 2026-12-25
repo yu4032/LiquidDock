@@ -142,6 +142,7 @@ struct ld_gse_draw_kind {
     int known;
     void *canvas; /* synchronous native draw only; never retained */
     int icon_identity;
+    unsigned ws_batch_seq;
     /* Same top record as the attested engine, not an ancestor clip. */
     float effective_opacity;
     int opacity_known;
