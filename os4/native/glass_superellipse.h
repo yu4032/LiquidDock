@@ -144,6 +144,9 @@ struct ld_gse_draw_kind {
     int known;
     void *canvas; /* synchronous native draw only; never retained */
     int icon_identity;
+    int drawer_identity; /* exact ordinary drawer ancestry, conflict is sticky */
+    void *drawer_rate_filter; /* borrowed for this DrawHyperMaterial only */
+    int32_t drawer_saved_rate;
     /* Same top record as the attested engine, not an ancestor clip. */
     float effective_opacity;
     int opacity_known;
@@ -649,6 +652,8 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
     if (g_ld_gse_orig_dhm)
         ret = ((ld_gse_dhm_fn)g_ld_gse_orig_dhm)(self, a1, a2, a3,
                                                  a4, a5, a6, a7, a8);
+    if(draw_kind.drawer_rate_filter)
+        memcpy((uint8_t*)draw_kind.drawer_rate_filter+0x34u,&draw_kind.drawer_saved_rate,4);
     if (g_home_options.debug_logging) ld_gse_log_folder_trace(&draw_kind.folder, self);
     g_ld_gse_draw_kind = previous_draw;
     g_ld_gse_tls_kind = prev_kind;

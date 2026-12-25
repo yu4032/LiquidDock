@@ -870,6 +870,36 @@ static inline void ld_sp_release_shared(uint8_t *ctrl)
     }
 }
 
+#ifdef LD_ICON_SF_RENDERER_H
+#include "drawer_parent_capture.h"
+/* The native operation provenance installer is later in native_entry.c.
+ * Keep the callback optional so partial attestation cannot change drawing. */
+static int (*g_prismal_drawer_replay_query)(void*,uintptr_t);
+static int g_prismal_drawer_capture_ready;
+static inline int ld_prismal_drawer_live_draw(void){
+    struct ld_gse_draw_kind *d=g_ld_gse_draw_kind;
+    return __atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
+        !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+        !__atomic_load_n(&g_prismal_icon_fixed_wallpaper,__ATOMIC_ACQUIRE)&&
+        g_home_options.glass_enabled&&g_home_options.glass_icons&&
+        d&&d->known&&d->kind==LD_GLASS_KIND_SMALL_ICON&&d->icon_identity==1&&
+        d->drawer_identity==1&&g_ld_icon_rect_witness&&g_ld_icon_rect_witness->canvas==d->canvas;
+}
+static inline int ld_prismal_drawer_live_context(void *ctx){
+    return ctx&&ld_prismal_drawer_live_draw()&&
+        ld_drawer_parent_ptr(g_ld_gse_draw_kind->canvas,0)==ctx;
+}
+#include "drawer_cache_route.h"
+static void ld_prismal_drawer_after_save(void *canvas){
+    if(__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE))
+        (void)ld_drawer_parent_after(canvas);
+}
+static void ld_prismal_drawer_after_restore(void *canvas){
+    if(__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE))
+        ld_drawer_parent_restore(canvas);
+}
+#endif
+
 #if defined(LD_PREVIEW_LATTICE_H) && defined(LD_GLASS_SUPERELLIPSE_H)
 static inline float ld_preview_baked_float(const uint8_t *p,unsigned off) {
     float v;memcpy(&v,p+off,sizeof v);return v;
@@ -1119,6 +1149,25 @@ __attribute__((used)) static void ld_prismal_fill_ubo(uint8_t *ubo, const struct
     ld_prismal_fill_ubo_baked(ubo, &b, density, has_sharp_tex, 0, 0, g_tls_is_small_icon);
 }
 
+/* A positively tagged ShaderMask saveLayer must never be elided.
+ * Capture the current parent using the native resolve path, but do not
+ * modify what the child layer draws or the stock shader mask itself. */
+__attribute__((used)) static int ld_drawer_before_save_layer(void *canvas,uintptr_t caller){
+#ifdef LD_ICON_SF_RENDERER_H
+    int (*query)(void*,uintptr_t)=__atomic_load_n(&g_prismal_drawer_replay_query,__ATOMIC_ACQUIRE);
+    if(!query||!query(canvas,caller))return 0;
+    if(__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
+       g_ld_icon_rect_witness&&g_ld_icon_rect_witness->canvas==canvas&&
+       !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+       g_home_options.glass_enabled&&g_home_options.glass_icons&&
+       __atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))
+        (void)ld_drawer_parent_begin(canvas);
+    return 1;
+#else
+    (void)canvas;(void)caller;return 0;
+#endif
+}
+
 __attribute__((used)) static int ld_should_elide_icon_savelayer(
     const void *paint, const void *bounds_opt, const void *backdrop, int bounds_prom, int can_elide)
 {
@@ -1179,6 +1228,13 @@ __attribute__((naked)) static void repl_canvas_savelayer(void)
         "stp x2, x3, [sp, #0x20]\n"
         "stp x4, x5, [sp, #0x30]\n"
         "stp x6, x7, [sp, #0x40]\n"
+        "mov x1, x30\n"
+        "bl ld_drawer_before_save_layer\n"
+        "cbnz w0, 2f\n"
+        "ldp x0, x1, [sp, #0x10]\n"
+        "ldp x2, x3, [sp, #0x20]\n"
+        "ldp x4, x5, [sp, #0x30]\n"
+        "ldp x6, x7, [sp, #0x40]\n"
         "mov x0, x1\n"
         "mov x1, x2\n"
         "mov x2, x3\n"
@@ -1186,6 +1242,9 @@ __attribute__((naked)) static void repl_canvas_savelayer(void)
         "mov w4, w6\n"
         "bl ld_should_elide_icon_savelayer\n"
         "mov w9, w0\n"
+        "b 3f\n"
+        "2: mov w9, wzr\n"
+        "3:\n"
         "ldp x0, x1, [sp, #0x10]\n"
         "ldp x2, x3, [sp, #0x20]\n"
         "ldp x4, x5, [sp, #0x30]\n"
@@ -1211,6 +1270,11 @@ static int g_ld_compose_sampling_capability __attribute__((used));
 
 static int ld_compose_should_upscale(void)
 {
+#ifdef LD_ICON_SF_RENDERER_H
+    /* Drawer source and sampling quality are independent. The icon
+     * optimization may request native quarter-res without using wallpaper-only cache. */
+    if(ld_prismal_drawer_live_draw()&&(ld_glass_sampling_current()&LD_SAMPLING_ICON_ENABLED))return 0;
+#endif
     return g_tls_in_glass_acquire &&
            g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
            (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED);
@@ -1259,6 +1323,33 @@ __attribute__((used)) static const ld_sp_t *ld_compose_resolve_wp(void *ctx, con
     return wp;
 }
 
+struct ld_prismal_compose_sources { const ld_sp_t *snap;const float *origin; };
+__attribute__((used)) static const ld_sp_t *ld_prismal_compose_sources(
+        void *ctx,const ld_sp_t *snap,const ld_sp_t *wp,const float *crop,const float *origin,
+        struct ld_prismal_compose_sources *out,uintptr_t caller){
+    out->snap=snap;out->origin=origin;
+#if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
+    struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+    if(caller==g_ld_drawer_parent_engine_base+0xc46ef8u&&
+       g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_NATIVE&&
+       draw&&ld_prismal_drawer_live_context(ctx)){
+        int parent=ld_drawer_parent_remap(draw->canvas,ctx,snap,wp,crop,&out->snap,&out->origin);
+        int root=parent?0:ld_drawer_root_observe_compose(draw->canvas,ctx,snap,crop);
+        if((parent||root)&&g_home_options.debug_logging){
+            static __thread uint64_t last;
+            struct timespec now;
+            if(!clock_gettime(CLOCK_MONOTONIC,&now)){
+                uint64_t ms=(uint64_t)now.tv_sec*1000u+now.tv_nsec/1000000u;
+                if(ms-last>=500u){last=ms;ld_blog("drawer glass live capture source=%s",parent?"mask-parent":"direct-root");}
+            }
+        }
+    }
+#else
+    (void)crop;(void)caller;
+#endif
+    return ld_compose_resolve_wp(ctx,snap,wp);
+}
+
 #if defined(__aarch64__)
 __attribute__((naked)) static void repl_compose_textures(void)
 {
@@ -1272,7 +1363,9 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "str x8, [sp, #0x50]\n"
         "stp s0, s1, [sp, #0x58]\n"
         "mov x0, x7\n"
-        "bl ld_compose_resolve_wp\n"
+        "add x5, sp, #0x68\n"
+        "ldr x6, [sp, #8]\n"
+        "bl ld_prismal_compose_sources\n"
         "mov x9, x0\n"
         "str x9, [sp, #0x60]\n"
         "ldr s0, [sp, #0x58]\n"
@@ -1283,6 +1376,8 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "ldp x2, x3, [sp, #0x20]\n"
         "ldp x4, x5, [sp, #0x30]\n"
         "ldp x6, x7, [sp, #0x40]\n"
+        "ldr x1, [sp, #0x68]\n"
+        "ldr x4, [sp, #0x70]\n"
         "ldr x8, [sp, #0x50]\n"
         "ldp s0, s1, [sp, #0x58]\n"
         "ldp x29, x30, [sp], #0x80\n"
@@ -2257,6 +2352,9 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         "workstation icon fade sampling");
     int ws_motion_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_MOTION,
         "workstation animation glass bypass");
+    if(g_home_options.glass_enabled&&g_home_options.glass_icons&&ld_drawer_parent_install(&eng)&&
+       ld_drawer_cache_route_install(api,&eng))
+        __atomic_store_n(&g_drawer_parent_frame_cleanup,ld_drawer_parent_frame_end,__ATOMIC_RELEASE);
 #endif
 
     uintptr_t pipe_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller10PipelineVK6CreateE",

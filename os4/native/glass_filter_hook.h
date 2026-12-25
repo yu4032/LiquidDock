@@ -100,6 +100,10 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             }
         }else if(g_ld_gse_draw_kind->icon_identity==0)g_ld_gse_draw_kind->icon_identity=1;
         exact_icon_draw=bg==1&&!other_scope&&g_ld_gse_draw_kind->icon_identity==1;
+        if(!exact_icon_draw||!ld_icon_bg_owner_drawer((uintptr_t)obj))
+            g_ld_gse_draw_kind->drawer_identity=-1;
+        else if(!g_ld_gse_draw_kind->drawer_identity)
+            g_ld_gse_draw_kind->drawer_identity=1;
     }
 #endif
 #ifdef LD_ICON_SF_RENDERER_H
@@ -153,7 +157,11 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     int exact_shared_icon = prismal_active && g_home_options.glass_enabled &&
         g_home_options.glass_icons && (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
         raw_scope==LD_GLASS_SCOPE_GLOBAL && exact_icon_draw && window_blur;
-    int downsample_icon = is_small_icon &&
+    int drawer_live=0;
+#ifdef LD_ICON_SF_RENDERER_H
+    drawer_live=ld_prismal_drawer_live_draw();
+#endif
+    int downsample_icon = !drawer_live && is_small_icon &&
         (sampling & LD_SAMPLING_ICON_ENABLED) &&
         (ld_glass_filter_is_icon((uintptr_t)obj, raw_scope) || exact_shared_icon);
     if (is_small_icon && exact_icon_draw && raw_scope==LD_GLASS_SCOPE_GLOBAL &&
@@ -167,7 +175,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
                     !!(sampling&LD_SAMPLING_ICON_ENABLED),downsample_icon,rate);
         }
     }
-    if (sampling & LD_SAMPLING_OVERRIDE_ENABLED) {
+    if ((sampling & LD_SAMPLING_OVERRIDE_ENABLED)||drawer_live) {
         /* Set pass_blur_rate = -1 in BOTH UnwrapGlassFilter and AcquireGlassBlurTextures
          * (matching abae314f) so DrawHyperMaterial sees rate = -1 before choosing
          * the shared pass_blur cache path. Only use shared cache (rate = 0) for 1x1
@@ -177,7 +185,22 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
         memcpy(&rate_i, rate_ptr, sizeof(rate_i));
         if (!downsample_icon && rate_i >= 0) {
             int32_t live_rate = -1;
-            memcpy(rate_ptr, &live_rate, sizeof(live_rate));
+            int change_rate=1;
+#ifdef LD_ICON_SF_RENDERER_H
+            if(drawer_live){
+                /* FindGlassFilter returns a borrowed member of the current
+                 * DrawHyperMaterial's live input. Restore its rate on return
+                 * instead of permanently changing a retained drawer recipe. */
+                if(!g_ld_gse_draw_kind->drawer_rate_filter){
+                    g_ld_gse_draw_kind->drawer_rate_filter=obj;
+                    g_ld_gse_draw_kind->drawer_saved_rate=rate_i;
+                }else if(g_ld_gse_draw_kind->drawer_rate_filter!=obj){
+                    g_ld_gse_draw_kind->drawer_identity=-1;
+                    change_rate=0;
+                }
+            }
+#endif
+            if(change_rate)memcpy(rate_ptr, &live_rate, sizeof(live_rate));
         } else if (downsample_icon && rate_i < 0) {
             int32_t shared_rate = 0;
             memcpy(rate_ptr, &shared_rate, sizeof(shared_rate));
@@ -290,6 +313,9 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         }
         if (mode != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
             mode != LD_GLASS_ACQUIRE_WS_FADE_ICON &&
+#ifdef LD_ICON_SF_RENDERER_H
+            !ld_prismal_drawer_live_draw() &&
+#endif
             (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
             s0 > 0.0f && s0 < 1.0f) {
             s0 = 1.0f;
@@ -322,7 +348,38 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
     }
 #endif
     g_tls_ws_icon_capture_sample=measuring?&sample:NULL;
+#if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
+    struct ld_drawer_parent_key_tx drawer_tx={0};
+    struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+    int drawer_private=0;
+    if(ld_prismal_drawer_live_draw()&&mode==LD_GLASS_ACQUIRE_NATIVE&&filter&&a5&&w6==0&&
+       (uintptr_t)__builtin_return_address(0)==g_ld_drawer_parent_engine_base+0xc3f2a0u&&
+       draw&&draw->canvas==canvas&&ld_icon_bg_owner_drawer((uintptr_t)filter)&&
+       !ld_preview_owner_get((uintptr_t)filter)){
+        drawer_private=ld_drawer_parent_key_before(canvas,filter,(uintptr_t)a3,(uintptr_t)a4,&drawer_tx);
+        if(!drawer_private)
+            drawer_private=ld_drawer_root_key_before(canvas,filter,(uintptr_t)a3,(uintptr_t)a4,&drawer_tx);
+    }
+#endif
     bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
+#if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
+    /* The original rate is restored even on a capture failure. If a private
+     * cache hit cannot be proven to belong to this mask/frame, discard it
+     * using native Acquire's existing result ownership path. */
+    int drawer_result=drawer_private?ld_drawer_parent_key_after(&drawer_tx,ok,a5):0;
+    if(drawer_result<0)
+        ok=g_orig_acquire_blur(canvas,filter,a2,a3,a4,a5,w6,s0);
+    if(g_home_options.debug_logging&&ld_prismal_drawer_live_draw()){
+        static __thread unsigned proven,fallback,retry;
+        static __thread uint64_t last;
+        proven+=drawer_result>0;fallback+=drawer_result<=0;retry+=drawer_result<0;
+        struct timespec now;
+        if(!clock_gettime(CLOCK_MONOTONIC,&now)){
+            uint64_t ms=(uint64_t)now.tv_sec*1000u+now.tv_nsec/1000000u;
+            if(ms-last>=500u){last=ms;ld_blog("drawer capture batch: proven=%u fallback=%u retry=%u",proven,fallback,retry);proven=fallback=retry=0;}
+        }
+    }
+#endif
     g_tls_ws_icon_capture_sample=previous_sample;
     if(measuring&&clock_gettime(CLOCK_MONOTONIC,&end)==0){
         static __thread struct {unsigned n,exact,live,compose,reflect,failed;uint64_t us,max_us;} batch;

@@ -7,6 +7,7 @@
 #include "preview_owner_sig.h"
 #include "icon_background_owner.h"
 #include "icon_background_owner_sig.h"
+#include "drawer_mask_owner.h"
 static void *g_orig_preview_render_owner __attribute__((used));
 static uintptr_t g_owner_return;
 static uintptr_t g_icon_bg_allapps_page_entry;
@@ -42,6 +43,7 @@ static void ld_icon_bg_attest(const ld_lib_info *lib){
     for(size_t i=0;i<sizeof ld_icon_bg_allapps_sig/sizeof ld_icon_bg_allapps_sig[0];i++)
         if(!ld_preview_diag_body(lib,ld_icon_bg_allapps_sig[i].va,ld_icon_bg_allapps_sig[i].n,ld_icon_bg_allapps_sig[i].sha,NULL)){allapps_ok=0;break;}
     if(allapps_ok)ld_vaddr_to_runtime(lib,0x1843534,&g_icon_bg_allapps_page_entry);
+    (void)ld_drawer_mask_widget_attest(lib);
     ld_blog("icon exterior background owner witness ready (stock creator=%d allapps=%d)",g_icon_bg_creator_ready,g_icon_bg_allapps_page_entry!=0);
 }
 /* 1383 only. Use Flutter's stock creator plumbing to avoid a root Element
@@ -73,7 +75,8 @@ __attribute__((used)) static void ld_icon_bg_route_creator(struct ld_dart_contex
        !ld_icon_bg_enabled()||
        (c->x[30]!=g_icon_bg_creator_mount_lr&&c->x[30]!=g_icon_bg_creator_update_lr))return;
     const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
-    if(ld_icon_bg_creator_needs_stock(&h,c->x[1]))
+    if(ld_icon_bg_creator_needs_stock(&h,c->x[1])||
+       (!__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&ld_drawer_mask_creator_needs_stock(&h,c->x[1])))
         c->reserved=(uintptr_t)ld_icon_bg_creator_stock_body;
 }
 LD_DART_ROUTED_OBSERVER(repl_icon_bg_creator_routed,ld_icon_bg_route_creator)
@@ -97,6 +100,9 @@ __attribute__((naked,used)) static void repl_icon_bg_creator(void){
         "ldur w16, [x16, #-1]\n"
         "ubfx w16, w16, #12, #20\n"
         "mov w17, #0x21dd\n"
+        "cmp w16, w17\n"
+        "b.eq repl_icon_bg_creator_routed\n"
+        "mov w17, #0x2162\n"
         "cmp w16, w17\n"
         "b.eq repl_icon_bg_creator_routed\n"
         "1: adrp x16, g_orig_icon_bg_creator\n"
@@ -151,6 +157,15 @@ static int ld_icon_bg_element_checked(const struct ld_dart_context *c,uintptr_t 
            ld_read_heap(fn+7,&entry,8)&&entry==g_icon_bg_allapps_page_entry)
             p->allapps=ld_icon_bg_allapps_witness(&h,p->branch_element,g_icon_bg_outer_entry,entry);
     }
+    if(ok&&!p->allapps&&g_drawer_mask_builder_entry){
+        uintptr_t fn=0,entry=0;
+        /* The live function loaded by the stock category mask builder
+         * resolves to the independently attested closure entry. */
+        if(ld_read_heap(c->x[27]+0x109508,&fn,8)&&(fn&1)&&
+           ld_read_heap(fn+7,&entry,8)&&entry==g_drawer_mask_builder_entry)
+            p->drawer=ld_icon_bg_drawer_witness(&h,p->branch_element,g_icon_bg_outer_entry,
+                                                entry,ld_drawer_mask_widget_witness);
+    }
     return ok;
 }
 static inline void ld_icon_bg_report(const char *path,int found,const struct ld_icon_bg_probe *p,unsigned nodes){
@@ -178,7 +193,7 @@ static void ld_icon_bg_retained(const struct ld_dart_context *c,uintptr_t elemen
     int before=ld_icon_bg_owner_get(filter);
     if(before<0)return; /* sticky exact conflicting owner */
     struct ld_icon_bg_probe p={0};int match=ld_icon_bg_element_checked(c,glass_el,&p);
-    ld_icon_bg_owner_mark_scope(filter,match,match&&p.allapps);
+    ld_icon_bg_owner_mark_scope(filter,match,ld_icon_bg_probe_scope(&p));
     if((match&&before==0)||(!match&&before==1))ld_icon_bg_report("retained",1,&p,0);
 
 }

@@ -203,7 +203,7 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
             }
         }
         if(match.icon_candidate&&nodes){
-            if(match.icon_match)ld_icon_bg_owner_mark_scope(filter,1,match.icon_probe.allapps);
+            if(match.icon_match)ld_icon_bg_owner_mark_scope(filter,1,ld_icon_bg_probe_scope(&match.icon_probe));
             ld_icon_bg_report(path_hit==3?"nearby":path_hit?"path":nodes==1?"creator":"first material",match.target_found,&match.icon_probe,nodes);
         }
         if(match.folder_match&&id>0&&folder_candidate){

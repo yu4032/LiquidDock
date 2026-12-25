@@ -187,3 +187,79 @@ native fade, so no mask bypass or wallpaper substitution is made. Obtaining
 the correct parent background through that isolation remains a separate
 rendering investigation. The fixes above do not claim to resolve that
 source mismatch or to measure real device FPS.
+
+## Ordinary drawer: sampling parent without removing fade
+
+The stock TopFadeMask builds a ShaderMaskLayer, whose paint saves an
+isolated transparent child before painting icons and applies its mask
+afterward. The ordinary drawer background is independently composed
+(image, color/opacity, and optional blur). Sampling only the child plus
+raw wallpaper is not equivalent to sampling that actual parent. Prefill
+of the masked child was explicitly rejected: for translucent parent B,
+foreground I, and mask m, it adds m*(1-I.a)*(1-B.a)*B relative to stock.
+The mask itself remains unchanged.
+
+The 1383-only implementation proves the exact TopFadeMask builder and
+RenderObject/LayerHandle, tags its fresh native CanvasGradient peer,
+then follows the stock pushShaderMask to the native mask layer. Native
+Paint/SaveLayerEntry/Builder records identify the exact immutable plain
+SaveLayer op (opcode 81, 40 bytes); use actual DisplayList IDs and destructor
+cleanup, not geometric guesses or modified operations. A verified
+dispatcher scopes that exact SaveLayer and its restore.
+
+Only a present-frame root parent is admitted. Native FlipBackdrop resolves
+that parent before the mask child is created; retain its texture only
+while the matching parent/child pass and target remain owned. Existing
+Compose receives the same absolute crop, wallpaper and wallpaper
+transform; only its backdrop texture and origin become the retained
+parent. Thus the native premultiplied parent-over-wallpaper shader is
+used as a sampling path, without painting the background into the mask.
+The private negative cache namespace retains per-icon IDs within the
+verified frame, restores the filter setting and removes its recorded
+keys through native Remove at the next matching root scope. Unknown
+identity, non-root parent, aliasing, unsupported crop/ID or invalid
+result declines without using guessed wallpaper. The folder preview's
+shared builder verification hashes the authorized full post-hook body,
+not an unconditional attestation bypass.
+
+Focused fixtures exercise both native/managed object lifetimes, immutable
+op transfer, deferred delegates, parent pass ownership, cache cleanup,
+invalid scope/geometry and full post-hook digest. Device admission,
+appearance and frame timing still require verification. No native fade
+change or guessed fallback source is introduced.
+
+## Intermittent parent/wallpaper follow-up (CI288 device)
+
+CI288 could admit the first mask of a frame and reject any subsequent
+category mask, reject absent/zero native operation IDs, and allow stock
+pre-Acquire group/stack cache shortcuts. The stock category builder
+creates a TopFadeMask for each category, including those temporarily
+coexistent during a horizontal transition. Its widget remains present
+when the fade ratio is inactive and the native layer is not painted.
+Therefore the icon's drawer identity must be independent of active
+mask state. Add exact owner state 5 (ordinary drawer) obtained only
+through the current validated TopFadeMask builder ancestor; keep
+workstation, ordinary home and conflicting ownership distinct.
+
+For such a drawer draw, live source routing is independent of sampling
+quality: the icon downsample preference selects the native 0.25 scale,
+not wallpaper-only rate-zero cache. Temporarily set live rate during
+the exact native draw, then restore it; honor explicit fixed-wallpaper
+policy. Exact stock pre-Acquire TryGet/Query caller sites decline to
+normal Acquire only for this drawer identity. A private first/retry
+lookup also misses only when its precise native key matches the
+transaction. This ensures invalid cached child content is not accepted
+merely because the cache returned a texture.
+
+Sequential root masks use up to eight separately keyed capture scopes
+per frame, and failed first scopes do not block subsequent siblings;
+only previous-frame keys of the current live ContentContext are removed.
+Absent optional IDs are native key zero, valid within a single immutable
+parent scope; mutable direct-root zero-ID captures always miss. When a
+mask is inactive, exact drawer root draws use a separate private cache
+and attest that native Compose's real root texture was sampled. A native
+empty wallpaper input remains empty (the verified single-source shader
+uses the same crop/offset); no synthetic wallpaper is introduced. Nested
+unproven parents, unavailable/aliased textures and unsupported engine
+regions still decline safely. Low-rate outcome counters distinguish
+valid captures, fallback and native retries without affecting rendering.
