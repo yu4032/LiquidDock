@@ -445,13 +445,11 @@ static void test_exact_icon_owner_sampling(void) {
  * the native opacity with 1 or switch to a wallpaper-only cache. */
 static float ws_observed_alpha;
 static int ws_observed_mode;
-static uint64_t ws_observed_sampling;
 static bool ws_sampling_acquire(void *canvas,void *filter,void *a2,void *a3,
                                 void *a4,void *a5,int w6,float alpha) {
     (void)canvas;(void)filter;(void)a2;(void)a3;(void)a4;(void)a5;(void)w6;
     ws_observed_alpha=alpha;
     ws_observed_mode=g_tls_in_glass_acquire;
-    ws_observed_sampling=ld_glass_sampling_current();
     return true;
 }
 static void test_ws_fade_preserves_alpha(void) {
@@ -461,7 +459,6 @@ static void test_ws_fade_preserves_alpha(void) {
     g_home_options.glass_enabled=1;g_home_options.glass_icons=1;
     g_ws_is_laptop_mode=1;
     g_ld_ws_icon_fade_sampling_ready=1;
-    g_prismal_motion_downsample=1;
     ld_glass_sampling_publish(1,0,1.0);
     struct ld_gse_draw_kind draw={.kind=LD_GLASS_KIND_SMALL_ICON,.known=1,.opacity_known=1,.effective_opacity=0.4f};
     draw.canvas=&draw;g_ld_gse_draw_kind=&draw;g_ld_gse_tls_kind=draw.kind;g_ld_gse_tls_kind_known=1;
@@ -474,7 +471,6 @@ static void test_ws_fade_preserves_alpha(void) {
     assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
     assert(ws_observed_alpha==0.4f);
     assert(ws_observed_mode==LD_GLASS_ACQUIRE_WS_FADE_ICON);
-    assert(ws_observed_sampling&LD_SAMPLING_MOTION_CAPTURE_ENABLED);
     assert(get_sampling_rate(sampling_other)==-1);
     assert(ld_acquire_blur_hook(NULL,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
     assert(ws_observed_mode==LD_GLASS_ACQUIRE_NATIVE);
@@ -482,13 +478,9 @@ static void test_ws_fade_preserves_alpha(void) {
     draw.effective_opacity=1.f;
     assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,1.f));
     assert(ws_observed_mode==LD_GLASS_ACQUIRE_NATIVE);
-    assert(!(ws_observed_sampling&LD_SAMPLING_MOTION_CAPTURE_ENABLED));
     draw.effective_opacity=0.4f;
-    g_prismal_motion_downsample=0;
     assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));
     assert(ws_observed_alpha==0.4f&&ws_observed_mode==LD_GLASS_ACQUIRE_WS_FADE_ICON);
-    assert(!(ws_observed_sampling&LD_SAMPLING_MOTION_CAPTURE_ENABLED));
-    g_prismal_motion_downsample=1;
     /* Shared background remains an explicit independent setting. */
     ld_glass_sampling_publish(1,1,1.0);
     assert(ld_acquire_blur_hook(&draw,sampling_other,NULL,NULL,NULL,NULL,0,0.4f));

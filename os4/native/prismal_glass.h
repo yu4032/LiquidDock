@@ -118,6 +118,7 @@ static const uint32_t ld_pg_pat_set_scissor[8] = {
 static volatile int g_prismal_glass_active __attribute__((used));
 static volatile int g_soft_glass_se_active __attribute__((used));
 static volatile int g_soft_glass_corner_active __attribute__((used));
+static volatile int g_prismal_motion_downsample __attribute__((used)) = 1;
 static volatile int g_prismal_icon_fixed_wallpaper __attribute__((used));
 
 typedef struct {
@@ -1218,20 +1219,14 @@ static int ld_compose_should_upscale(void)
  * (Acquire s0, MakeBlur s1) are not this spatial multiplier. */
 __attribute__((used)) static float ld_compose_sampling_scale(float vendor)
 {
+    if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->compose;
     if (!ld_compose_should_upscale()) return vendor;
     /* Verified Acquire callsite supplies native 0.25. Keep the old
      * full-resolution override for any different vendor Compose path. */
     if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
         vendor != 0.25f) return 1.0f;
-    uint64_t sampling=ld_glass_sampling_current();
-    float target=ld_glass_sampling_target(sampling);
-    /* Keep live composition and full steady-state quality. The existing
-     * motion-quality opt-in permits half-resolution during an actual fade. */
-    if(g_tls_in_glass_acquire==LD_GLASS_ACQUIRE_WS_FADE_ICON &&
-       (sampling&LD_SAMPLING_MOTION_CAPTURE_ENABLED) && target>0.5f)
-        target=0.5f;
-    return target;
+    return ld_glass_sampling_target(ld_glass_sampling_current());
 }
 
 /* Remember a native wallpaper input, but only an explicitly identified live
@@ -1334,6 +1329,7 @@ static void repl_make_reflect_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
     }
+    if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->reflect;
     g_orig_make_reflect_blur(sret, ctx, src_tex, out_opt, cmd_buf, blur, scale);
 }
 

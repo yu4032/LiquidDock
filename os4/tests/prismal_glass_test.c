@@ -226,21 +226,6 @@ static void test_icon_sampling_quality(void) {
     assert(ld_compose_sampling_scale(0.625f) == 1.f); /* unverified vendor path keeps prior override */
     g_prismal_glass_active = 0;
     assert(ld_compose_sampling_scale(0.25f) == 1.f); /* partial renderer install retains legacy policy */
-    /* The existing motion preference affects only a verified fade's live
-     * composition resolution. It never rewrites the published quality. */
-    g_prismal_glass_active=1;
-    g_tls_in_glass_acquire=LD_GLASS_ACQUIRE_WS_FADE_ICON;
-    g_tls_glass_sampling_policy=ld_glass_sampling_pack(1,0,1.0)|LD_SAMPLING_MOTION_CAPTURE_ENABLED;
-    assert(ld_compose_sampling_scale(0.25f)==0.5f);
-    assert(ld_glass_sampling_target(ld_glass_sampling_current())==1.0f);
-    g_tls_glass_sampling_policy=ld_glass_sampling_pack(1,0,0.25)|LD_SAMPLING_MOTION_CAPTURE_ENABLED;
-    assert(ld_compose_sampling_scale(0.25f)==0.25f);
-    g_tls_glass_sampling_policy=ld_glass_sampling_pack(1,0,1.0);
-    assert(ld_compose_sampling_scale(0.25f)==1.0f);
-    g_tls_in_glass_acquire=LD_GLASS_ACQUIRE_NATIVE;
-    g_tls_glass_sampling_policy|=LD_SAMPLING_MOTION_CAPTURE_ENABLED;
-    assert(ld_compose_sampling_scale(0.25f)==1.0f);
-    g_prismal_glass_active=0;
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
     ld_glass_sampling_publish(0, 1, 1.0);
 }

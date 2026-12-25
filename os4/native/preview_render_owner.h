@@ -39,6 +39,99 @@ static void ld_icon_bg_attest(const ld_lib_info *lib){
         }
     ld_blog("icon exterior background owner witness ready (stock creator=%d)",g_icon_bg_creator_ready);
 }
+/* 1383 only. Use Flutter's stock creator plumbing to avoid a root Element
+ * DFS for every newly materialized backdrop. Route the register-only helper
+ * through its existing allocation and managed store, not a native ref table.
+ * The paint guard's one-word change enables only the existing copy in
+ * RenderBackdropFilter.paint. No isolate-wide tracing is enabled. */
+static int g_icon_bg_direct_creator_ready __attribute__((used));
+static void *g_orig_icon_bg_creator __attribute__((used));
+static uintptr_t g_icon_bg_creator_resume __attribute__((used));
+static uintptr_t g_icon_bg_creator_mount_lr,g_icon_bg_creator_update_lr;
+#if defined(__aarch64__)
+__attribute__((naked,used)) static void ld_icon_bg_creator_stock_body(void){
+    __asm__ volatile(
+        "stp x29, x30, [x15, #-16]!\n"
+        "mov x29, x15\n"
+        "sub x15, x15, #16\n"
+        "mov x2, x1\n"
+        "stur x1, [x29, #-8]\n"
+        "adrp x16, g_icon_bg_creator_resume\n"
+        "ldr x16, [x16, :lo12:g_icon_bg_creator_resume]\n"
+        "br x16\n");
+}
+__attribute__((used)) static void ld_icon_bg_route_creator(struct ld_dart_context *c){
+    c->reserved=(uintptr_t)g_orig_icon_bg_creator;
+    if(!__atomic_load_n(&g_icon_bg_direct_creator_ready,__ATOMIC_ACQUIRE)||
+       !ld_icon_bg_enabled()||!__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)||
+       (c->x[30]!=g_icon_bg_creator_mount_lr&&c->x[30]!=g_icon_bg_creator_update_lr))return;
+    const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
+    if(ld_icon_bg_creator_needs_stock(&h,c->x[1]))
+        c->reserved=(uintptr_t)ld_icon_bg_creator_stock_body;
+}
+LD_DART_ROUTED_OBSERVER(repl_icon_bg_creator_routed,ld_icon_bg_route_creator)
+/* Most RenderObjectElements are unrelated: no C bridge, no checked-heap
+ * syscalls and no allocation for them. x16/x17 are scratch at this exact
+ * Dart function entry; x1 is the stock live Element argument. */
+__attribute__((naked,used)) static void repl_icon_bg_creator(void){
+    __asm__ volatile(
+        "adrp x16, g_icon_bg_direct_creator_ready\n"
+        "add x16, x16, :lo12:g_icon_bg_direct_creator_ready\n"
+        "ldar w16, [x16]\n"
+        "cbz w16, 1f\n"
+        "adrp x16, g_ws_is_laptop_mode\n"
+        "add x16, x16, :lo12:g_ws_is_laptop_mode\n"
+        "ldar w16, [x16]\n"
+        "cbz w16, 1f\n"
+        "tbz w1, #0, 1f\n"
+        "cmp w1, w22\n"
+        "b.eq 1f\n"
+        "ldur w16, [x1, #0x17]\n"
+        "tbz w16, #0, 1f\n"
+        "cmp w16, w22\n"
+        "b.eq 1f\n"
+        "add x16, x16, x28, lsl #32\n"
+        "ldur w16, [x16, #-1]\n"
+        "ubfx w16, w16, #12, #20\n"
+        "mov w17, #0x21dd\n"
+        "cmp w16, w17\n"
+        "b.eq repl_icon_bg_creator_routed\n"
+        "1: adrp x16, g_orig_icon_bg_creator\n"
+        "ldr x16, [x16, :lo12:g_orig_icon_bg_creator]\n"
+        "br x16\n");
+}
+static void ld_icon_bg_direct_creator_install(const struct native_api *api,const ld_lib_info *lib){
+    static int attempted;
+    if(attempted||!g_icon_bg_creator_ready||!ld_icon_bg_enabled())return;
+    attempted=1;
+    for(size_t i=0;i<sizeof ld_icon_bg_creator_route_sig/sizeof ld_icon_bg_creator_route_sig[0];i++)
+        if(!ld_preview_diag_body(lib,ld_icon_bg_creator_route_sig[i].va,ld_icon_bg_creator_route_sig[i].n,ld_icon_bg_creator_route_sig[i].sha,NULL)){
+            ld_blog("icon direct creator disabled: caller ABI mismatch");return;
+        }
+    uintptr_t entry=0,guard=0;
+    if(!ld_vaddr_to_runtime(lib,0x131147c,&entry)||
+       !ld_vaddr_to_runtime(lib,0x131149c,&g_icon_bg_creator_resume)||
+       !ld_vaddr_to_runtime(lib,0x13170e0,&g_icon_bg_creator_mount_lr)||
+       !ld_vaddr_to_runtime(lib,0x13113c4,&g_icon_bg_creator_update_lr)||
+       !ld_vaddr_to_runtime(lib,0x125426c,&guard)||
+       !ld_hook_site_safe(entry,"icon direct creator")||
+       !ld_pin_code_pages_soft(entry,16))return;
+    if(api->hook((void*)entry,(void*)repl_icon_bg_creator,&g_orig_icon_bg_creator)!=0||!g_orig_icon_bg_creator){
+        ld_blog("icon direct creator disabled: helper hook failed");return;
+    }
+    /* Stock paint copies RenderObject.debugCreator to Layer.debugCreator
+     * with its original GC write barrier. Only skip its trace-enable test;
+     * unrelated BackdropFilters keep their native null creator. */
+    int rc=ld_patch_text_word(guard,0x37200320u,0xd503201fu);
+    if(rc==0){
+        __atomic_store_n(&g_icon_bg_direct_creator_ready,1,__ATOMIC_RELEASE);
+        ld_pin_code_pages_soft(guard,4);
+    }
+    ld_blog("icon direct creator ready=%d guard_rc=%d",g_icon_bg_direct_creator_ready,rc);
+}
+#else
+static inline void ld_icon_bg_direct_creator_install(const struct native_api *api,const ld_lib_info *lib){(void)api;(void)lib;}
+#endif
 static inline int ld_icon_bg_direct_verified(void){
     uint32_t a[9],b[9];
     if(!__atomic_load_n(&g_icon_glass_container_patched,__ATOMIC_ACQUIRE)||!g_icon_bg_patch_a||!g_icon_bg_patch_b||

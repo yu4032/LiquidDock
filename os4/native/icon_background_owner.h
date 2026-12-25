@@ -7,6 +7,29 @@
 static uintptr_t g_icon_bg_entry __attribute__((unused)),g_icon_bg_outer_entry __attribute__((unused));
 static uintptr_t g_icon_bg_patch_a __attribute__((unused)),g_icon_bg_patch_b __attribute__((unused));
 static int g_icon_bg_creator_ready __attribute__((unused));
+/* Exact stock RenderObjectElement/RenderBackdropFilter/DebugCreator ABI.
+ * No pointers are retained by LiquidDock; the VM owns both DebugCreator
+ * references and executes its existing allocation/write barriers. */
+static inline int ld_icon_bg_creator_needs_stock(const struct ld_preview_heap *h,uintptr_t element){
+    uintptr_t w=ld_preview_source_ref(h,element,0x17);
+    uintptr_t r=ld_preview_source_ref(h,element,0x3b);
+    if(ld_preview_source_cid(h,w)!=0x21ddu||ld_preview_source_cid(h,r)!=0x17fau)return 0;
+    uintptr_t creator=ld_preview_source_ref(h,r,0x17);
+    return ld_preview_source_cid(h,creator)!=0x15e0u||ld_preview_source_ref(h,creator,7)!=element;
+}
+static inline uintptr_t ld_icon_bg_creator_element(const struct ld_preview_heap *h,uintptr_t layer,uintptr_t recipe){
+    if(ld_preview_source_cid(h,layer)!=0x170du||ld_preview_source_cid(h,recipe)!=0x27bfu||
+       ld_preview_source_ref(h,layer,0x4f)!=recipe)return 0;
+    uintptr_t creator=ld_preview_source_ref(h,layer,0x3f);
+    if(ld_preview_source_cid(h,creator)!=0x15e0u)return 0;
+    uintptr_t element=ld_preview_source_ref(h,creator,7);
+    if(ld_preview_source_cid(h,ld_preview_source_ref(h,element,0x17))!=0x21ddu)return 0;
+    uintptr_t r=ld_preview_source_ref(h,element,0x3b);
+    if(ld_preview_source_cid(h,r)!=0x17fau||ld_preview_source_ref(h,r,0x17)!=creator||
+       ld_preview_source_ref(h,r,0x6f)!=recipe||
+       ld_preview_source_ref(h,ld_preview_source_ref(h,r,0x33),0xb)!=layer)return 0;
+    return element;
+}
 enum ld_icon_bg_stage {LD_ICON_BG_STATE=1,LD_ICON_BG_DIRECT_NOT_VERIFIED,LD_ICON_BG_BUILDER,LD_ICON_BG_CLIP,
     LD_ICON_BG_ANCESTORS,LD_ICON_BG_STACK,LD_ICON_BG_OK};
 struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];};

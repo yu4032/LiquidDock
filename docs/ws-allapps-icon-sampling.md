@@ -27,7 +27,7 @@ before the capture. On 1383:
   ComposeTextures at 0xc46ed4/0xc46ef4. The existing Compose hook verifies
   the dimension calculation and implements the stationary-quality setting.
 
-## Scope and policy
+## Scope and policy (superseded CI282 experiment)
 
 For an exact ordinary icon draw in workstation mode on the attested engine,
 use the *current* draw's native partial opacity as the fade witness. With
@@ -45,7 +45,7 @@ reduces Compose pixel work (at a 1.0 stationary multiplier, nominally
 75% during qualifying fades) but does not remove every per-icon EndPass.
 It cannot accelerate a wholly opaque motion by the fade witness alone.
 
-## Validation
+## Validation (CI282 experiment)
 
 Run Linux host tests and the optimized CI build. On the same 120 Hz
 device, repeat identical enter/exit sequences with icon glass on and
@@ -53,3 +53,43 @@ motion-quality enabled. Confirm the low-rate `ws icon fade sampling`
 witness, compare GPU completion tails and buffer waits, and inspect both
 transition directions, resting glass, and unrelated ordinary desktop
 draws. Do not count an unchanged or absent fade witness as visual success.
+
+## CI282 follow-up: measured UI bottleneck
+
+CI282 device logs show the partial-opacity witness active, but enter/exit
+and page swipes still drop frames. Six consecutive initial-owner misses
+at 93160.305–93160.321 each visit the same 6000 nodes, with 25 unsupported
+visitors and 3860 checked reads per scan. Recorded walk times sum to
+19.670 ms; this is already over two 120 Hz frame budgets, before rendering.
+The scan cannot identify newly materialized AllApps backdrops past the
+bounded tree prefix.
+
+On the exact 1383 AOT, RenderObjectElement.mount and .update call
+_updateRenderObjectCreatorForTrace with a live renderElement (LR 13170e0
+and 13113c4). The stock helper allocates a DebugCreator at 13114b8,
+stores the Element at +7, and stores it into RenderObject +17 with the
+existing GC write barrier. RenderBackdropFilter.paint copies the value
+to BackdropFilterLayer +3f at 1254298, again using the stock write barrier.
+The two trace guards normally prevent this metadata from being populated.
+
+Selectively route only workstation BackdropFilter elements through the
+stock helper body, reusing an already-current creator. Enable the stock
+paint copy (one attested guard word), without enabling global tracing or
+retaining native pointers to Dart objects. Both renderer and layer have
+the normal Flutter-managed creator lifetime; unmount invalidates the
+element's widget/render references. On lookup verify exact creator CID,
+current Element.widget and RenderObject CIDs, layer handle and recipe,
+and then run the pre-existing full owner ancestry witness. No raw native
+reference is kept after the callback. An unavailable or stale creator
+still uses the original checked fallback, never a guessed owner.
+
+The unsuccessful half-resolution trial is withdrawn; native opacity
+preservation is retained. Sampling quality and backdrop source are
+otherwise unchanged. The new owner batch diagnostics distinguish
+direct lookups and full walks even during subsequent AllApps paging.
+This fixes the observed repeated UI traversal by avoiding it on the
+attested direct path. It does not claim that GPU EndPass/Compose cost
+has vanished: real-device validation must compare both actual direct
+lookup admission and frame timing for enter/exit and page swipes.
+
+The `ws icon acquire batch` diagnostic additionally reports the actual native live-rate draws, Compose and reflect calls, and synchronous Acquire wall time, at most twice per second on the rendering thread. It measures CPU-side capture work, not GPU execution or FPS; compare against the existing atrace GPU completion and buffer-release intervals.

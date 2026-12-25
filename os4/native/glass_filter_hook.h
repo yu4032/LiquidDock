@@ -245,8 +245,6 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         unsigned n = __atomic_fetch_add(&calls, 1u, __ATOMIC_RELAXED);
         float orig_s0 = s0;
         if (mode==LD_GLASS_ACQUIRE_WS_FADE_ICON) {
-            if (__atomic_load_n(&g_prismal_motion_downsample,__ATOMIC_ACQUIRE))
-                sampling |= LD_SAMPLING_MOTION_CAPTURE_ENABLED;
             if (g_home_options.debug_logging) {
                 /* Time is only a debug-log throttle, never a rendering
                  * decision. Keep later transitions observable after startup. */
@@ -256,9 +254,8 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
                     int64_t ns=(int64_t)now.tv_sec*1000000000LL+now.tv_nsec;
                     if (!last_report_ns || ns-last_report_ns>=500000000LL) {
                         last_report_ns=ns;
-                        ld_blog("ws icon fade sampling: opacity=%.3f native_alpha=%.3f motion=%d",
-                            (double)g_ld_gse_draw_kind->effective_opacity,(double)s0,
-                            !!(sampling&LD_SAMPLING_MOTION_CAPTURE_ENABLED));
+                        ld_blog("ws icon native fade: opacity=%.3f native_alpha=%.3f",
+                            (double)g_ld_gse_draw_kind->effective_opacity,(double)s0);
                     }
                 }
             }
@@ -277,7 +274,43 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
     uint64_t prev_sampling = g_tls_glass_sampling_policy;
     g_tls_in_glass_acquire = mode;
     g_tls_glass_sampling_policy = sampling;
+    /* Separate synchronous native capture work from the Element walk and
+     * GPU completion interval. Count actual Compose/reflect calls, rather
+     * than assuming a negative rate always misses the engine cache. */
+    struct ld_ws_icon_capture_sample sample={0};
+    struct ld_ws_icon_capture_sample *previous_sample=g_tls_ws_icon_capture_sample;
+    int measuring=0,exact_owner=0,live=0;
+    struct timespec begin={0},end={0};
+#ifdef LD_GSE_ICON_IDENTITY
+    if(g_home_options.debug_logging&&filter&&
+       __atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+       g_ld_gse_draw_kind&&g_ld_gse_draw_kind->kind==LD_GLASS_KIND_SMALL_ICON){
+        uintptr_t vt=0;memcpy(&vt,filter,sizeof vt);
+        if(vt&&vt==__atomic_load_n(&g_glass_vt_expect,__ATOMIC_ACQUIRE)){
+            int32_t rate=0;memcpy(&rate,(const uint8_t*)filter+0x34u,sizeof rate);
+            live=rate<0;exact_owner=g_ld_gse_draw_kind->icon_identity==1;
+            measuring=clock_gettime(CLOCK_MONOTONIC,&begin)==0;
+        }
+    }
+#endif
+    g_tls_ws_icon_capture_sample=measuring?&sample:NULL;
     bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
+    g_tls_ws_icon_capture_sample=previous_sample;
+    if(measuring&&clock_gettime(CLOCK_MONOTONIC,&end)==0){
+        static __thread struct {unsigned n,exact,live,compose,reflect,failed;uint64_t us,max_us;} batch;
+        static __thread uint64_t report_ms;
+        uint64_t ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000u+end.tv_nsec-begin.tv_nsec;
+        uint64_t us=ns/1000u,now_ms=(uint64_t)end.tv_sec*1000u+end.tv_nsec/1000000u;
+        ++batch.n;batch.exact+=exact_owner;batch.live+=live;batch.failed+=!ok;
+        batch.compose+=sample.compose;batch.reflect+=sample.reflect;
+        batch.us+=us;if(us>batch.max_us)batch.max_us=us;
+        if(now_ms-report_ms>=500u){
+            ld_blog("ws icon acquire batch: n=%u exact=%u live=%u compose=%u reflect=%u failed=%u cpu_us=%llu max_us=%llu",
+                batch.n,batch.exact,batch.live,batch.compose,batch.reflect,batch.failed,
+                (unsigned long long)batch.us,(unsigned long long)batch.max_us);
+            memset(&batch,0,sizeof batch);report_ms=now_ms;
+        }
+    }
     g_tls_glass_sampling_policy = prev_sampling;
     g_tls_in_glass_acquire = prev_acq;
     return ok;

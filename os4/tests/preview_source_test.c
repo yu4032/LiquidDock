@@ -101,8 +101,36 @@ static void test_icon_background_owner(void){
     assert(!ld_icon_bg_size_candidate(370,370,166));assert(ld_icon_bg_size_candidate(370,370,0));
 }
 
+/* Stock DebugCreator attaches to the actual current BackdropFilter render
+ * object, not its recipe or a retained native address. A current matching
+ * creator can be reused without another Dart allocation. */
+static void test_direct_creator(void){
+    memset(mem,0,sizeof mem);
+    const struct ld_preview_heap h={BASE,OBJ(32),rd,7,0xf,0x1f,0x27};
+    uintptr_t e=OBJ(100),w=OBJ(300),r=OBJ(500),creator=OBJ(700),other=OBJ(900),
+        layer=OBJ(1100),handle=OBJ(1300),recipe=OBJ(1500);
+    cid(w,0x21dd);cid(r,0x17fa);cid(creator,0x15e0);cid(layer,0x170d);cid(recipe,0x27bf);
+    ref(e+0x17,w);ref(e+0x3b,r);
+    assert(ld_icon_bg_creator_needs_stock(&h,e));
+    ref(r+0x17,creator);ref(creator+7,e);
+    assert(!ld_icon_bg_creator_needs_stock(&h,e));
+    ref(creator+7,other);
+    assert(ld_icon_bg_creator_needs_stock(&h,e));
+    cid(w,0x21d9);assert(!ld_icon_bg_creator_needs_stock(&h,e));cid(w,0x21dd);
+    cid(r,0x17f8);assert(!ld_icon_bg_creator_needs_stock(&h,e));cid(r,0x17fa);
+    ref(layer+0x3f,creator);ref(creator+7,e);
+    ref(r+0x33,handle);ref(handle+0xb,layer);ref(r+0x6f,recipe);ref(layer+0x4f,recipe);
+    assert(ld_icon_bg_creator_element(&h,layer,recipe)==e);
+    ref(r+0x17,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe));ref(r+0x17,creator);
+    ref(r+0x6f,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe));ref(r+0x6f,recipe);
+    ref(handle+0xb,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe));ref(handle+0xb,layer);
+    ref(creator+7,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe));ref(creator+7,e);
+    ref(e+0x17,h.null_obj);assert(!ld_icon_bg_creator_element(&h,layer,recipe)); /* unmounted */
+}
+
 int main(void){
     test_icon_background_owner();
+    test_direct_creator();
     const struct ld_preview_heap h={BASE,OBJ(32),rd,7,0xf,0x1f,0x27};
     uintptr_t ctrl=OBJ(256),model=OBJ(768),strat=OBJ(1024),rx=OBJ(1536),list=OBJ(1792),geo=OBJ(2048),copy=OBJ(2304);
     ref(ctrl+0x83,model);w64(model+7,12);w64(model+0x1f,4);w64(model+0x27,2);
