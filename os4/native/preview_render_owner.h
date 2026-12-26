@@ -153,7 +153,6 @@ static void ld_icon_bg_direct_creator_install(const struct native_api *api,const
     int rc=ld_patch_text_word(guard,0x37200320u,0xd503201fu);
     if(rc==0){
         __atomic_store_n(&g_icon_bg_direct_creator_ready,1,__ATOMIC_RELEASE);
-        ld_pin_code_pages_soft(guard,4);
     }
     ld_blog("icon direct creator ready=%d guard_rc=%d",g_icon_bg_direct_creator_ready,rc);
 }

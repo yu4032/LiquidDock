@@ -64,7 +64,8 @@ static int ld_patch_text_word(uintptr_t address, uint32_t expected, uint32_t val
     } else {
         *(volatile uint32_t *)address = value;
         __builtin___clear_cache((char *)address, (char *)(address + 4));
-        ld_record_hook_site_words(address, 1u);
+        int pin_rc = ld_pin_code_pages_status(address, sizeof(uint32_t));
+        ld_record_hook_site_full(address, &expected, 1u, ld_pin_status_to_site_state(pin_rc));
     }
     if (mprotect((void *)page_start, span, PROT_READ | PROT_EXEC) != 0 && rc == 0)
         rc = -errno;

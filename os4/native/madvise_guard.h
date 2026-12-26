@@ -12,6 +12,7 @@ static void ld_widget_inventory_reset_once(void)
 }
 
 static int (*g_orig_madvise)(void *addr, size_t length, int advice) = NULL;
+static int (*g_orig_posix_madvise)(void *addr, size_t length, int advice) = NULL;
 static uint64_t g_madvise_guard_hits = 0;
 
 #ifndef MADV_FREE
@@ -23,6 +24,61 @@ static uint64_t g_madvise_guard_hits = 0;
 #ifndef MADV_PAGEOUT
 #define MADV_PAGEOUT 21
 #endif
+#ifndef POSIX_MADV_DONTNEED
+#define POSIX_MADV_DONTNEED 4
+#endif
+
+static int ld_madvise_filter_protected(void *addr, size_t length, int advice,
+                                       int (*orig_fn)(void *, size_t, int),
+                                       int is_posix)
+{
+    static uintptr_t cached_page = 0;
+    uintptr_t page = __atomic_load_n(&cached_page, __ATOMIC_RELAXED);
+    if (!page) {
+        long raw = sysconf(_SC_PAGESIZE);
+        page = (raw > 0 && (raw & (raw - 1)) == 0) ? (uintptr_t)raw : 4096u;
+        __atomic_store_n(&cached_page, page, __ATOMIC_RELAXED);
+    }
+    uintptr_t mask = ~(page - 1u);
+    uintptr_t raw_start = (uintptr_t)addr;
+    if (raw_start > UINTPTR_MAX - length - page) {
+        return orig_fn(addr, length, advice);
+    }
+    uintptr_t start = raw_start & mask;
+    uintptr_t end = (raw_start + length + page - 1u) & mask;
+    if (end <= start || !ld_range_has_protected_page_lockfree(start, end, mask)) {
+        return orig_fn(addr, length, advice);
+    }
+
+    size_t skipped = 0;
+    int rc = 0;
+    uintptr_t run_start = 0;
+    for (uintptr_t cur = start; cur < end; cur += page) {
+        if (ld_is_page_protected_lockfree(cur, mask)) {
+            if (run_start) {
+                int r = orig_fn((void *)run_start, cur - run_start, advice);
+                if (r != 0) rc = r;
+                run_start = 0;
+            }
+            skipped++;
+        } else if (!run_start) {
+            run_start = cur;
+        }
+    }
+    if (run_start) {
+        int r = orig_fn((void *)run_start, end - run_start, advice);
+        if (r != 0) rc = r;
+    }
+    if (skipped > 0) {
+        __atomic_store_n(&g_ld_reheal_hint, 1u, __ATOMIC_RELEASE);
+        uint64_t hit = __atomic_add_fetch(&g_madvise_guard_hits, 1u, __ATOMIC_RELAXED);
+        if (hit <= 16 || (hit & (hit - 1u)) == 0) {
+            ld_blog("OS4 %smadvise guard #%llu: skipped %zu protected page(s) advice=%d range=%p+0x%zx",
+                    is_posix ? "posix_" : "", (unsigned long long)hit, skipped, advice, addr, length);
+        }
+    }
+    return rc;
+}
 
 static int repl_madvise(void *addr, size_t length, int advice)
 {
@@ -38,70 +94,55 @@ static int repl_madvise(void *addr, size_t length, int advice)
     if (!is_reclaim || length == 0 || !addr) {
         return g_orig_madvise(addr, length, advice);
     }
-    static uintptr_t cached_page = 0;
-    uintptr_t page = __atomic_load_n(&cached_page, __ATOMIC_RELAXED);
-    if (!page) {
-        long raw = sysconf(_SC_PAGESIZE);
-        page = (raw > 0 && (raw & (raw - 1)) == 0) ? (uintptr_t)raw : 4096u;
-        __atomic_store_n(&cached_page, page, __ATOMIC_RELAXED);
-    }
-    uintptr_t mask = ~(page - 1u);
-    uintptr_t raw_start = (uintptr_t)addr;
-    if (raw_start > UINTPTR_MAX - length - page) {
-        return g_orig_madvise(addr, length, advice);
-    }
-    uintptr_t start = raw_start & mask;
-    uintptr_t end = (raw_start + length + page - 1u) & mask;
-    if (end <= start || !ld_range_has_protected_page_lockfree(start, end, mask)) {
-        return g_orig_madvise(addr, length, advice);
-    }
+    return ld_madvise_filter_protected(addr, length, advice, g_orig_madvise, 0);
+}
 
-    size_t skipped = 0;
-    int rc = 0;
-    uintptr_t run_start = 0;
-    for (uintptr_t cur = start; cur < end; cur += page) {
-        if (ld_is_page_protected_lockfree(cur, mask)) {
-            if (run_start) {
-                int r = g_orig_madvise((void *)run_start, cur - run_start, advice);
-                if (r != 0) rc = r;
-                run_start = 0;
-            }
-            skipped++;
-        } else if (!run_start) {
-            run_start = cur;
-        }
+static int repl_posix_madvise(void *addr, size_t length, int advice)
+{
+    if (!g_orig_posix_madvise) return 0;
+    if (advice != POSIX_MADV_DONTNEED || length == 0 || !addr) {
+        return g_orig_posix_madvise(addr, length, advice);
     }
-    if (run_start) {
-        int r = g_orig_madvise((void *)run_start, end - run_start, advice);
-        if (r != 0) rc = r;
-    }
-    if (skipped > 0) {
-        uint64_t hit = __atomic_add_fetch(&g_madvise_guard_hits, 1u, __ATOMIC_RELAXED);
-        if (hit <= 16 || (hit & (hit - 1u)) == 0) {
-            ld_blog("OS4 madvise guard #%llu: skipped %zu protected page(s) advice=%d range=%p+0x%zx",
-                    (unsigned long long)hit, skipped, advice, addr, length);
-        }
-    }
-    return rc;
+    return ld_madvise_filter_protected(addr, length, advice, g_orig_posix_madvise, 1);
 }
 
 static void ld_madvise_guard_install(const struct native_api *api)
 {
-    if (!api || !api->hook || g_orig_madvise) return;
-    void *sym = dlsym(RTLD_DEFAULT, "madvise");
-    if (!sym) {
-        void *libc = dlopen("libc.so", RTLD_NOLOAD);
-        if (libc) sym = dlsym(libc, "madvise");
+    if (!api || !api->hook) return;
+    void *libc = NULL;
+    if (!g_orig_madvise) {
+        void *sym = dlsym(RTLD_DEFAULT, "madvise");
+        if (!sym) {
+            libc = dlopen("libc.so", RTLD_NOLOAD);
+            if (libc) sym = dlsym(libc, "madvise");
+        }
+        if (!sym || !executable_range((uintptr_t)sym, 16)) {
+            ld_blog("OS4 madvise guard unavailable sym=%p", sym);
+        } else {
+            int rc = api->hook(sym, (void *)repl_madvise, (void **)&g_orig_madvise);
+            if (rc == 0 && g_orig_madvise) {
+                pin_installed_hook((uintptr_t)sym);
+            }
+            ld_blog("OS4 madvise guard installed sym=%p rc=%d orig=%p", sym, rc, (void *)g_orig_madvise);
+        }
     }
-    if (!sym || !executable_range((uintptr_t)sym, 16)) {
-        ld_blog("OS4 madvise guard unavailable sym=%p", sym);
-        return;
+    if (!g_orig_posix_madvise) {
+        void *psym = dlsym(RTLD_DEFAULT, "posix_madvise");
+        if (!psym) {
+            if (!libc) libc = dlopen("libc.so", RTLD_NOLOAD);
+            if (libc) psym = dlsym(libc, "posix_madvise");
+        }
+        if (!psym || !executable_range((uintptr_t)psym, 16)) {
+            ld_blog("OS4 posix_madvise guard unavailable sym=%p", psym);
+        } else {
+            int rc = api->hook(psym, (void *)repl_posix_madvise, (void **)&g_orig_posix_madvise);
+            if (rc == 0 && g_orig_posix_madvise) {
+                pin_installed_hook((uintptr_t)psym);
+            }
+            ld_blog("OS4 posix_madvise guard installed sym=%p rc=%d orig=%p",
+                    psym, rc, (void *)g_orig_posix_madvise);
+        }
     }
-    int rc = api->hook(sym, (void *)repl_madvise, (void **)&g_orig_madvise);
-    if (rc == 0 && g_orig_madvise) {
-        pin_installed_hook((uintptr_t)sym);
-    }
-    ld_blog("OS4 madvise guard installed sym=%p rc=%d orig=%p", sym, rc, (void *)g_orig_madvise);
 }
 
 static int (*g_real_hook)(void *target, void *replace, void **original) = NULL;
@@ -110,10 +151,18 @@ static struct native_api g_guarded_api;
 static int ld_guarded_hook(void *target, void *replace, void **original)
 {
     if (!g_real_hook) return -1;
+    uint32_t orig_w[4] = {0, 0, 0, 0};
+    int have_orig = 0;
+    if (target && !(((uintptr_t)target) & 3u) && executable_range((uintptr_t)target, 16u)) {
+        const uint32_t *p = (const uint32_t *)target;
+        for (size_t k = 0; k < 4u; ++k) orig_w[k] = p[k];
+        have_orig = 1;
+    }
     int rc = g_real_hook(target, replace, original);
     if (rc == 0 && target) {
-        ld_record_hook_site((uintptr_t)target);
-        ld_pin_code_pages_soft((uintptr_t)target, 16u);
+        int pin_rc = ld_pin_code_pages_status((uintptr_t)target, 16u);
+        ld_record_hook_site_full((uintptr_t)target, have_orig ? orig_w : NULL, 4u,
+                                 ld_pin_status_to_site_state(pin_rc));
     }
     return rc;
 }

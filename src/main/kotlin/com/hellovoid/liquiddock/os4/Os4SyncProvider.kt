@@ -15,9 +15,15 @@ class Os4SyncProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method == "memlock") {
+            val ok = Os4RootConfWriter.ensureLauncherMemlock()
+            return Bundle().apply { putBoolean("raised", ok) }
+        }
         if (method == "sync") {
             val app = context?.applicationContext ?: return null
+            Os4RootConfWriter.ensureLauncherMemlock()
             Os4ConfigSync.syncIfLauncherChangedBlocking(app)
+            Os4RootConfWriter.ensureLauncherMemlock()
             return Bundle().apply { putBoolean("synced", true) }
         }
         return null

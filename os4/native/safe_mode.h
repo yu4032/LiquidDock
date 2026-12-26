@@ -145,7 +145,12 @@ static void *ld_sm_watchdog(void *arg)
                 }
                 if (conf_hit) {
                     __atomic_fetch_add(&g_ld_conf_inotify_gen, 1u, __ATOMIC_RELEASE);
-                    if (ld_repin_unpinned_hook_sites() > 0u) {
+                    unsigned healed = 0u, hfailed = 0u;
+                    if (ld_count_reverted_hook_sites_lockfree() > 0u) {
+                        healed = ld_reheal_reverted_hook_sites("conf_sync", &healed, &hfailed);
+                    }
+                    unsigned repinned = ld_repin_unpinned_hook_sites();
+                    if (healed > 0u || hfailed > 0u || repinned > 0u) {
                         void (*scb)(void) = __atomic_load_n(&g_ld_conf_status_cb, __ATOMIC_ACQUIRE);
                         if (scb) scb();
                     }
@@ -166,6 +171,18 @@ static void *ld_sm_watchdog(void *arg)
                 if (wd_ce >= 0 || wd_de >= 0) {
                     __atomic_store_n(&g_ld_conf_inotify_active, 1u, __ATOMIC_RELEASE);
                     __atomic_fetch_add(&g_ld_conf_inotify_gen, 1u, __ATOMIC_RELEASE);
+                }
+            }
+        }
+        uint32_t reheal_hint = __atomic_exchange_n(&g_ld_reheal_hint, 0u, __ATOMIC_ACQ_REL);
+        if (reheal_hint || ld_count_reverted_hook_sites_lockfree() > 0u) {
+            if (ld_count_reverted_hook_sites_lockfree() > 0u) {
+                unsigned healed = 0u, hfailed = 0u;
+                healed = ld_reheal_reverted_hook_sites(reheal_hint ? "madvise" : "watchdog",
+                                                       &healed, &hfailed);
+                if (healed > 0u || hfailed > 0u) {
+                    void (*scb)(void) = __atomic_load_n(&g_ld_conf_status_cb, __ATOMIC_ACQUIRE);
+                    if (scb) scb();
                 }
             }
         }
