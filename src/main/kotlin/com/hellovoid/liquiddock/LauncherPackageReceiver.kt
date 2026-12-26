@@ -14,10 +14,24 @@ class LauncherPackageReceiver : BroadcastReceiver() {
         if (context == null || intent == null) return
         val action = intent.action
         val pkg = intent.data?.schemeSpecificPart
+        val isLockedBoot = action == Intent.ACTION_LOCKED_BOOT_COMPLETED
+        val isUserUnlocked = action == Intent.ACTION_USER_UNLOCKED
         val isModuleReplaced = action == Intent.ACTION_MY_PACKAGE_REPLACED
         val isLauncherReplaced = action == Intent.ACTION_PACKAGE_REPLACED && pkg == "com.miui.home"
+        if (isLockedBoot) {
+            val pending = goAsync()
+            executor.execute {
+                try {
+                    Os4RootConfWriter.ensureLauncherMemlock()
+                } finally {
+                    pending.finish()
+                }
+            }
+            return
+        }
         val shouldSync = pkg == "com.miui.home"
                 || action == Intent.ACTION_BOOT_COMPLETED
+                || isUserUnlocked
                 || isModuleReplaced
         if (shouldSync) {
             val appContext = context.applicationContext

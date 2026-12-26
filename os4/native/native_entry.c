@@ -177,6 +177,7 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "folder_open_fix.h"
 #include "folder_swipe_page.h"
 #include "dock_icon_size.h"
+#include "hook_reheal.h"
 #include "safe_mode.h"
 #include "home_indicator.h"
 #include "home_widgets.h"
@@ -411,13 +412,19 @@ static void load_grid_config(void)
 }
 
 static void pin_installed_hook(uintptr_t site) {
+    uint8_t existing_state = LD_PIN_SITE_UNKNOWN;
+    if (ld_get_hook_site_pin_state(site, &existing_state) && existing_state == LD_PIN_SITE_LOCKED) {
+        return;
+    }
     int pin_rc=ld_pin_code_pages_status(site,16);
     if(pin_rc==LD_PIN_FAILED) {
         g_hook_pin_ok=0; g_layout_hooks_ready=0;
         g_grid_cols=0; g_grid_rows=0; g_count_cols=0; g_count_rows=0;
         ld_blog("hook pin failed; custom grid and placement disabled");
+    } else if (existing_state != LD_PIN_SITE_UNKNOWN) {
+        ld_update_hook_site_pin(site, ld_pin_status_to_site_state(pin_rc));
     } else {
-        ld_record_hook_site(site);
+        ld_record_hook_site_full(site, NULL, 4u, ld_pin_status_to_site_state(pin_rc));
     }
     ld_blog("hook page pinned site=%llx ok=%d pin=%s errno=%d",
             (unsigned long long)site, pin_rc!=LD_PIN_FAILED,

@@ -515,8 +515,6 @@ static void ld_install_os4_glass(const struct native_api *api,const ld_lib_info 
                     if(w1 != (0x8b1c8000u | (rt_reg << 5) | rt_reg)) continue; /* add xRt, xRt, x28, lsl #32 */
                     uint32_t patch = 0x1100c2c0u | rt_reg; /* add wRt, w22, #0x30 (Dart false) */
                     if(ld_patch_text_word(site, w0, patch) == 0) {
-                        ld_pin_code_pages_soft(site, 4);
-                        ld_record_hook_site_words(site, 1u);
                         patched++;
                     }
                 }

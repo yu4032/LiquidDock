@@ -463,10 +463,12 @@ static void ld_dp_hook(const struct native_api *api, ld_lib_info *lib, uintptr_t
         ld_blog("divider: %s prologue mismatch at %p", tag, (void *)fn);
         return;
     }
-    /* Reserve the executable COW page BEFORE patching. On this launcher,
-     * an unpinned inline hook can disappear after a file-page discard.
-     * Do not treat ENOMEM as success (unlike the best-effort legacy policy). */
-    if (!ld_pin_code_pages(fn, 16)) {
+    /* Reserve the executable COW page BEFORE patching when memlock allows it.
+     * At cold boot (RLIMIT_MEMLOCK=64 KiB) ENOMEM is expected; install anyway
+     * so divider works immediately and gets repinned + protected by auto-rehook
+     * once memlock is raised. */
+    int pin_rc = ld_pin_code_pages_soft(fn, 16);
+    if (pin_rc == LD_PIN_FAILED) {
         ld_blog("divider: %s cannot pin executable page at %p errno=%d", tag, (void *)fn, errno);
         return;
     }
@@ -477,7 +479,8 @@ static void ld_dp_hook(const struct native_api *api, ld_lib_info *lib, uintptr_t
         struct ld_dp_hook_watch *w = &g_dp_hook_watch[index];
         memcpy(w->entry, (const void *)fn, sizeof w->entry);
         __atomic_store_n(&w->site, fn, __ATOMIC_RELEASE);
-        ld_blog("divider: %s installed and pinned at %p", tag, (void *)fn);
+        ld_blog("divider: %s installed at %p pin=%s", tag, (void *)fn,
+                pin_rc == LD_PIN_LOCKED ? "locked" : "enomem");
     } else {
         ld_blog("divider: %s hook failed", tag);
     }

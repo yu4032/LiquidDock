@@ -80,6 +80,9 @@ class ComposeSettingsActivity : SettingsActivity() {
             finish()
             return
         }
+        Thread({ Os4RootConfWriter.ensureLauncherMemlock() }, "ld-memlock-init")
+            .apply { isDaemon = true }
+            .start()
         enableEdgeToEdge()
         setContent {
             val themePrefs = remember { getSharedPreferences(SETTINGS_UI_PREFS, Context.MODE_PRIVATE) }
