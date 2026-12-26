@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <time.h>
 #include <sched.h>
-#include "../native/preview_motion.h"
+#include "preview_motion_fixture.h"
 static struct ld_preview_view fixture(int64_t id){
     struct ld_preview_view v={.id=id,.fw=100,.fh=100,.count=3,.direction=1,.seen=7,.normal=7,
         .rect={{0,0,20,20},{25,0,20,20},{50,0,8,8}}};return v;
@@ -82,7 +82,32 @@ static void test_pose_collision(void){
     for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)ld_preview_motion_untrack(i);
 }
 
+/* The raster snapshot carries count live items; unused capacity is not a
+ * transfer payload. Check both key reuse and shrinking an existing scene. */
+static void test_live_packet_prefix(void){
+    struct ld_preview_scene_packet p={.generation=123,.count=2},out;
+    struct ld_preview_motion_item x;
+    p.item[0]=(struct ld_preview_motion_item){.id=17,.layout_generation=8,.valid=1};
+    p.item[1]=(struct ld_preview_motion_item){.id=19,.layout_generation=7,.valid=0};
+    assert(ld_preview_scene_store(0x4100,0x4200,&p));
+    assert(ld_preview_scene_lookup(0x4100,0x4200,&out)&&out.count==2);
+    assert(ld_preview_scene_item(&out,19,&x)==LD_PREVIEW_MOTION_INVALID);
+    p.count=1;++p.generation;
+    assert(ld_preview_scene_store(0x4100,0x4208,&p));
+    memset(&out,0xa5,sizeof out);
+    assert(!ld_preview_scene_lookup(0x4100,0x4200,&out));
+    assert(ld_preview_scene_lookup(0x4100,0x4208,&out)&&out.count==1);
+    assert(ld_preview_scene_item(&out,17,&x)==LD_PREVIEW_MOTION_VALID);
+    assert(ld_preview_scene_item(&out,19,&x)==LD_PREVIEW_MOTION_UNKNOWN);
+    for(size_t i=sizeof out.item[0];i<sizeof out.item;i++)
+        assert(((const unsigned char *)out.item)[i]==0xa5);
+    p.count=LD_PREVIEW_MOTION_ITEMS+1u;
+    assert(!ld_preview_scene_store(0x4100,0x4208,&p));
+    assert(!ld_preview_scene_lookup(0x4100,0x4208,&out));
+}
+
 int main(void){
+    test_live_packet_prefix();
     struct ld_preview_view v=fixture(11);
     assert(ld_preview_motion_normal_slots(&v)==3);
     struct ld_preview_motion_item old=make_item(&v,1,-16,.25),newer=make_item(&v,2,16,.75),x;

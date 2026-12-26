@@ -22,17 +22,16 @@ static void ld_preview_engine_render(void *engine,int64_t view,uintptr_t *unique
             uintptr_t lr=(uintptr_t)__builtin_return_address(0);
             const struct ld_preview_scene_packet *ui=lr==g_preview_motion_engine_base+0xf338c4u?g_preview_motion_ui:NULL;
             if(ui&&ui->count) {
-                struct ld_preview_scene_packet frozen=*ui;
-                frozen.generation=__atomic_add_fetch(&g_preview_motion_scene_serial,1,__ATOMIC_RELAXED);
-                if(!frozen.generation)frozen.generation=__atomic_add_fetch(&g_preview_motion_scene_serial,1,__ATOMIC_RELAXED);
+                uint64_t serial=__atomic_add_fetch(&g_preview_motion_scene_serial,1,__ATOMIC_RELAXED);
+                if(!serial)serial=__atomic_add_fetch(&g_preview_motion_scene_serial,1,__ATOMIC_RELAXED);
                 g_preview_motion_ui=NULL; /* one verified submit per witnessed UI scene */
-                int ok=ld_preview_scene_store(tree,root,&frozen);
+                int ok=ld_preview_scene_store_generation(tree,root,ui,serial);
                 if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) {
                     static unsigned reports;static __thread int last=-1;
-                    unsigned valid=0;for(unsigned i=0;i<frozen.count&&i<LD_PREVIEW_MOTION_ITEMS;i++)valid+=!!frozen.item[i].valid;
+                    unsigned valid=0;for(unsigned i=0;i<ui->count&&i<LD_PREVIEW_MOTION_ITEMS;i++)valid+=!!ui->item[i].valid;
                     int state=ok?(int)valid:-2;
                     if(state!=last&&__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<24u) {
-                        last=state;ld_blog("preview motion scene submit ok=%d serial=%llu items=%u valid=%u",ok,(unsigned long long)frozen.generation,frozen.count,valid);
+                        last=state;ld_blog("preview motion scene submit ok=%d serial=%llu items=%u valid=%u",ok,(unsigned long long)serial,ui->count,valid);
                     }
                 }
             } else ld_preview_scene_store(tree,root,NULL);

@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
-#include "../native/preview_motion.h"
+#include "preview_motion_fixture.h"
 static struct ld_preview_view two(void){
     struct ld_preview_view v={.id=117,.fw=100,.fh=100,.count=7,.direction=1,.seen=127,.normal=7|8|64,.reference_icon_dp=58};
     v.rect[0]=(struct ld_preview_rect){0,0,40,40};v.rect[1]=(struct ld_preview_rect){50,0,40,40};v.rect[2]=(struct ld_preview_rect){0,50,40,40};
@@ -39,5 +39,39 @@ int main(void){
     assert(ld_preview_pack_compact(&item.lattice,&item.mini,packed));assert(packed[3]>>16==32768);
     assert(ld_preview_motion_observe(v.id,10,2,9,-15.5,0,1,1,.7));
     assert(ld_preview_motion_build(&v,10,58,&item)==LD_PREVIEW_MOTION_VALID&&item.mini.mask==0);
+    /* Capture publishes the raw mini/masks and base lattice atomically with
+     * the semantic generation. Refresh direction, occupancy and geometry;
+     * compare the cached motion packet with the original direct encoder. */
+    __atomic_store_n(&g_preview_lattice_enabled,1,__ATOMIC_RELEASE);
+    uint64_t prior=0;
+    for(unsigned pass=0;pass<4;pass++){
+        struct ld_preview_view page=four(),snapshot;
+        page.id=501;page.actual_build=1;page.direction=pass&1?2:1;
+        if(pass>=2)page.normal&=~(1u<<10);
+        if(pass==3)page.rect[12].x+=3; /* malformed mini grid must not persist */
+        struct ld_preview_lattice base;float ref=0;
+        assert(ld_preview_lattice_publish(&page));
+        assert(ld_preview_lattice_capture(page.id,&snapshot,&base,&ref)&&snapshot.generation>prior);
+        prior=snapshot.generation;
+        struct ld_preview_mini raw;uint32_t small=0;
+        ld_preview_encode_mini(&page,&raw,&small);
+        assert(snapshot.motion.normal_slots==ld_preview_motion_normal_slots(&page));
+        assert(snapshot.motion.mini_slots==small&&!memcmp(&raw,&snapshot.motion.mini,sizeof raw));
+        struct ld_preview_child_identity child;
+        for(unsigned i=0;i<page.count;i++){
+            unsigned included=!!((snapshot.motion.normal_slots|small)&(1u<<i));
+            assert(ld_preview_lattice_child(page.id,i,&child)==(int)included);
+            if(included)assert(child.generation==prior&&child.direction==page.direction&&
+                               child.item_id==page.item_id[i]&&child.count==page.count);
+        }
+        assert(!ld_preview_lattice_child(page.id,32,&child));
+        ld_preview_motion_begin(page.id,prior);
+        for(unsigned i=0;i<page.count;i++)
+            assert(ld_preview_motion_observe(page.id,prior,1,i,-8,0,1,1,.5));
+        struct ld_preview_motion_item a,b;
+        assert(ld_preview_motion_build(&page,prior,ref,&a)==LD_PREVIEW_MOTION_VALID);
+        assert(ld_preview_motion_build_from_layout(&snapshot,prior,ref,&base,&snapshot.motion,&b)==LD_PREVIEW_MOTION_VALID);
+        assert(!memcmp(&a,&b,sizeof a));
+    }
     puts("preview mini tests passed");return 0;
 }

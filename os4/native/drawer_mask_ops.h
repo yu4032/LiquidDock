@@ -28,7 +28,15 @@ struct ld_drawer_mask_sealed {
 static struct ld_drawer_mask_pending g_drawer_mask_pending[LD_DRAWER_MASK_SLOTS];
 static struct ld_drawer_mask_sealed g_drawer_mask_sealed[LD_DRAWER_MASK_SLOTS];
 static pthread_mutex_t g_drawer_mask_lock=PTHREAD_MUTEX_INITIALIZER;
+/* Sealed records form a dense membership set. Pending slots retain their
+ * first-free ordering: when the sealed table fills mid-Build, this order
+ * selects which SaveLayers remain eligible for parent sampling. */
 static unsigned g_drawer_mask_pending_count,g_drawer_mask_sealed_count;
+static unsigned g_drawer_mask_pending_end; /* mutex-protected, excludes empty tail */
+static inline void ld_drawer_mask_trim_pending(void){
+    while(g_drawer_mask_pending_end&&!g_drawer_mask_pending[g_drawer_mask_pending_end-1u].builder)
+        --g_drawer_mask_pending_end;
+}
 
 static inline uintptr_t ld_drawer_mask_word(const void *p,size_t off){
     uintptr_t v=0;memcpy(&v,(const unsigned char*)p+off,sizeof v);return v;
@@ -74,16 +82,17 @@ static inline int ld_drawer_mask_record_append(void *builder,const struct ld_dra
        !ld_drawer_mask_op_at(&after,after.count-1,before->used))return 0;
     pthread_mutex_lock(&g_drawer_mask_lock);
     int ok=0;
-    for(unsigned i=0;i<LD_DRAWER_MASK_SLOTS;i++){
-        struct ld_drawer_mask_pending *p=&g_drawer_mask_pending[i];
+    unsigned end=g_drawer_mask_pending_end,slot=end;
+    for(unsigned i=0;i<end;i++){
+        const struct ld_drawer_mask_pending *p=&g_drawer_mask_pending[i];
         if(p->builder==(uintptr_t)builder&&p->offset==before->used){ok=1;break;}
+        if(!p->builder&&slot==end)slot=i;
     }
-    if(!ok)for(unsigned i=0;i<LD_DRAWER_MASK_SLOTS;i++){
-        struct ld_drawer_mask_pending *p=&g_drawer_mask_pending[i];
-        if(!p->builder){
-            *p=(struct ld_drawer_mask_pending){(uintptr_t)builder,before->used};
-            __atomic_add_fetch(&g_drawer_mask_pending_count,1,__ATOMIC_RELEASE);ok=1;break;
-        }
+    if(!ok&&slot<LD_DRAWER_MASK_SLOTS){
+        g_drawer_mask_pending[slot]=(struct ld_drawer_mask_pending){(uintptr_t)builder,before->used};
+        if(slot==end)++g_drawer_mask_pending_end;
+        __atomic_add_fetch(&g_drawer_mask_pending_count,1,__ATOMIC_RELEASE);
+        ok=1;
     }
     pthread_mutex_unlock(&g_drawer_mask_lock);return ok;
 }
@@ -102,38 +111,50 @@ static inline unsigned ld_drawer_mask_seal(void *builder,void *display_list){
     uint32_t id=valid?ld_drawer_mask_u32(display_list,0x58):0;
     unsigned transferred=0;
     pthread_mutex_lock(&g_drawer_mask_lock);
-    for(unsigned i=0;i<LD_DRAWER_MASK_SLOTS;i++){
-        struct ld_drawer_mask_pending *p=&g_drawer_mask_pending[i];
-        if(p->builder!=(uintptr_t)builder)continue;
-        size_t offset=p->offset;memset(p,0,sizeof *p);
-        __atomic_sub_fetch(&g_drawer_mask_pending_count,1,__ATOMIC_RELEASE);
-        if(!id||!ld_drawer_mask_sealed_offset(&s,offset))continue;
-        for(unsigned j=0;j<LD_DRAWER_MASK_SLOTS;j++){
-            struct ld_drawer_mask_sealed *q=&g_drawer_mask_sealed[j];
-            if(!q->list){
-                *q=(struct ld_drawer_mask_sealed){(uintptr_t)display_list,s.base+offset,id};
-                __atomic_add_fetch(&g_drawer_mask_sealed_count,1,__ATOMIC_RELEASE);
-                ++transferred;break;
-            }
-        }
+    unsigned sealed=__atomic_load_n(&g_drawer_mask_sealed_count,__ATOMIC_RELAXED),removed=0;
+    for(unsigned i=0;i<g_drawer_mask_pending_end;i++){
+        struct ld_drawer_mask_pending p=g_drawer_mask_pending[i];
+        if(p.builder!=(uintptr_t)builder)continue;
+        g_drawer_mask_pending[i]=(struct ld_drawer_mask_pending){0};
+        ++removed;
+        if(!id||sealed==LD_DRAWER_MASK_SLOTS||!ld_drawer_mask_sealed_offset(&s,p.offset))continue;
+        g_drawer_mask_sealed[sealed++]=(struct ld_drawer_mask_sealed){(uintptr_t)display_list,s.base+p.offset,id};
+        ++transferred;
     }
+    if(removed){
+        ld_drawer_mask_trim_pending();
+        __atomic_sub_fetch(&g_drawer_mask_pending_count,removed,__ATOMIC_RELEASE);
+    }
+    if(transferred)__atomic_store_n(&g_drawer_mask_sealed_count,sealed,__ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_drawer_mask_lock);return transferred;
 }
 static inline void ld_drawer_mask_forget_builder(void *builder){
     if(!builder||!__atomic_load_n(&g_drawer_mask_pending_count,__ATOMIC_ACQUIRE))return;
     pthread_mutex_lock(&g_drawer_mask_lock);
-    for(unsigned i=0;i<LD_DRAWER_MASK_SLOTS;i++)if(g_drawer_mask_pending[i].builder==(uintptr_t)builder){
-        memset(&g_drawer_mask_pending[i],0,sizeof g_drawer_mask_pending[i]);
-        __atomic_sub_fetch(&g_drawer_mask_pending_count,1,__ATOMIC_RELEASE);
+    unsigned removed=0;
+    for(unsigned i=0;i<g_drawer_mask_pending_end;i++){
+        if(g_drawer_mask_pending[i].builder!=(uintptr_t)builder)continue;
+        g_drawer_mask_pending[i]=(struct ld_drawer_mask_pending){0};
+        ++removed;
+    }
+    if(removed){
+        ld_drawer_mask_trim_pending();
+        __atomic_sub_fetch(&g_drawer_mask_pending_count,removed,__ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&g_drawer_mask_lock);
 }
 static inline void ld_drawer_mask_forget_list(void *list){
     if(!list||!__atomic_load_n(&g_drawer_mask_sealed_count,__ATOMIC_ACQUIRE))return;
     pthread_mutex_lock(&g_drawer_mask_lock);
-    for(unsigned i=0;i<LD_DRAWER_MASK_SLOTS;i++)if(g_drawer_mask_sealed[i].list==(uintptr_t)list){
-        memset(&g_drawer_mask_sealed[i],0,sizeof g_drawer_mask_sealed[i]);
-        __atomic_sub_fetch(&g_drawer_mask_sealed_count,1,__ATOMIC_RELEASE);
+    unsigned n=__atomic_load_n(&g_drawer_mask_sealed_count,__ATOMIC_RELAXED),keep=0;
+    for(unsigned i=0;i<n;i++){
+        if(g_drawer_mask_sealed[i].list==(uintptr_t)list)continue;
+        if(keep!=i)g_drawer_mask_sealed[keep]=g_drawer_mask_sealed[i];
+        ++keep;
+    }
+    if(keep!=n){
+        memset(g_drawer_mask_sealed+keep,0,(n-keep)*sizeof g_drawer_mask_sealed[0]);
+        __atomic_store_n(&g_drawer_mask_sealed_count,keep,__ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&g_drawer_mask_lock);
 }
@@ -141,7 +162,8 @@ static inline int ld_drawer_mask_has_op(uintptr_t op){
     if(!op||!__atomic_load_n(&g_drawer_mask_sealed_count,__ATOMIC_ACQUIRE))return 0;
     pthread_mutex_lock(&g_drawer_mask_lock);
     int found=0;
-    for(unsigned i=0;i<LD_DRAWER_MASK_SLOTS;i++){
+    unsigned n=__atomic_load_n(&g_drawer_mask_sealed_count,__ATOMIC_RELAXED);
+    for(unsigned i=0;i<n;i++){
         const struct ld_drawer_mask_sealed *q=&g_drawer_mask_sealed[i];
         if(q->op==op&&q->list&&q->id&&
            ld_drawer_mask_u32((const void*)q->list,0x58)==q->id){

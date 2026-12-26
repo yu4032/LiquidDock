@@ -16,6 +16,12 @@ struct ld_preview_lattice {
     uint32_t dims, mask;
 };
 struct ld_preview_mini { float origin[2],pitch[2],size[2]; uint32_t mask; };
+/* Derived exclusively from one complete layout snapshot. Keep the raw mini
+ * even if its static group overlaps: actual motion can separate the groups. */
+struct ld_preview_motion_shape {
+    struct ld_preview_mini mini;
+    uint32_t normal_slots,mini_slots;
+};
 struct ld_preview_rect { double x,y,w,h; };
 struct ld_preview_view {
     int64_t id;
@@ -26,6 +32,7 @@ struct ld_preview_view {
     uint32_t seen,normal;
     int64_t item_id[LD_PREVIEW_LATTICE_CHILDREN]; /* scalar model IDs only */
     struct ld_preview_rect rect[LD_PREVIEW_LATTICE_CHILDREN];
+    struct ld_preview_motion_shape motion; /* derived; never part of view_equal */
 };
 static struct ld_preview_view g_preview_views[LD_PREVIEW_LATTICE_SLOTS];
 static struct ld_preview_lattice g_preview_encoded[LD_PREVIEW_LATTICE_SLOTS][2];
@@ -264,6 +271,21 @@ static inline int ld_preview_encode(const struct ld_preview_view *v,int directio
     out->dims=cols|(rows<<8);out->mask=mask;
     return 1;
 }
+/* Same inclusion policy as the encoder: do not apply the main animation pose
+ * to mini thumbnails, placeholders, or nonuniform icon grids. */
+static inline uint32_t ld_preview_motion_normal_slots(const struct ld_preview_view *v) {
+    if(!v||!v->count||v->count>32)return 0;
+    double biggest=0;
+    for(unsigned i=0;i<v->count;i++){const struct ld_preview_rect *r=&v->rect[i];if(!isfinite(r->w)||!isfinite(r->h)||r->w<0||r->h<0)return 0;double a=r->w*r->h;if(!isfinite(a))return 0;if(a>biggest)biggest=a;}
+    uint32_t mask=0;for(unsigned i=0;i<v->count;i++)if((v->normal&(1u<<i))&&v->rect[i].w*v->rect[i].h>=biggest*.49)mask|=1u<<i;
+    return mask;
+}
+static inline struct ld_preview_motion_shape ld_preview_motion_shape_make(const struct ld_preview_view *v){
+    struct ld_preview_motion_shape shape={0};
+    shape.normal_slots=ld_preview_motion_normal_slots(v);
+    ld_preview_encode_mini(v,&shape.mini,&shape.mini_slots);
+    return shape;
+}
 /* Value semantics, not padding or generation. Equal geometry with different
  * actual model IDs is a new page. */
 static inline int ld_preview_view_equal(const struct ld_preview_view *a,const struct ld_preview_view *b){
@@ -276,14 +298,16 @@ static inline int ld_preview_lattice_publish(const struct ld_preview_view *v) {
     if(v->id<=0||v->direction<1||v->direction>2)return 0;
     struct ld_preview_lattice l;
     int fit=ld_preview_encode(v,(int)v->direction,(float)v->fw,(float)v->fh,&l);
-    struct ld_preview_mini mini;ld_preview_encode_mini(v,&mini,NULL);
+    struct ld_preview_motion_shape shape=ld_preview_motion_shape_make(v);
+    struct ld_preview_mini mini=shape.mini;
     if(mini.mask&&(!fit||!ld_preview_groups_disjoint(&l,&mini,v->fw,v->fh)))mini.mask=0;
     pthread_mutex_lock(&g_preview_views_lock);
     unsigned slot=ld_preview_find_slot_locked(v->id,1);
     if(slot==LD_PREVIEW_LATTICE_SLOTS){pthread_mutex_unlock(&g_preview_views_lock);return 0;}
     uint64_t gen=g_preview_views[slot].generation;
     if(!gen||!ld_preview_view_equal(&g_preview_views[slot],v)){gen=++g_preview_layout_generation;if(!gen)gen=++g_preview_layout_generation;}
-    g_preview_views[slot]=*v;g_preview_views[slot].generation=gen;g_preview_encoded_mini[slot]=mini;
+    g_preview_views[slot]=*v;g_preview_views[slot].generation=gen;
+    g_preview_views[slot].motion=shape;g_preview_encoded_mini[slot]=mini;
     memset(g_preview_encoded_ok[slot],0,sizeof(g_preview_encoded_ok[slot]));
     if(fit) {g_preview_encoded[slot][v->direction-1]=l;g_preview_encoded_ok[slot][v->direction-1]=1;}
     pthread_mutex_unlock(&g_preview_views_lock);
@@ -303,6 +327,24 @@ static inline int ld_preview_lattice_capture(int64_t id,struct ld_preview_view *
         if(d>=1&&d<=2&&g_preview_encoded_ok[s][d-1]){*lattice=g_preview_encoded[s][d-1];fit=1;}
     }
     pthread_mutex_unlock(&g_preview_views_lock);return fit;
+}
+/* Child build needs only the published slot's scalar identity, not all
+ * 32 sibling rectangles. Take the same lock and never retain Dart pointers. */
+struct ld_preview_child_identity {uint64_t generation;int64_t item_id;unsigned direction,count;};
+static inline int ld_preview_lattice_child(int64_t id,unsigned index,struct ld_preview_child_identity *out){
+    if(!out||id<=0||index>=32||!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)||
+       pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
+    unsigned s=ld_preview_find_slot_locked(id,0);int accepted=0;
+    if(s<LD_PREVIEW_LATTICE_SLOTS){
+        const struct ld_preview_view *v=&g_preview_views[s];
+        if(v->generation&&v->actual_build&&v->direction>=1&&v->direction<=2&&
+           g_preview_encoded_ok[s][v->direction-1]&&index<v->count&&
+           ((v->motion.normal_slots|v->motion.mini_slots)&(1u<<index))){
+            *out=(struct ld_preview_child_identity){v->generation,v->item_id[index],v->direction,v->count};
+            accepted=1;
+        }
+    }
+    pthread_mutex_unlock(&g_preview_views_lock);return accepted;
 }
 static inline int ld_preview_lattice_has_snapshot(int64_t id) {
     if(pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;

@@ -302,7 +302,7 @@ vec3 sampleBodyBackdrop(vec2 uv, bool useBlur, bool hasSharpTex) {
     return (useBlur || !hasSharpTex) ? texture(u_blurredTexture, uv).rgb : texture(u_backgroundTexture, uv).rgb;
 }
 
-vec3 optical27SevenTap(vec2 screenUv, vec2 offset, vec2 push, bool useBlur, bool hasSharpTex) {
+vec3 optical27SevenTap(vec2 screenUv, vec2 offset, vec2 push, vec3 centerBody, bool useBlur, bool hasSharpTex) {
     vec3 accum = vec3(0.0);
     for (int i = 0; i < 3; ++i) {
         float w = 1.0 - float(i) / 3.0;
@@ -311,7 +311,10 @@ vec3 optical27SevenTap(vec2 screenUv, vec2 offset, vec2 push, bool useBlur, bool
         accum.r += c.r * w;
         accum.g += c.g * (1.0 - w);
     }
-    for (int j = 0; j < 4; ++j) {
+    // The former j=0 blue tap has zero displacement and weight: only green
+    // contributes. Keep its original addition order after the three red taps.
+    accum.g += centerBody.g;
+    for (int j = 1; j < 4; ++j) {
         float w = float(j) / 3.0;
         vec2 uv = backdropUv(screenUv, offset - push * w * ubo.p_dispersionB);
         vec3 c = sampleBodyBackdrop(uv, useBlur, hasSharpTex);
@@ -792,9 +795,13 @@ void main() {
 
     // Chromatic dispersion: 7-tap spectral curve from PrismalReconstructed27Shader + pixel-domain scale
     float caAmt = max(ubo.p_chromaticAberration, 0.0);
+    // Every spectral path needs this exact center tap. Keep the undecorated
+    // RGB from the selected body texture: when useBlur is set it is also
+    // the ring fill (binding 65), never the separate sharp-rim sampler.
+    vec3 centerBody = sampleBodyBackdrop(uvCenter, useBlur, hasSharpTex);
     vec3 color;
     if (caAmt < 0.02) {
-        color = sampleBodyBackdrop(uvCenter, useBlur, hasSharpTex);
+        color = centerBody;
     } else {
         float chromaReachPx = min(refractionHeight, clamp(minDim * 0.12, 4.0, 14.0));
         float chromaDepthPx = max(edgeDist, 0.0);
@@ -812,14 +819,14 @@ void main() {
                 vec2 uvB = backdropUv(screenUv, baseOffset - chromaPush * ubo.p_dispersionB);
                 color = vec3(
                     sampleBodyBackdrop(uvR, useBlur, hasSharpTex).r,
-                    sampleBodyBackdrop(uvCenter, useBlur, hasSharpTex).g,
+                    centerBody.g,
                     sampleBodyBackdrop(uvB, useBlur, hasSharpTex).b
                 );
             } else {
-                color = optical27SevenTap(screenUv, baseOffset, chromaPush, useBlur, hasSharpTex);
+                color = optical27SevenTap(screenUv, baseOffset, chromaPush, centerBody, useBlur, hasSharpTex);
             }
         } else {
-            color = sampleBodyBackdrop(uvCenter, useBlur, hasSharpTex);
+            color = centerBody;
         }
     }
 
@@ -915,8 +922,7 @@ void main() {
             float fillReach = clamp(ubo.p_heightTransitionWidth * 2.0, 8.0, 20.0);
             float blurBlend = optical27BlurRamp(max(-surfaceDistance, 0.0), fillReach);
             if (blurBlend > 0.001) {
-                vec3 fillSample = texture(u_blurredTexture, uvCenter).rgb;
-                vec3 gradedFill = optical27Grade(fillSample, faceGain, vec3(0.008 * backlitStrength));
+                vec3 gradedFill = optical27Grade(centerBody, faceGain, vec3(0.008 * backlitStrength));
                 vec3 mixedFill = optical27BlurFill(ringShadedGlass, gradedFill,
                         0.17 * backlitStrength, 0.12 * backlitStrength, 0.20 * backlitStrength);
                 ringShadedGlass = mix(ringShadedGlass, mixedFill, 0.45 * blurBlend * backlitStrength);

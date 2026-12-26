@@ -58,29 +58,18 @@ static inline int ld_preview_motion_observe(int64_t id,uint64_t gen,uint64_t fra
     }
     int ok=!(p->bad&bit);pthread_mutex_unlock(&ld_preview_motion_lock);return ok;
 }
-/* Same inclusion policy as the encoder: do not apply the main animation pose
- * to mini thumbnails, placeholders, or nonuniform icon grids. */
-static inline uint32_t ld_preview_motion_normal_slots(const struct ld_preview_view *v) {
-    if(!v||!v->count||v->count>32)return 0;
-    double biggest=0;
-    for(unsigned i=0;i<v->count;i++){const struct ld_preview_rect *r=&v->rect[i];if(!isfinite(r->w)||!isfinite(r->h)||r->w<0||r->h<0)return 0;double a=r->w*r->h;if(!isfinite(a))return 0;if(a>biggest)biggest=a;}
-    uint32_t mask=0;for(unsigned i=0;i<v->count;i++)if((v->normal&(1u<<i))&&v->rect[i].w*v->rect[i].h>=biggest*.49)mask|=1u<<i;
-    return mask;
-}
-static inline uint32_t ld_preview_motion_witness_slots(const struct ld_preview_view *v) {
-    struct ld_preview_mini mini;uint32_t small=0;
-    ld_preview_encode_mini(v,&mini,&small);
-    return ld_preview_motion_normal_slots(v)|small;
-}
-static inline enum ld_preview_motion_status ld_preview_motion_build(const struct ld_preview_view *v,uint64_t gen,float ref_dp,struct ld_preview_motion_item *out) {
+static inline enum ld_preview_motion_status ld_preview_motion_build_from_layout(const struct ld_preview_view *v,uint64_t gen,float ref_dp,
+        const struct ld_preview_lattice *base,const struct ld_preview_motion_shape *shape,
+        struct ld_preview_motion_item *out) {
     if(!out)return LD_PREVIEW_MOTION_UNKNOWN;
     memset(out,0,sizeof *out);if(!v||v->id<=0)return LD_PREVIEW_MOTION_UNKNOWN;
     out->id=v->id;out->layout_generation=gen;
     if(!gen||!isfinite(v->fw)||!isfinite(v->fh)||v->fw<10||v->fh<10||v->fw>2048||v->fh>2048)return LD_PREVIEW_MOTION_INVALID;
     out->fw=(float)v->fw;out->fh=(float)v->fh;out->reference_dp=isfinite(ref_dp)&&ref_dp>=5&&ref_dp<=256?ref_dp:0;
-    struct ld_preview_lattice l;uint32_t mask=ld_preview_motion_normal_slots(v),mini_slots=0;
-    struct ld_preview_mini mini;ld_preview_encode_mini(v,&mini,&mini_slots);
-    if(!mask||!ld_preview_encode(v,(int)v->direction,out->fw,out->fh,&l))return LD_PREVIEW_MOTION_INVALID;
+    if(!base||!shape||!shape->normal_slots)return LD_PREVIEW_MOTION_INVALID;
+    struct ld_preview_lattice l=*base;
+    uint32_t mask=shape->normal_slots,mini_slots=shape->mini_slots;
+    struct ld_preview_mini mini=shape->mini;
     /* A busy bounded POD writer is not invalid motion evidence. */
     pthread_mutex_lock(&ld_preview_motion_lock);
     const struct ld_preview_pose *p=ld_preview_pose_find_locked(v->id,0);
@@ -109,9 +98,11 @@ static inline enum ld_preview_motion_status ld_preview_motion_build(const struct
 static inline unsigned ld_preview_motion_address_hash(uintptr_t k,unsigned n){uint64_t x=(uint64_t)k>>3;return (unsigned)(x^(x>>12)^(x>>24))&(n-1u);}
 static struct ld_preview_scene_packet ld_preview_scenes[LD_PREVIEW_SCENES];
 static pthread_mutex_t ld_preview_scene_lock=PTHREAD_MUTEX_INITIALIZER;
-static inline int ld_preview_scene_store(uintptr_t tree,uintptr_t root,const struct ld_preview_scene_packet *packet) {
+/* Only item[0..count) is live. Keep the one mutex per handoff and copy
+ * those items, not the fixed upper bound of 68 per rendered scene. */
+static inline int ld_preview_scene_store_generation(uintptr_t tree,uintptr_t root,const struct ld_preview_scene_packet *packet,uint64_t generation) {
     if(!tree)return 0;
-    int ok=packet&&root&&packet->generation&&packet->count&&packet->count<=LD_PREVIEW_MOTION_ITEMS;
+    int ok=packet&&root&&generation&&packet->count&&packet->count<=LD_PREVIEW_MOTION_ITEMS;
     if(ok)for(unsigned i=0;i<packet->count;i++){
         const struct ld_preview_motion_item *a=&packet->item[i];
         if(a->id<=0||!a->layout_generation||a->valid>1){ok=0;break;}
@@ -121,18 +112,30 @@ static inline int ld_preview_scene_store(uintptr_t tree,uintptr_t root,const str
     unsigned empty=LD_PREVIEW_SCENES,oldest=0;
     for(unsigned i=0;i<LD_PREVIEW_SCENES;i++){
         struct ld_preview_scene_packet *p=&ld_preview_scenes[i];
-        if(p->tree==tree)memset(p,0,sizeof *p);
+        if(p->tree==tree){p->tree=0;p->count=0;}
         if(!p->tree){if(empty==LD_PREVIEW_SCENES)empty=i;}
         else if(p->generation<ld_preview_scenes[oldest].generation)oldest=i;
     }
-    if(ok){struct ld_preview_scene_packet *p=&ld_preview_scenes[empty<LD_PREVIEW_SCENES?empty:oldest];*p=*packet;p->tree=tree;p->root=root;}
+    if(ok){
+        struct ld_preview_scene_packet *p=&ld_preview_scenes[empty<LD_PREVIEW_SCENES?empty:oldest];
+        p->tree=tree;p->root=root;p->generation=generation;p->count=packet->count;
+        memcpy(p->item,packet->item,p->count*sizeof p->item[0]);
+    }
     pthread_mutex_unlock(&ld_preview_scene_lock);return ok;
+}
+static inline int ld_preview_scene_store(uintptr_t tree,uintptr_t root,const struct ld_preview_scene_packet *packet){
+    return ld_preview_scene_store_generation(tree,root,packet,packet?packet->generation:0);
 }
 static inline void ld_preview_scene_erase(uintptr_t tree){(void)ld_preview_scene_store(tree,0,NULL);}
 static inline int ld_preview_scene_lookup(uintptr_t tree,uintptr_t root,struct ld_preview_scene_packet *out){
     if(!tree||!root||!out)return 0;
     pthread_mutex_lock(&ld_preview_scene_lock);
-    int ok=0;for(unsigned i=0;i<LD_PREVIEW_SCENES;i++)if(ld_preview_scenes[i].tree==tree&&ld_preview_scenes[i].root==root){*out=ld_preview_scenes[i];ok=1;break;}
+    int ok=0;for(unsigned i=0;i<LD_PREVIEW_SCENES;i++){
+        const struct ld_preview_scene_packet *p=&ld_preview_scenes[i];
+        if(p->tree!=tree||p->root!=root)continue;
+        out->tree=tree;out->root=root;out->generation=p->generation;out->count=p->count;
+        memcpy(out->item,p->item,p->count*sizeof p->item[0]);ok=1;break;
+    }
     pthread_mutex_unlock(&ld_preview_scene_lock);return ok;
 }
 static inline enum ld_preview_motion_status ld_preview_scene_item(const struct ld_preview_scene_packet *p,int64_t id,struct ld_preview_motion_item *out){

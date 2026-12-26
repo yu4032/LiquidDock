@@ -145,12 +145,13 @@ static void test_direct_creator(void){
     cid(r,0x17f8);assert(!ld_icon_bg_creator_needs_stock(&h,e));cid(r,0x17fa);
     ref(layer+0x3f,creator);ref(creator+7,e);
     ref(r+0x33,handle);ref(handle+0xb,layer);ref(r+0x6f,recipe);ref(layer+0x4f,recipe);
-    assert(ld_icon_bg_creator_element(&h,layer,recipe)==e);
-    ref(r+0x17,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe));ref(r+0x17,creator);
-    ref(r+0x6f,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe));ref(r+0x6f,recipe);
-    ref(handle+0xb,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe));ref(handle+0xb,layer);
-    ref(creator+7,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe));ref(creator+7,e);
-    ref(e+0x17,h.null_obj);assert(!ld_icon_bg_creator_element(&h,layer,recipe)); /* unmounted */
+    uintptr_t render=0;
+    assert(ld_icon_bg_creator_element(&h,layer,recipe,&render)==e&&render==r);
+    ref(r+0x17,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe,&render)&&!render);ref(r+0x17,creator);
+    ref(r+0x6f,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe,&render));ref(r+0x6f,recipe);
+    ref(handle+0xb,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe,&render));ref(handle+0xb,layer);
+    ref(creator+7,other);assert(!ld_icon_bg_creator_element(&h,layer,recipe,&render));ref(creator+7,e);
+    ref(e+0x17,h.null_obj);assert(!ld_icon_bg_creator_element(&h,layer,recipe,&render)); /* unmounted */
 }
 
 static void test_exact_allapps_scope(void){

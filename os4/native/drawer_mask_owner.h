@@ -22,20 +22,22 @@ static inline int ld_drawer_mask_key(struct ld_drawer_mask_keys *t,uintptr_t p,i
     /* Most native shader and mask destruction belongs to unrelated
      * Flutter content. An empty table never needs to acquire the lock. */
     if(action<=0&&!__atomic_load_n(&t->live,__ATOMIC_ACQUIRE))return 0;
-    int found=0;unsigned free_slot=LD_DRAWER_MASK_OWNER_SLOTS;
+    int found=0;
     pthread_mutex_lock(&g_drawer_mask_owner_lock);
-    for(unsigned i=0;i<LD_DRAWER_MASK_OWNER_SLOTS;i++){
-        uintptr_t q=t->keys[i];
-        if(q==p){
-            found=1;
-            if(action<0){t->keys[i]=0;__atomic_sub_fetch(&t->live,1,__ATOMIC_RELEASE);}
-            break;
+    unsigned n=__atomic_load_n(&t->live,__ATOMIC_RELAXED);
+    for(unsigned i=0;i<n;i++){
+        if(t->keys[i]!=p)continue;
+        found=1;
+        if(action<0){
+            t->keys[i]=t->keys[n-1u];
+            t->keys[n-1u]=0;
+            __atomic_store_n(&t->live,n-1u,__ATOMIC_RELEASE);
         }
-        if(!q&&free_slot==LD_DRAWER_MASK_OWNER_SLOTS)free_slot=i;
+        break;
     }
-    if(action>0&&!found&&free_slot<LD_DRAWER_MASK_OWNER_SLOTS){
-        t->keys[free_slot]=p;
-        __atomic_add_fetch(&t->live,1,__ATOMIC_RELEASE);
+    if(action>0&&!found&&n<LD_DRAWER_MASK_OWNER_SLOTS){
+        t->keys[n]=p;
+        __atomic_store_n(&t->live,n+1u,__ATOMIC_RELEASE);
         found=1;
     }
     pthread_mutex_unlock(&g_drawer_mask_owner_lock);

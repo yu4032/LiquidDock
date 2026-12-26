@@ -26,10 +26,12 @@ struct ld_preview_heap {
     ld_preview_read_fn read;
     unsigned id_off,type_off,sx_off,sy_off;
 };
+static inline uintptr_t ld_preview_source_decode(const struct ld_preview_heap *h,uint32_t r) {
+    return (r&1u)&&r!=(uint32_t)h->null_obj ? h->base+r:0;
+}
 static inline uintptr_t ld_preview_source_ref(const struct ld_preview_heap *h,uintptr_t p,unsigned off) {
     uint32_t r=0;
-    return (p&1u)&&p!=h->null_obj&&h->read(p+off,&r,4)&&(r&1u)&&
-           r!=(uint32_t)h->null_obj ? h->base+r:0;
+    return (p&1u)&&p!=h->null_obj&&h->read(p+off,&r,4)?ld_preview_source_decode(h,r):0;
 }
 static inline unsigned ld_preview_source_cid(const struct ld_preview_heap *h,uintptr_t p) {
     uint32_t t=0;return (p&1u)&&h->read(p-1u,&t,4)?(t>>12)&0xfffffu:0;

@@ -283,11 +283,7 @@ static bool ld_icon_is_hotseat_owner(struct ld_dart_context *c, uintptr_t owner)
 static bool ld_icon_owner_allowed(uint32_t cid);
 
 enum { LD_HOTSEAT_RX_MAX = 64, LD_WS_RX_MAX = 192 };
-struct ld_hotseat_rx_entry {
-    uintptr_t rx;
-    uint32_t rx_cid;
-    uint32_t subj_cid;
-};
+#include "icon_rx_cache.h"
 static struct ld_hotseat_rx_entry g_hotseat_rx_cache[LD_HOTSEAT_RX_MAX];
 static struct ld_hotseat_rx_entry g_ws_rx_cache[LD_WS_RX_MAX];
 
@@ -334,28 +330,6 @@ static void ld_icon_learn_ctrl_type(uintptr_t ctrl, uint32_t info_off, uint32_t 
     }
 }
 
-static void ld_icon_cache_rx_into(struct ld_hotseat_rx_entry *table, int max_n,
-                                  uintptr_t rx, uint32_t rx_cid, uint32_t subj_cid)
-{
-    int free_slot = -1;
-    for (int i = 0; i < max_n; i++) {
-        uintptr_t cur = table[i].rx;
-        if (cur == rx) {
-            table[i].rx_cid = rx_cid;
-            table[i].subj_cid = subj_cid;
-            return;
-        }
-        if (free_slot < 0 && (cur == 0 || ld_icon_owner_class_id(cur) != table[i].rx_cid)) {
-            free_slot = i;
-        }
-    }
-    if (free_slot >= 0) {
-        table[free_slot].rx = rx;
-        table[free_slot].rx_cid = rx_cid;
-        table[free_slot].subj_cid = subj_cid;
-    }
-}
-
 static void ld_icon_cache_rx_from_ctrl_raw(uintptr_t ctrl, uint64_t x22, uint64_t x28, bool is_hotseat)
 {
     if (!ctrl || !(ctrl & 1u) || ctrl == (uintptr_t)x22) return;
@@ -371,9 +345,9 @@ static void ld_icon_cache_rx_from_ctrl_raw(uintptr_t ctrl, uint64_t x22, uint64_
     uint32_t subj_cid = ld_icon_owner_class_id(subject);
     if (rx_cid == UINT32_MAX || subj_cid == UINT32_MAX) return;
     if (is_hotseat) {
-        ld_icon_cache_rx_into(g_hotseat_rx_cache, LD_HOTSEAT_RX_MAX, rx, rx_cid, subj_cid);
+        ld_icon_cache_rx_into(g_hotseat_rx_cache, LD_HOTSEAT_RX_MAX, rx, rx_cid, subj_cid, ld_icon_owner_class_id);
     } else {
-        ld_icon_cache_rx_into(g_ws_rx_cache, LD_WS_RX_MAX, rx, rx_cid, subj_cid);
+        ld_icon_cache_rx_into(g_ws_rx_cache, LD_WS_RX_MAX, rx, rx_cid, subj_cid, ld_icon_owner_class_id);
     }
 }
 

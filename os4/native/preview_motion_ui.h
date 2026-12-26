@@ -43,7 +43,7 @@ static void ld_preview_ui_sync_arm(unsigned i){
  * one actual witness after the most recent FSP arm (release/flip), and no
  * locked touch. Other unchanged retained slots are still actual widgets. */
 static int ld_preview_ui_fresh(const struct ld_preview_view *v,uint64_t epoch,unsigned *seen){
-    uint32_t mask=ld_preview_motion_witness_slots(v);*seen=0;int fresh=0;
+    uint32_t mask=(v->motion.normal_slots|v->motion.mini_slots);*seen=0;int fresh=0;
     if(pthread_mutex_trylock(&ld_preview_motion_lock)!=0)return 0;
     const struct ld_preview_pose *p=ld_preview_pose_find_locked(v->id,0);
     if(p&&p->generation==v->generation){
@@ -56,8 +56,8 @@ static int ld_preview_ui_fresh(const struct ld_preview_view *v,uint64_t epoch,un
  * list. This keeps old-page witness callbacks from inheriting a new view's
  * cached mask when the controller has already switched contents. */
 static int ld_preview_ui_slot_current(const struct ld_dart_context *c,uintptr_t ctrl,
-                                      const struct ld_preview_view *v,unsigned i){
-    if(i>=v->count||v->item_id[i]<=0)return 0;
+                                      const struct ld_preview_child_identity *v,unsigned i){
+    if(i>=v->count||v->item_id<=0)return 0;
     const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap,
         .id_off=g_ld_off.item_id,.type_off=g_ld_off.item_type_id,.sx_off=g_ld_off.item_span_x,.sy_off=g_ld_off.item_span_y};
     uintptr_t rx=ld_preview_source_ref(&h,ctrl,0x163),list=ld_preview_source_ref(&h,rx,0xf),arr=0;
@@ -65,7 +65,7 @@ static int ld_preview_ui_slot_current(const struct ld_dart_context *c,uintptr_t 
     if(!ld_preview_source_array(&h,list,&arr,&n,&probe)||n!=v->count)return 0;
     uintptr_t entry=ld_preview_source_ref(&h,arr,0xf+4*i),model=ld_preview_source_ref(&h,entry,0x1f);
     int64_t id=-1;
-    return ld_preview_source_cid(&h,entry)==0xa9eu&&model&&ld_read_heap(model+h.id_off,&id,8)&&id==v->item_id[i];
+    return ld_preview_source_cid(&h,entry)==0xa9eu&&model&&ld_read_heap(model+h.id_off,&id,8)&&id==v->item_id;
 }
 /* The stock getPreviewIconAnimController@17ca5a4 looks up this exact Smi
  * index in ctrl+1a7 linked map. Check its current compact data membership
@@ -168,9 +168,8 @@ static void ld_preview_motion_child_inner(struct ld_dart_context *c){
        !ld_read_heap(original+0x13,&index,8)||index<0||index>=32||!ld_read_heap(anim+0xb,&ai,8)||index!=ai)return;
     unsigned arm=ld_preview_ui_find(id);if(arm<LD_PREVIEW_ARM_SLOTS)ld_preview_ui_sync_arm(arm);
     unsigned dir=ld_preview_direction_result(c->x[22],ld_preview_diag_ref(c,original,0x1b));
-    struct ld_preview_view v;struct ld_preview_lattice l;float ref;
-    if(!ld_preview_lattice_capture(id,&v,&l,&ref)||!v.actual_build||
-       !(ld_preview_motion_witness_slots(&v)&(1u<<(unsigned)index)))return;
+    struct ld_preview_child_identity v;
+    if(!ld_preview_lattice_child(id,(unsigned)index,&v))return;
     /* Bounded pose-cache selection preserves every tracked model even when
      * unrelated stationary folders hash to the same bucket. */
     ld_preview_motion_begin(id,v.generation);
@@ -206,7 +205,9 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
     /* Only an actual FlutterView.render from the attested compositeFrame
      * caller can expose the packet to synchronous native Engine::Render. */
     g_preview_motion_ui=NULL;
-    memset(&g_preview_ui_packet,0,sizeof g_preview_ui_packet);
+    /* Only the counted prefix is transferred. Each appended slot is
+     * initialized below or in append_static before it can be observed. */
+    g_preview_ui_packet.count=0;
     for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++){g_preview_ui_arm_states[i].rx_pending=0;g_preview_ui_arm_states[i].settle_pending=0;}
     if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;
     int any=0;for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++)any|=g_preview_arms[i].id>0;
@@ -229,14 +230,15 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
         int fit=ld_preview_lattice_capture(arm->id,&v,&l,&ref);
         if(v.id!=arm->id||!v.generation){state->rx_confirmed=0;continue;} /* tracked ID suppresses absent clone */
         struct ld_preview_motion_item *item=&g_preview_ui_packet.item[g_preview_ui_packet.count++];
+        memset(item,0,sizeof *item);
         item->id=arm->id;item->layout_generation=v.generation;
         item->fw=(float)v.fw;item->fh=(float)v.fh;item->reference_dp=ref;
-        if(fit&&v.actual_build&&!editing)ld_preview_motion_build(&v,v.generation,ref,item);
+        if(fit&&v.actual_build&&!editing)ld_preview_motion_build_from_layout(&v,v.generation,ref,&l,&v.motion,item);
         unsigned seen=0;int fresh=ld_preview_ui_fresh(&v,state->retire_epoch,&seen);
         int settled=item->valid&&fabs((item->lattice.origin[0]-l.origin[0])*v.fw)<=LD_PREVIEW_POSE_POS_EPS&&
             ((item->lattice.dims>>16)>=65278u);
-        struct ld_preview_mini stationary_mini;
-        if(ld_preview_encode_mini(&v,&stationary_mini,NULL))
+        const struct ld_preview_mini stationary_mini=v.motion.mini;
+        if(stationary_mini.mask)
             settled=settled&&item->mini.mask==stationary_mini.mask&&
                 fabs((item->mini.origin[0]-stationary_mini.origin[0])*v.fw)<=LD_PREVIEW_POSE_POS_EPS;
         if(settled&&fresh&&locked_id!=arm->id){
@@ -262,8 +264,7 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
                             /* Second qualifying frame carries exact static geometry.
                              * Untrack only after native Engine::Render consumes it. */
                             item->valid=1;item->lattice=l;item->lattice.dims=(l.dims&0xffffu)|0xffff0000u;
-                            struct ld_preview_mini rest;
-                            if(ld_preview_encode_mini(&v,&rest,NULL)&&ld_preview_groups_disjoint(&l,&rest,v.fw,v.fh))item->mini=rest;
+                            if(stationary_mini.mask&&ld_preview_groups_disjoint(&l,&stationary_mini,v.fw,v.fh))item->mini=stationary_mini;
                             else memset(&item->mini,0,sizeof item->mini);
                         }
                     }else state->rx_confirmed=0;
@@ -274,7 +275,7 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
             static unsigned reports;unsigned status=item->valid?settled?2u:1u:0u;
             if((state->logged_gen!=v.generation||state->logged_status!=status||now-state->last_log_ms>=250u)&&ld_preview_diag_claim(&reports,1,48)){
                 state->last_log_ms=now;state->logged_gen=v.generation;state->logged_status=status;
-                ld_blog("preview motion frame id=%lld gen=%llu ok=%u seen=%u need=%u settled=%d",(long long)v.id,(unsigned long long)v.generation,item->valid,seen,(unsigned)__builtin_popcount(ld_preview_motion_witness_slots(&v)),settled);
+                ld_blog("preview motion frame id=%lld gen=%llu ok=%u seen=%u need=%u settled=%d",(long long)v.id,(unsigned long long)v.generation,item->valid,seen,(unsigned)__builtin_popcount((v.motion.normal_slots|v.motion.mini_slots)),settled);
             }
         }
     }

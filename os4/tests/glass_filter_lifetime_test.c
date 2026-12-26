@@ -153,6 +153,40 @@ static void test_recent_scope_lifetime(void) {
     assert(__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == 0u);
     assert(ld_glass_filter_scope_lookup(victim) == LD_GLASS_SCOPE_GLOBAL);
 }
+/* Full-table differential against the legacy allocation/eviction policy.
+ * All keys have the same aligned low bits, some differ only by top-byte tag. */
+static void test_scope_churn(void) {
+    enum { N = LD_GLASS_FILTER_SCOPE_SLOTS, KEY_COUNT = N + 131 };
+    uintptr_t slots[N] = {0}, keys[KEY_COUNT];
+    unsigned cursor = g_ld_filter_scope_next;
+    for (unsigned i = 0; i < KEY_COUNT; ++i)
+        keys[i] = ((uintptr_t)(i % 5u + 1u) << 56) | ((uintptr_t)(i / 5u + 1u) << 21);
+    unsigned seed = 123456u;
+    for (unsigned step = 0; step < 3000; ++step) {
+        seed = 1664525u * seed + 1013904223u;
+        unsigned k = step < KEY_COUNT ? step : seed % KEY_COUNT;
+        int scope = step < KEY_COUNT ? LD_GLASS_SCOPE_ICON : (int)((seed >> 12) % LD_GLASS_SCOPE_COUNT);
+        unsigned slot = N, vacant = N;
+        for (unsigned j = 0; j < N; ++j) {
+            if ((slots[j] & ~LD_FILTER_SCOPE_MASK) == keys[k]) { slot = j; break; }
+            if (!slots[j] && vacant == N) vacant = j;
+        }
+        if (slot == N && scope) slot = vacant != N ? vacant : cursor++ % N;
+        if (slot != N) slots[slot] = scope ? keys[k] | (uintptr_t)scope : 0;
+        if (!scope && (step & 1u)) ld_glass_filter_scope_erase(keys[k]);
+        else ld_glass_filter_scope_put(keys[k], scope);
+        if (step % 41u == 0u || step == 2999u) {
+            for (unsigned i = 0; i < KEY_COUNT; ++i) {
+                int expected = LD_GLASS_SCOPE_GLOBAL;
+                for (unsigned j = 0; j < N; ++j)
+                    if ((slots[j] & ~LD_FILTER_SCOPE_MASK) == keys[i]) expected = (int)(slots[j] & LD_FILTER_SCOPE_MASK);
+                assert(ld_glass_filter_scope_lookup(keys[i]) == expected);
+            }
+        }
+    }
+    for (unsigned i = 0; i < KEY_COUNT; ++i) ld_glass_filter_scope_erase(keys[i]);
+    assert(__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == 0u);
+}
 static double scope_elapsed_ms(const struct timespec *a, const struct timespec *b) {
     return (b->tv_sec - a->tv_sec) * 1000.0 + (b->tv_nsec - a->tv_nsec) * 1e-6;
 }
@@ -185,6 +219,17 @@ static void bench_scope(void) {
     assert(sum == iterations * LD_GLASS_SCOPE_ICON);
     printf("scope paired cyclic hits: %.2f ms / %u lookups\n",
            scope_elapsed_ms(&start, &end), iterations);
+    /* A global/default clone is absent from this table. Even with other
+     * live components present, absence should not require a full scan. */
+    sum = 0;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (unsigned i = 0; i < iterations; ++i)
+        sum += (unsigned)ld_glass_filter_scope_lookup(base + 0x10000u + (i % 256u) * 8u);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    assert(sum == 0);
+    printf("scope cyclic misses: %.2f ms / %u lookups\n",
+           scope_elapsed_ms(&start, &end), iterations);
+
 }
 static int noop_destroy_calls;
 static void noop_destroy(void *p) { (void)p; ++noop_destroy_calls; }
@@ -696,7 +741,7 @@ int main(int argc, char **argv) {
     (void)ld_resolve_so;
     (void)ld_find_aot_pattern;
     if (argc == 2 && !strcmp(argv[1], "bench")) { bench_scope(); return 0; }
-    if (argc == 1 || !strcmp(argv[1], "recent")) test_recent_scope_lifetime();
+    if (argc == 1 || !strcmp(argv[1], "recent")) { test_recent_scope_lifetime(); test_scope_churn(); }
     if (argc == 1 || !strcmp(argv[1], "widget")) test_widget();
     if (argc == 1 || !strcmp(argv[1], "scope")) test_scope();
     if (argc == 1 || !strcmp(argv[1], "draw")) test_draw_scope();

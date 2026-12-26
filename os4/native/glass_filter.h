@@ -51,42 +51,87 @@ static pthread_mutex_t g_ld_filter_scope_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static inline void ld_glass_filter_icon_clone_erase(uintptr_t ptr);
 
+/* Bounded exact index over the existing global slot pool. Hash collisions
+ * share a set of candidate slots, never capacity or a cached material. A
+ * packed entry remains the sole authority (including the pointer's tag). */
+enum { LD_SCOPE_BUCKETS = 64, LD_SCOPE_WORDS = LD_GLASS_FILTER_SCOPE_SLOTS / 64 };
+_Static_assert(LD_SCOPE_WORDS * 64 == LD_GLASS_FILTER_SCOPE_SLOTS, "scope index width");
+static uint64_t g_ld_scope_candidates[LD_SCOPE_BUCKETS][LD_SCOPE_WORDS];
+static uint64_t g_ld_scope_occupied[LD_SCOPE_WORDS]; /* writers only, under lock */
+
+static inline unsigned ld_filter_scope_bucket(uintptr_t filter)
+{
+    uintptr_t key = filter >> 3;
+    return (unsigned)(key ^ (key >> 9) ^ (key >> 18)) & (LD_SCOPE_BUCKETS - 1u);
+}
+
+/* No key/result lifetime cached. A raster reader may cross a mutation but
+ * cannot claim a scope without re-reading the matching live packed entry. */
+static inline unsigned ld_filter_scope_find(uintptr_t filter, int *scope)
+{
+    const uint64_t *candidates = g_ld_scope_candidates[ld_filter_scope_bucket(filter)];
+    for (unsigned w = 0; w < LD_SCOPE_WORDS; ++w) {
+        uint64_t bits = __atomic_load_n(&candidates[w], __ATOMIC_ACQUIRE);
+        while (bits) {
+            unsigned slot = w * 64u + (unsigned)__builtin_ctzll(bits);
+            uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[slot], __ATOMIC_ACQUIRE);
+            if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) {
+                if (scope) *scope = (int)(entry & LD_FILTER_SCOPE_MASK);
+                return slot;
+            }
+            bits &= bits - 1u;
+        }
+    }
+    return LD_GLASS_FILTER_SCOPE_SLOTS;
+}
+
+static inline unsigned ld_filter_scope_allocate_locked(void)
+{
+    for (unsigned w = 0; w < LD_SCOPE_WORDS; ++w) {
+        uint64_t free_bits = ~g_ld_scope_occupied[w];
+        if (free_bits) return w * 64u + (unsigned)__builtin_ctzll(free_bits);
+    }
+    return g_ld_filter_scope_next++ % LD_GLASS_FILTER_SCOPE_SLOTS;
+}
+
+/* Publish the new candidate before publishing the new entry, then retire
+ * the old candidate. Writers serialize; readers never lock. No transient
+ * hole on same-bucket replacement, no stale scope on address reuse. */
+static inline void ld_filter_scope_store_locked(unsigned slot, uintptr_t next)
+{
+    unsigned w = slot / 64u;
+    uint64_t bit = UINT64_C(1) << (slot % 64u);
+    uintptr_t old = __atomic_load_n(&g_ld_filter_scope[slot], __ATOMIC_RELAXED);
+    unsigned ob = ld_filter_scope_bucket(old), nb = ld_filter_scope_bucket(next);
+    if (next && (!old || nb != ob)) {
+        uint64_t bits = __atomic_load_n(&g_ld_scope_candidates[nb][w], __ATOMIC_RELAXED);
+        __atomic_store_n(&g_ld_scope_candidates[nb][w], bits | bit, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&g_ld_filter_scope[slot], next, __ATOMIC_RELEASE);
+    if (old && (!next || ob != nb)) {
+        uint64_t bits = __atomic_load_n(&g_ld_scope_candidates[ob][w], __ATOMIC_RELAXED);
+        __atomic_store_n(&g_ld_scope_candidates[ob][w], bits & ~bit, __ATOMIC_RELEASE);
+    }
+    if (!old && next) {
+        g_ld_scope_occupied[w] |= bit;
+        __atomic_fetch_add(&g_ld_filter_scope_active, 1u, __ATOMIC_RELEASE);
+    } else if (old && !next) {
+        g_ld_scope_occupied[w] &= ~bit;
+        __atomic_fetch_sub(&g_ld_filter_scope_active, 1u, __ATOMIC_RELEASE);
+    }
+}
+
 static inline void ld_glass_filter_scope_put(uintptr_t filter, int scope)
 {
     if (!filter || (filter & LD_FILTER_SCOPE_MASK) ||
         scope < LD_GLASS_SCOPE_GLOBAL || scope >= LD_GLASS_SCOPE_COUNT) return;
     if (scope != LD_GLASS_SCOPE_ICON) ld_glass_filter_icon_clone_erase(filter);
     pthread_mutex_lock(&g_ld_filter_scope_lock);
-    unsigned slot = LD_GLASS_FILTER_SCOPE_SLOTS;
-    unsigned empty_slot = LD_GLASS_FILTER_SCOPE_SLOTS;
-    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {
-        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[i], __ATOMIC_RELAXED);
-        if (entry == 0u) {
-            if (empty_slot == LD_GLASS_FILTER_SCOPE_SLOTS) empty_slot = i;
-        } else if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < LD_GLASS_FILTER_SCOPE_SLOTS) {
-        /* Replacing an existing entry. */
-        if (scope == LD_GLASS_SCOPE_GLOBAL) {
-            __atomic_store_n(&g_ld_filter_scope[slot], 0u, __ATOMIC_RELEASE);
-            if (__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_RELAXED) > 0u)
-                __atomic_fetch_sub(&g_ld_filter_scope_active, 1u, __ATOMIC_RELEASE);
-        } else {
-            __atomic_store_n(&g_ld_filter_scope[slot], filter | (uintptr_t)scope, __ATOMIC_RELEASE);
-        }
-    } else if (scope != LD_GLASS_SCOPE_GLOBAL) {
-        /* Prefer an empty (freed) slot over evicting a live entry. */
-        unsigned target = (empty_slot < LD_GLASS_FILTER_SCOPE_SLOTS)
-            ? empty_slot
-            : (g_ld_filter_scope_next++ % LD_GLASS_FILTER_SCOPE_SLOTS);
-        int replacing_active = (__atomic_load_n(&g_ld_filter_scope[target], __ATOMIC_RELAXED) != 0u);
-        if (!replacing_active)
-            __atomic_fetch_add(&g_ld_filter_scope_active, 1u, __ATOMIC_RELEASE);
-        __atomic_store_n(&g_ld_filter_scope[target], filter | (uintptr_t)scope, __ATOMIC_RELEASE);
-    }
+    unsigned slot = ld_filter_scope_find(filter, NULL);
+    if (slot == LD_GLASS_FILTER_SCOPE_SLOTS && scope != LD_GLASS_SCOPE_GLOBAL)
+        slot = ld_filter_scope_allocate_locked();
+    if (slot < LD_GLASS_FILTER_SCOPE_SLOTS)
+        ld_filter_scope_store_locked(slot, scope != LD_GLASS_SCOPE_GLOBAL ? filter | (uintptr_t)scope : 0u);
     pthread_mutex_unlock(&g_ld_filter_scope_lock);
 }
 
@@ -100,33 +145,18 @@ static inline void ld_glass_filter_scope_erase(uintptr_t filter)
     ld_preview_clone_erase(filter);
 #endif
     if (__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == 0u) return;
-    int hit = 0;
-    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {
-        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[i], __ATOMIC_ACQUIRE);
-        if (entry != 0u && (entry & ~LD_FILTER_SCOPE_MASK) == filter) {
-            hit = 1;
-            break;
-        }
-    }
-    if (!hit) return;
+    unsigned slot = ld_filter_scope_find(filter, NULL);
+    if (slot == LD_GLASS_FILTER_SCOPE_SLOTS) return;
     pthread_mutex_lock(&g_ld_filter_scope_lock);
-    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {
-        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[i], __ATOMIC_RELAXED);
-        if (entry != 0u && (entry & ~LD_FILTER_SCOPE_MASK) == filter) {
-            __atomic_store_n(&g_ld_filter_scope[i], 0u, __ATOMIC_RELEASE);
-            if (__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_RELAXED) > 0u)
-                __atomic_fetch_sub(&g_ld_filter_scope_active, 1u, __ATOMIC_RELEASE);
-        }
-    }
+    /* A writer may have moved this key while we waited for the lock. */
+    uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[slot], __ATOMIC_RELAXED);
+    if ((entry & ~LD_FILTER_SCOPE_MASK) != filter) slot = ld_filter_scope_find(filter, NULL);
+    if (slot < LD_GLASS_FILTER_SCOPE_SLOTS) ld_filter_scope_store_locked(slot, 0u);
     pthread_mutex_unlock(&g_ld_filter_scope_lock);
 }
 
 static inline int ld_glass_filter_scope_lookup(uintptr_t filter)
 {
-    /* Unwrap and Acquire commonly visit the same filter consecutively.
-     * Cache only a slot index, never a pointer/scope result. Re-read its
-     * packed atomic entry on every lookup, preserving deletion, replacement,
-     * pointer reuse and full top-byte tag checks from the ordinary scan. */
     static __thread unsigned recent = LD_GLASS_FILTER_SCOPE_SLOTS;
     if (!filter || (filter & LD_FILTER_SCOPE_MASK)) return LD_GLASS_SCOPE_GLOBAL;
     if (__atomic_load_n(&g_ld_filter_scope_active, __ATOMIC_ACQUIRE) == 0u) return LD_GLASS_SCOPE_GLOBAL;
@@ -134,14 +164,10 @@ static inline int ld_glass_filter_scope_lookup(uintptr_t filter)
         uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[recent], __ATOMIC_ACQUIRE);
         if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) return (int)(entry & LD_FILTER_SCOPE_MASK);
     }
-    for (unsigned i = 0; i < LD_GLASS_FILTER_SCOPE_SLOTS; ++i) {
-        uintptr_t entry = __atomic_load_n(&g_ld_filter_scope[i], __ATOMIC_ACQUIRE);
-        if ((entry & ~LD_FILTER_SCOPE_MASK) == filter) {
-            recent = i;
-            return (int)(entry & LD_FILTER_SCOPE_MASK);
-        }
-    }
-    return LD_GLASS_SCOPE_GLOBAL;
+    int scope = LD_GLASS_SCOPE_GLOBAL;
+    unsigned slot = ld_filter_scope_find(filter, &scope);
+    if (slot < LD_GLASS_FILTER_SCOPE_SLOTS) recent = slot;
+    return scope;
 }
 
 /* Verified shared() copies are tracked independently of original scopes.

@@ -17,7 +17,11 @@ static inline int ld_icon_bg_creator_needs_stock(const struct ld_preview_heap *h
     uintptr_t creator=ld_preview_source_ref(h,r,0x17);
     return ld_preview_source_cid(h,creator)!=0x15e0u||ld_preview_source_ref(h,creator,7)!=element;
 }
-static inline uintptr_t ld_icon_bg_creator_element(const struct ld_preview_heap *h,uintptr_t layer,uintptr_t recipe){
+/* Report the render object only together with an exact, live creator match.
+ * Both results stay inside this synchronous UI observation. */
+static inline uintptr_t ld_icon_bg_creator_element(const struct ld_preview_heap *h,uintptr_t layer,uintptr_t recipe,
+                                                  uintptr_t *render){
+    *render=0;
     if(ld_preview_source_cid(h,layer)!=0x170du||ld_preview_source_cid(h,recipe)!=0x27bfu||
        ld_preview_source_ref(h,layer,0x4f)!=recipe)return 0;
     uintptr_t creator=ld_preview_source_ref(h,layer,0x3f);
@@ -28,7 +32,7 @@ static inline uintptr_t ld_icon_bg_creator_element(const struct ld_preview_heap 
     if(ld_preview_source_cid(h,r)!=0x17fau||ld_preview_source_ref(h,r,0x17)!=creator||
        ld_preview_source_ref(h,r,0x6f)!=recipe||
        ld_preview_source_ref(h,ld_preview_source_ref(h,r,0x33),0xb)!=layer)return 0;
-    return element;
+    *render=r;return element;
 }
 enum ld_icon_bg_stage {LD_ICON_BG_STATE=1,LD_ICON_BG_DIRECT_NOT_VERIFIED,LD_ICON_BG_BUILDER,LD_ICON_BG_CLIP,
     LD_ICON_BG_ANCESTORS,LD_ICON_BG_STACK,LD_ICON_BG_OK};
@@ -50,8 +54,9 @@ static inline int ld_icon_bg_size_candidate(double w,double h,double reference_p
     return isfinite(w)&&isfinite(h)&&w>=12&&h>=12&&w<=hi&&h<=hi&&fabs(w-h)<=fmin(w,h)*.2;
 }
 static inline int ld_icon_bg_closure(const struct ld_preview_heap *h,uintptr_t widget,uintptr_t entry){
+    if(!entry||ld_preview_source_cid(h,widget)!=0x25cbu)return 0;
     uintptr_t closure=ld_preview_source_ref(h,widget,0xb),code=0;
-    return entry&&ld_preview_source_cid(h,widget)==0x25cbu&&ld_preview_source_cid(h,closure)==0x39u&&
+    return ld_preview_source_cid(h,closure)==0x39u&&
         h->read(closure+0x1f,&code,8)&&code==entry;
 }
 static inline void ld_icon_bg_probe_cid(struct ld_icon_bg_probe *p,unsigned cid){if(p->n<12)p->cid[p->n++]=cid;}
@@ -62,8 +67,8 @@ static inline int ld_icon_bg_witness_checked(const struct ld_preview_heap *h,uin
     if(!h||!element||!entry||!outer_entry)return 0;
     uintptr_t widget=ld_preview_source_ref(h,element,0x17);
     uintptr_t state=ld_preview_source_ref(h,element,0x3f);
-    ld_icon_bg_probe_cid(p,ld_preview_source_cid(h,widget));
-    if(ld_preview_source_cid(h,widget)!=0x2486u||!state||
+    unsigned widget_cid=ld_preview_source_cid(h,widget);ld_icon_bg_probe_cid(p,widget_cid);
+    if(widget_cid!=0x2486u||!state||
        ld_preview_source_ref(h,state,0xb)!=widget||ld_preview_source_ref(h,state,0xf)!=element)return 0;
     uintptr_t builder=ld_preview_source_ref(h,element,7),bw=ld_preview_source_ref(h,builder,0x17);
     uintptr_t clip=0,cw=0,clip_child=0;
@@ -83,11 +88,11 @@ static inline int ld_icon_bg_witness_checked(const struct ld_preview_heap *h,uin
        ld_preview_source_cid(h,ld_preview_source_ref(h,clip,0x3b))!=0x17f8u)return 0;
     p->stage=LD_ICON_BG_ANCESTORS;
     int outer_seen=0,sized_seen=0;
-    uintptr_t child=clip;
+    uintptr_t child=clip,ch=cw;
     for(unsigned i=0;i<12;i++){
         uintptr_t parent=ld_preview_source_ref(h,child,7);
         if(!parent||parent==child)return 0;
-        uintptr_t pw=ld_preview_source_ref(h,parent,0x17),ch=ld_preview_source_ref(h,child,0x17);
+        uintptr_t pw=ld_preview_source_ref(h,parent,0x17);
         unsigned cid=ld_preview_source_cid(h,pw);ld_icon_bg_probe_cid(p,cid);
         if(cid==0x2485u)outer_seen=1;
         if(cid==0x21c9u&&outer_seen&&ld_preview_source_ref(h,pw,0xb)==ch)sized_seen=1;
@@ -103,9 +108,27 @@ static inline int ld_icon_bg_witness_checked(const struct ld_preview_heap *h,uin
                 ld_preview_source_ref(h,arr,0x13)!=0))return 0;
             p->stage=LD_ICON_BG_OK;p->branch_element=child;return 1;
         }
-        child=parent;
+        child=parent;ch=pw;
     }
     return 0;
+}
+/* UI mutator only, within a single native observation (no Dart calls).
+ * In this ABI Element.parent and Element.widget are 16 bytes apart. Read
+ * them together instead of entering process_vm_readv twice per ancestor.
+ * Preserve the exact-field fallback if the combined range is unreadable. */
+struct ld_icon_bg_ancestor {uintptr_t el,next,widget;};
+static inline int ld_icon_bg_ancestor_next(const struct ld_preview_heap *h,struct ld_icon_bg_ancestor *it){
+    uintptr_t el=it->next;
+    if(!el||el==it->el)return 0;
+    it->el=el;uint32_t fields[5];
+    if(h->read(el+7,fields,sizeof fields)){
+        it->next=ld_preview_source_decode(h,fields[0]);
+        it->widget=ld_preview_source_decode(h,fields[4]);
+    }else{
+        it->next=ld_preview_source_ref(h,el,7);
+        it->widget=ld_preview_source_ref(h,el,0x17);
+    }
+    return 1;
 }
 /* Exact 1383: the outer Obx captures ShortcutIconWidget; only -104 is
  * the AllApps container. Require the actual LaptopCellScreen page Obx
@@ -120,11 +143,10 @@ static inline int ld_icon_bg_allapps_witness(const struct ld_preview_heap *h,uin
     uintptr_t owner=ld_preview_source_ref(h,ctx,0xf),ctrl=ld_preview_source_ref(h,owner,0x2b);
     uintptr_t item=ld_preview_source_ref(h,ctrl,0x15b);int64_t container=0;
     if(!item||!h->read(item+0x47,&container,8)||container!=-104)return 0;
-    uintptr_t el=branch,screen_widget=0;
-    for(unsigned i=0;i<128;i++){
-        uintptr_t parent=ld_preview_source_ref(h,el,7);
-        if(!parent||parent==el)return 0;
-        el=parent;w=ld_preview_source_ref(h,el,0x17);
+    struct ld_icon_bg_ancestor it={.el=branch,.next=ld_preview_source_ref(h,branch,7)};
+    uintptr_t screen_widget=0;
+    for(unsigned i=0;i<128&&ld_icon_bg_ancestor_next(h,&it);i++){
+        w=it.widget;
         if(screen_widget&&w==screen_widget)return 1;
         if(!screen_widget&&ld_icon_bg_closure(h,w,page_entry)){
             closure=ld_preview_source_ref(h,w,0xb);ctx=ld_preview_source_ref(h,closure,0x17);
@@ -142,13 +164,9 @@ static inline int ld_icon_bg_drawer_witness(const struct ld_preview_heap *h,uint
                                             uintptr_t outer_entry,uintptr_t drawer_entry,
                                             ld_icon_bg_drawer_proof_fn prove){
     if(!drawer_entry||!prove||!ld_icon_bg_closure(h,ld_preview_source_ref(h,branch,0x17),outer_entry))return 0;
-    uintptr_t el=branch;
-    for(unsigned i=0;i<256;i++){
-        uintptr_t parent=ld_preview_source_ref(h,el,7);
-        if(!parent||parent==el)return 0;
-        el=parent;
-        if(ld_preview_source_cid(h,ld_preview_source_ref(h,el,0x17))==0x2162u&&
-           prove(h,el,drawer_entry))return 1;
+    struct ld_icon_bg_ancestor it={.el=branch,.next=ld_preview_source_ref(h,branch,7)};
+    for(unsigned i=0;i<256&&ld_icon_bg_ancestor_next(h,&it);i++){
+        if(ld_preview_source_cid(h,it.widget)==0x2162u&&prove(h,it.el,drawer_entry))return 1;
     }
     return 0;
 }

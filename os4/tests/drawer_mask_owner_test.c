@@ -6,8 +6,12 @@
 #include "icon_background_owner.h"
 #define BASE UINT64_C(0x100000000)
 #define OBJ(o) (BASE+(o)+1u)
-static unsigned char mem[8192];
+static unsigned char mem[32768];
+static unsigned reads;
+static int narrow_only;
 static int rd(uintptr_t p,void*out,size_t n){
+    ++reads;
+    if(narrow_only&&n>8)return 0;
     if(p<BASE||p-BASE>sizeof mem||n>sizeof mem-(p-BASE))return 0;
     memcpy(out,mem+p-BASE,n);return 1;
 }
@@ -49,6 +53,26 @@ int main(void){
     ref(between+7,element);
     assert(!ld_icon_bg_drawer_witness(&h,branch,outer_code+4,code,ld_drawer_mask_widget_witness));
     assert(!ld_icon_bg_drawer_witness(&h,branch,outer_code,code+4,ld_drawer_mask_widget_witness));
+    /* One known chain, independently rebuilt each call. No cached positive or
+     * negative may survive a reparent. In the dense normal path each step
+     * needs the Element's links and its widget CID, not three remote reads. */
+    const unsigned depth=96;const uintptr_t first=OBJ(8192),plain_widget=OBJ(7200);
+    for(unsigned i=0;i<depth;i++){
+        uintptr_t el=first+i*64;
+        ref(el+7,i+1==depth?h.null_obj:el+64);ref(el+0x17,plain_widget);
+    }
+    ref(branch+7,first);reads=0;
+    assert(!ld_icon_bg_drawer_witness(&h,branch,outer_code,code,ld_drawer_mask_widget_witness));
+    printf("ordinary drawer ancestry, %u plain ancestors: %u checked reads\n",depth,reads);
+    assert(reads<=2*depth+8);
+    uintptr_t last=first+(depth-1)*64;
+    ref(last+7,element);
+    assert(ld_icon_bg_drawer_witness(&h,branch,outer_code,code,ld_drawer_mask_widget_witness));
+    narrow_only=1; /* failed combined read must retain the old exact-read route */
+    assert(ld_icon_bg_drawer_witness(&h,branch,outer_code,code,ld_drawer_mask_widget_witness));
+    ref(last+7,last);
+    assert(!ld_icon_bg_drawer_witness(&h,branch,outer_code,code,ld_drawer_mask_widget_witness));
+    narrow_only=0;ref(branch+7,between);
     /* Same geometry or same mask class is not ownership. */
     assert(!ld_drawer_mask_widget_witness(&h,element,code+4));
     ref(builder+0x13,OBJ(3000));assert(!ld_drawer_mask_shader_peer(&h,ro,layer,code,vt));
@@ -85,6 +109,11 @@ int main(void){
     assert(!ld_drawer_mask_key(&g_drawer_mask_layers,native_layer+8*LD_DRAWER_MASK_OWNER_SLOTS,1));
     assert(g_drawer_mask_layers.live==LD_DRAWER_MASK_OWNER_SLOTS);
     assert(ld_drawer_mask_is_layer(native_layer));
+    assert(ld_drawer_mask_key(&g_drawer_mask_layers,native_layer,-1));
+    assert(g_drawer_mask_layers.live==LD_DRAWER_MASK_OWNER_SLOTS-1);
+    for(unsigned i=0;i<g_drawer_mask_layers.live;i++)assert(g_drawer_mask_layers.keys[i]);
+    assert(ld_drawer_mask_is_layer(native_layer+8*(LD_DRAWER_MASK_OWNER_SLOTS-1)));
+    assert(ld_drawer_mask_key(&g_drawer_mask_layers,native_layer,1));
     g_drawer_mask_owner_ready=0;assert(!ld_drawer_mask_is_layer(native_layer));
     puts("PASS exact ordinary drawer mask owner, peer and independent native lifetimes");
     return 0;

@@ -72,11 +72,20 @@ class PreviewShaderAbiTest(unittest.TestCase):
         self.assertEqual([types[t] for t in structs[uid]], expected_types)
         self.assertTrue(all(33 in b and 34 in b for b in bindings.values()))
         self.assertEqual({(b[34],b[33]) for b in bindings.values()}, {(0,64),(0,65),(0,66)})
-        # Baseline compiled by the same glslc target had 22 static image sample
-        # opcodes. The child embeds its displacement into existing samples,
-        # not an extra sample loop. This is an instruction-budget check,
-        # NOT a GPU frame-time measurement or dynamic instruction count.
-        self.assertEqual(sum(counts[x] for x in range(87, 98)), 22)
+        # With the same target, sharing the center RGB across spectral and
+        # ring-fill paths reduces static image instructions from 22 to 17.
+        # Count instructions, not texture bandwidth or frame-time savings.
+        self.assertLessEqual(sum(counts[x] for x in range(87, 98)), 17)
+
+    def test_spectral_and_ring_fill_share_the_ungraded_center_sample(self):
+        src = (ROOT / "prismal_os4.frag").read_text()
+        self.assertEqual(src.count("sampleBodyBackdrop(uvCenter, useBlur, hasSharpTex)"), 1)
+        self.assertNotIn("texture(u_blurredTexture, uvCenter)", src)
+        self.assertIn("optical27Grade(centerBody, faceGain", src)
+        # The removed zero-displacement blue iteration contributes only green;
+        # retain addition order and six displaced samples in the seven-tap case.
+        self.assertIn("accum.g += centerBody.g;", src)
+        self.assertIn("for (int j = 1; j < 4; ++j)", src)
 
     def test_motion_opacity_is_opt_in_and_child_only(self):
         text = (ROOT / "prismal_os4.frag").read_text()
