@@ -72,6 +72,12 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
             toggle(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE, stationarySamplingOverrideTitle,
                 stationarySamplingOverrideSummary),
             row(stationarySamplingScaleSpec, listOf(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE to true)),
+            toggle(ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_CAP, scrollSamplingCapTitle,
+                scrollSamplingCapSummary, listOf(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE to true)),
+            row(scrollSamplingScaleSpec, listOf(
+                ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE to true,
+                ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_CAP to true,
+            )),
             toggle(ConfigSchema.Glass.MOTION_DOWNSAMPLE, "滚动与动画时简化玻璃着色",
                 "开启后在桌面滑动、打开文件夹等动画期间临时简化焦散等高开销着色以提升流畅度；关闭后动画期间保持完整着色；实时生效"),
             SettingsBlock.Header("sampling.debug", "调试显示"),

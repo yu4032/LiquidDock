@@ -164,6 +164,8 @@ static inline const struct ld_prismal_conf_entry *ld_prismal_conf_table(size_t *
         {"prismal_motion_downsample", offsetof(struct ld_prismal_options, motion_downsample), 1, 0, 1},
         {"prismal_icon_return_fade", offsetof(struct ld_prismal_options, icon_return_fade), 1, 0, 1},
         {"prismal_stationary_sampling_scale", offsetof(struct ld_prismal_options, stationary_sampling_scale), 0, 0.25, 1.0},
+        {"prismal_scroll_sampling_cap", offsetof(struct ld_prismal_options, scroll_sampling_cap), 1, 0, 1},
+        {"prismal_scroll_sampling_scale", offsetof(struct ld_prismal_options, scroll_sampling_scale), 0, 0.25, 1.0},
     };
     *out_n = sizeof(tbl) / sizeof(tbl[0]);
     return tbl;

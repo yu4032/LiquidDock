@@ -73,6 +73,13 @@ class Os4NativeConfTest {
             val disabled = Os4MainScreenOptions.fromPreferences(base + mapOf(overrideKey to false, scaleKey to 65))!!
             assertTrue(disabled.contains("prismal_disable_stationary_downsample=0\n"))
             assertTrue(disabled.contains("prismal_stationary_sampling_scale=0.65\n"))
+            val scrollCap = Os4MainScreenOptions.fromPreferences(base + mapOf(
+                ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_CAP.name() to true,
+                ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_SCALE.name() to 45,
+            ))!!
+            assertTrue(scrollCap.contains("prismal_scroll_sampling_cap=1\n"))
+            assertTrue(scrollCap.contains("prismal_scroll_sampling_scale=0.45\n"))
+            assertNull(Os4MainScreenOptions.fromPreferences(base + (ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_SCALE.name() to 24)))
             assertNull(Os4MainScreenOptions.fromPreferences(base + (scaleKey to 24)))
             assertNull(Os4MainScreenOptions.fromPreferences(base + (scaleKey to 101)))
         }

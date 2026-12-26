@@ -245,6 +245,12 @@ static inline void ld_prismal_set_widget_bg_offsets(double o2x2_x, double o2x2_y
     g_prismal_wg_bg_off_4x4_y = isfinite(o4x4_y) ? (float)o4x4_y : 0.0f;
 }
 
+static void (*g_scroll_motion_publish_fn)(int enabled, double scale);
+static void (*g_scroll_motion_init_fn)(int enabled, double scale);
+static float (*g_scroll_motion_compose_cap_fn)(float scale);
+static int (*g_scroll_motion_remove_install_fn)(const struct native_api *api, const struct ld_hyper_engine_info *eng) __attribute__((unused));
+static void (*g_scroll_motion_debug_acq_fn)(int is_scroll_tx, int ok) __attribute__((unused));
+
 static void ld_prismal_maybe_reload_ns(int64_t now_ns);
 
 static void ld_prismal_update_motion(void *pass)
@@ -740,6 +746,9 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
             ld_prismal_publish_opts_locked(&conf.prismal, conf.prismal_scopes);
             ld_glass_sampling_publish(conf.prismal.disable_stationary_downsample,
                  conf.prismal.icon_downsample, conf.prismal.stationary_sampling_scale);
+            if (g_scroll_motion_publish_fn)
+                g_scroll_motion_publish_fn(conf.prismal.scroll_sampling_cap,
+                                           conf.prismal.scroll_sampling_scale);
             pthread_mutex_unlock(&g_prismal_conf_lock);
             __atomic_store_n(&g_home_options.prismal.disable_stationary_downsample,
                              conf.prismal.disable_stationary_downsample ? 1 : 0,
@@ -1301,7 +1310,10 @@ __attribute__((used)) static float ld_compose_sampling_scale(float vendor)
     if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
         vendor != 0.25f) return 1.0f;
-    return ld_glass_sampling_target(ld_glass_sampling_current());
+    float s = ld_glass_sampling_target(ld_glass_sampling_current());
+    float (*cap_fn)(float) = __atomic_load_n(&g_scroll_motion_compose_cap_fn, __ATOMIC_ACQUIRE);
+    if (cap_fn) s = cap_fn(s);
+    return s;
 }
 
 /* Remember a native wallpaper input, but only an explicitly identified live
@@ -2365,9 +2377,13 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
                                         const struct ld_prismal_options *initial_opts)
 {
     static int state;
-    if (initial_opts)
+    if (initial_opts) {
         ld_glass_sampling_initialize(initial_opts->disable_stationary_downsample,
             initial_opts->icon_downsample, initial_opts->stationary_sampling_scale);
+        if (g_scroll_motion_init_fn)
+            g_scroll_motion_init_fn(initial_opts->scroll_sampling_cap,
+                                    initial_opts->scroll_sampling_scale);
+    }
     if (state) return;
     if (!gui_enabled && access(LD_PRISMAL_MARKER, F_OK) != 0) {
         return;
@@ -2394,8 +2410,12 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     int ws_motion_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_MOTION,
         "workstation animation glass bypass");
     if(g_home_options.glass_enabled&&g_home_options.glass_icons&&ld_drawer_parent_install(&eng)&&
-       ld_drawer_cache_route_install(api,&eng))
+       ld_drawer_cache_route_install(api,&eng)){
         __atomic_store_n(&g_drawer_parent_frame_cleanup,ld_drawer_parent_frame_end,__ATOMIC_RELEASE);
+        int (*rm_install)(const struct native_api *, const struct ld_hyper_engine_info *) =
+            __atomic_load_n(&g_scroll_motion_remove_install_fn, __ATOMIC_ACQUIRE);
+        if (rm_install) (void)rm_install(api, &eng);
+    }
 #endif
 
     uintptr_t pipe_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller10PipelineVK6CreateE",

@@ -252,6 +252,9 @@ static inline enum ld_glass_acquire_mode ld_glass_apply_obj(void *obj, int from_
     return ld_glass_apply_obj_with_policy(obj, from_unwrap, ld_glass_sampling_current());
 }
 
+static int (*g_scroll_motion_acq_before_fn)(void *canvas, void *filter, uintptr_t id, uintptr_t engaged, uint64_t sampling, void *tx_buf) __attribute__((unused));
+static int (*g_scroll_motion_acq_after_fn)(void *tx_buf, bool ok, const void *result) __attribute__((unused));
+
 /* Canvas::AcquireGlassBlurTextures reads blur_refract/blur_background straight from the
  * filter; apply the customization right before it so icon/folder blur follows it. */
 static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3, void *a4, void *a5, int w6, float s0)
@@ -360,9 +363,31 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         if(!drawer_private)
             drawer_private=ld_drawer_root_key_before(canvas,filter,(uintptr_t)a3,(uintptr_t)a4,&drawer_tx);
     }
+    int scroll_private=0;
+    _Alignas(16) uint8_t scroll_tx_buf[128];
+    uintptr_t acq_lr=(uintptr_t)__builtin_return_address(0);
+    int (*sm_before)(void*,void*,uintptr_t,uintptr_t,uint64_t,void*)=
+        __atomic_load_n(&g_scroll_motion_acq_before_fn,__ATOMIC_ACQUIRE);
+    int (*sm_after)(void*,bool,const void*)=
+        __atomic_load_n(&g_scroll_motion_acq_after_fn,__ATOMIC_ACQUIRE);
+    int sm_pa=__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE);
+    int sm_cv=__atomic_load_n(&g_ld_compose_scale_verified,__ATOMIC_ACQUIRE);
+    int scroll_callsite=(w6==0&&acq_lr==g_ld_drawer_parent_engine_base+0xc3f2a0u)||
+                        (w6==1&&acq_lr==g_ld_drawer_parent_engine_base+0xc35bb0u);
+    if(!drawer_private&&sm_before&&sm_after&&
+       (mode==LD_GLASS_ACQUIRE_NATIVE||mode==LD_GLASS_ACQUIRE_FOLDER)&&
+       sm_pa&&sm_cv&&filter&&a5&&scroll_callsite){
+        scroll_private=sm_before(canvas,filter,(uintptr_t)a3,(uintptr_t)a4,sampling,scroll_tx_buf);
+    }
 #endif
     bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
 #if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
+    if(scroll_private){
+        int scroll_res=sm_after(scroll_tx_buf,ok,a5);
+        if(g_scroll_motion_debug_acq_fn)g_scroll_motion_debug_acq_fn(1,scroll_res>0);
+        if(scroll_res<0)
+            ok=g_orig_acquire_blur(canvas,filter,a2,a3,a4,a5,w6,s0);
+    }
     /* The original rate is restored even on a capture failure. If a private
      * cache hit cannot be proven to belong to this mask/frame, discard it
      * using native Acquire's existing result ownership path. */
