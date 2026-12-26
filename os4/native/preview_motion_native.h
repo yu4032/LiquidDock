@@ -10,16 +10,25 @@ static uintptr_t g_preview_motion_engine_base;
 static uint64_t g_preview_motion_scene_serial;
 static __thread const struct ld_preview_scene_packet *g_preview_motion_ui;
 static __thread const struct ld_preview_scene_packet *g_preview_motion_paint;
+static void (*g_scroll_motion_engine_render_hook)(uintptr_t tree, uintptr_t root, uintptr_t lr);
+static int (*g_scroll_motion_raster_enter_hook)(uintptr_t tree, uintptr_t root, uintptr_t lr);
+static void (*g_scroll_motion_raster_exit_hook)(int prev);
 static void (*g_orig_preview_engine_render)(void*,int64_t,uintptr_t*,float);
 static int (*g_orig_preview_scoped_raster)(void*,const void*,bool,void*,int64_t);
 static void ld_preview_engine_render(void *engine,int64_t view,uintptr_t *unique_tree,float dpr) {
     /* std::unique_ptr is passed by invisible reference (x2), confirmed by
      * exact Engine::Render prologue. The live root pair is LayerTree+0. */
+    uintptr_t lr=(uintptr_t)__builtin_return_address(0);
+    void (*scroll_render)(uintptr_t,uintptr_t,uintptr_t)=__atomic_load_n(&g_scroll_motion_engine_render_hook,__ATOMIC_ACQUIRE);
+    if(scroll_render&&unique_tree){
+        uintptr_t tree=*unique_tree,root=0;
+        if(tree&&!(tree&7u))memcpy(&root,(const void*)tree,sizeof root);
+        scroll_render(tree,root,lr);
+    }
     if(__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE)&&unique_tree) {
         uintptr_t tree=*unique_tree,root=0;
         if(tree && !(tree&7u)) {
             memcpy(&root,(const void*)tree,sizeof root);
-            uintptr_t lr=(uintptr_t)__builtin_return_address(0);
             const struct ld_preview_scene_packet *ui=lr==g_preview_motion_engine_base+0xf338c4u?g_preview_motion_ui:NULL;
             if(ui&&ui->count) {
                 struct ld_preview_scene_packet frozen=*ui;
@@ -44,12 +53,15 @@ static int ld_preview_scoped_raster(void *frame,const void *tree,bool ignore_cac
     struct ld_preview_scene_packet packet;
     const struct ld_preview_scene_packet *old=g_preview_motion_paint;
     uintptr_t root=0,lr=(uintptr_t)__builtin_return_address(0);
+    if(tree)memcpy(&root,tree,sizeof root);
+    int (*scroll_enter)(uintptr_t,uintptr_t,uintptr_t)=__atomic_load_n(&g_scroll_motion_raster_enter_hook,__ATOMIC_ACQUIRE);
+    void (*scroll_exit)(int)=__atomic_load_n(&g_scroll_motion_raster_exit_hook,__ATOMIC_ACQUIRE);
+    int prev_scroll=scroll_enter?scroll_enter((uintptr_t)tree,root,lr):0;
     g_preview_motion_paint=NULL;
     /* On-screen Rasterizer::DrawToSurfacesUnsafe at e381e8 has exact
      * virtual dispatch to ScopedFrame::Raster. Offscreen raster does not. */
     if(lr==g_preview_motion_engine_base+0xe381ecu &&
        __atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE)&&tree) {
-        memcpy(&root,tree,sizeof root);
         if(ld_preview_scene_lookup((uintptr_t)tree,root,&packet)) {
             g_preview_motion_paint=&packet;
             if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) {
@@ -63,6 +75,7 @@ static int ld_preview_scoped_raster(void *frame,const void *tree,bool ignore_cac
     }
     int result=g_orig_preview_scoped_raster(frame,tree,ignore_cache,damage,view);
     g_preview_motion_paint=old;
+    if(scroll_exit)scroll_exit(prev_scroll);
     return result;
 }
 static inline void ld_preview_motion_clone_bind(uintptr_t src,uintptr_t dst,uintptr_t lr,int64_t id) {

@@ -14,6 +14,8 @@
 static uintptr_t g_ld_icon_rect_witness_base;
 static unsigned g_ld_icon_nested_rect_witness_ready;
 static void (*g_drawer_parent_frame_cleanup)(void);
+static int (*g_scroll_motion_root_enter_hook)(void *ctx);
+static void (*g_scroll_motion_root_exit_hook)(int prev);
 
 struct ld_rf_hfa4 { float x,y,r,b; };
 typedef void (*ld_rf_render_target_fn)(void *, void *, void *, struct ld_rf_hfa4, unsigned, const float *);
@@ -81,7 +83,12 @@ static void ld_rf_render_target_scoped(void *context,void *target,void *list,
         (lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||lr==g_rf_engine_base+0xf4d2d0u))?&scope:NULL;
     void (*cleanup)(void)=__atomic_load_n(&g_drawer_parent_frame_cleanup,__ATOMIC_ACQUIRE);
     if(!prior&&cleanup)cleanup();
+    int (*scroll_enter)(void*)=__atomic_load_n(&g_scroll_motion_root_enter_hook,__ATOMIC_ACQUIRE);
+    void (*scroll_exit)(int)=__atomic_load_n(&g_scroll_motion_root_exit_hook,__ATOMIC_ACQUIRE);
+    int scroll_root=!prior&&(lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||lr==g_rf_engine_base+0xf4d2d0u);
+    int prev_scroll=(scroll_root&&scroll_enter)?scroll_enter(context):0;
     g_rf_render_target_orig(context,target,list,rect,flag,matrix);
+    if(scroll_root&&scroll_exit)scroll_exit(prev_scroll);
     if(!prior&&cleanup)cleanup();
     g_ld_icon_rect_witness=prior;
 }

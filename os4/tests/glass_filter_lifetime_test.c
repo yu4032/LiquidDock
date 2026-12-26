@@ -686,6 +686,93 @@ static void test_shared_lifetime_verified(void) {
     eng.text_end-=4;assert(!VERIFY_SHARED());
 #undef VERIFY_SHARED
 }
+static int fake_scroll_shared_eligible_flag;
+static int fake_scroll_shared_eligible(uint64_t sampling) {
+    (void)sampling;
+    return fake_scroll_shared_eligible_flag;
+}
+static float scroll_shared_observed_s0;
+static int scroll_shared_observed_mode;
+static bool scroll_shared_acquire(void *canvas, void *filter, void *a2, void *a3,
+                                  void *a4, void *a5, int w6, float s0) {
+    (void)canvas; (void)filter; (void)a2; (void)a3; (void)a4; (void)a5; (void)w6;
+    scroll_shared_observed_s0 = s0;
+    scroll_shared_observed_mode = g_tls_in_glass_acquire;
+    return true;
+}
+static void test_scroll_shared_cache_policy(void) {
+    uintptr_t vt = (uintptr_t)&g_home_options;
+    memcpy(sampling_other, &vt, sizeof vt);
+    g_glass_vt_expect = vt;
+    g_prismal_glass_active = 1;
+    g_home_options.glass_enabled = 1;
+    g_home_options.glass_icons = 1;
+    ld_glass_sampling_publish(1, 1, 0.30);
+    g_ld_gse_draw_kind = NULL;
+    g_ld_gse_tls_kind = LD_GLASS_KIND_LARGE_FOLDER;
+    g_ld_gse_tls_kind_known = 1;
+    const uintptr_t obj = (uintptr_t)sampling_other;
+    sampling_other[0x38] = 1;
+    g_scroll_motion_shared_eligible_fn = fake_scroll_shared_eligible;
+    fake_scroll_shared_eligible_flag = 1;
+
+    /* Admitted scopes during scroll motion: GLOBAL, LARGE_FOLDER, DOCK, WIDGET */
+    const int admitted[] = {
+        LD_GLASS_SCOPE_GLOBAL, LD_GLASS_SCOPE_LARGE_FOLDER,
+        LD_GLASS_SCOPE_DOCK, LD_GLASS_SCOPE_WIDGET,
+    };
+    for (unsigned i = 0; i < sizeof admitted / sizeof admitted[0]; i++) {
+        ld_glass_filter_scope_put(obj, admitted[i]);
+        set_sampling_rate(sampling_other, -1);
+        assert(ld_glass_apply_obj(sampling_other, 1) == LD_GLASS_ACQUIRE_SCROLL_SHARED);
+        assert(get_sampling_rate(sampling_other) == 0);
+        g_orig_acquire_blur = scroll_shared_acquire;
+        scroll_shared_observed_s0 = -1.0f;
+        scroll_shared_observed_mode = -1;
+        assert(ld_acquire_blur_hook(NULL, sampling_other, NULL, NULL, NULL, NULL, 0, 0.25f));
+        assert(scroll_shared_observed_mode == LD_GLASS_ACQUIRE_SCROLL_SHARED);
+        assert(scroll_shared_observed_s0 == 0.25f);
+        assert(g_tls_in_glass_acquire == LD_GLASS_ACQUIRE_OUTSIDE);
+    }
+
+    /* Excluded scopes: POPUP, RECENTS, and window_blur == 0 */
+    const int excluded[] = { LD_GLASS_SCOPE_POPUP, LD_GLASS_SCOPE_RECENTS };
+    for (unsigned i = 0; i < sizeof excluded / sizeof excluded[0]; i++) {
+        ld_glass_filter_scope_put(obj, excluded[i]);
+        set_sampling_rate(sampling_other, 0);
+        assert(ld_glass_apply_obj(sampling_other, 1) != LD_GLASS_ACQUIRE_SCROLL_SHARED);
+        assert(get_sampling_rate(sampling_other) == -1);
+    }
+    ld_glass_filter_scope_put(obj, LD_GLASS_SCOPE_LARGE_FOLDER);
+    sampling_other[0x38] = 0;
+    set_sampling_rate(sampling_other, 0);
+    assert(ld_glass_apply_obj(sampling_other, 1) == LD_GLASS_ACQUIRE_FOLDER);
+    assert(get_sampling_rate(sampling_other) == -1);
+
+    /* Returning stationary immediately restores rate=-1 and normal mode */
+    sampling_other[0x38] = 1;
+    set_sampling_rate(sampling_other, -1);
+    assert(ld_glass_apply_obj(sampling_other, 1) == LD_GLASS_ACQUIRE_SCROLL_SHARED);
+    assert(get_sampling_rate(sampling_other) == 0);
+    fake_scroll_shared_eligible_flag = 0;
+    assert(ld_glass_apply_obj(sampling_other, 1) == LD_GLASS_ACQUIRE_FOLDER);
+    assert(get_sampling_rate(sampling_other) == -1);
+    ld_glass_filter_scope_put(obj, LD_GLASS_SCOPE_DOCK);
+    set_sampling_rate(sampling_other, 0);
+    assert(ld_glass_apply_obj(sampling_other, 1) == LD_GLASS_ACQUIRE_NATIVE);
+    assert(get_sampling_rate(sampling_other) == -1);
+
+    ld_glass_filter_scope_erase(obj);
+    g_scroll_motion_shared_eligible_fn = NULL;
+    g_ld_gse_tls_kind = LD_GLASS_KIND_NONE;
+    g_ld_gse_tls_kind_known = 0;
+    g_home_options.glass_enabled = 0;
+    g_home_options.glass_icons = 0;
+    g_prismal_glass_active = 0;
+    sampling_other[0x38] = 0;
+    ld_glass_sampling_publish(0, 1, 1.0);
+}
+
 int main(int argc, char **argv) {
     test_clone_scope_lifetime();
     test_shared_lifetime_verified();
@@ -707,5 +794,6 @@ int main(int argc, char **argv) {
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_sampling_snapshot();
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_ws_fade_preserves_alpha();
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_ws_fade_native_clip_witness();
+    if (argc == 1 || !strcmp(argv[1], "sampling")) test_scroll_shared_cache_policy();
     puts("PASS glass_filter_lifetime_test");
 }

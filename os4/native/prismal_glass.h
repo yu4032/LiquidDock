@@ -245,6 +245,12 @@ static inline void ld_prismal_set_widget_bg_offsets(double o2x2_x, double o2x2_y
     g_prismal_wg_bg_off_4x4_y = isfinite(o4x4_y) ? (float)o4x4_y : 0.0f;
 }
 
+static void (*g_scroll_motion_publish_fn)(int enabled, double scale);
+static void (*g_scroll_motion_init_fn)(int enabled, double scale);
+static float (*g_scroll_motion_compose_cap_fn)(float scale);
+static int (*g_scroll_motion_remove_install_fn)(const struct native_api *api, const struct ld_hyper_engine_info *eng) __attribute__((unused));
+static void (*g_scroll_motion_debug_acq_fn)(int is_scroll_tx, int ok) __attribute__((unused));
+
 static void ld_prismal_maybe_reload_ns(int64_t now_ns);
 
 static void ld_prismal_update_motion(void *pass)
@@ -740,6 +746,9 @@ static void ld_prismal_maybe_reload_ns(int64_t now_ns)
             ld_prismal_publish_opts_locked(&conf.prismal, conf.prismal_scopes);
             ld_glass_sampling_publish(conf.prismal.disable_stationary_downsample,
                  conf.prismal.icon_downsample, conf.prismal.stationary_sampling_scale);
+            if (g_scroll_motion_publish_fn)
+                g_scroll_motion_publish_fn(conf.prismal.scroll_sampling_cap,
+                                           conf.prismal.scroll_sampling_scale);
             pthread_mutex_unlock(&g_prismal_conf_lock);
             __atomic_store_n(&g_home_options.prismal.disable_stationary_downsample,
                              conf.prismal.disable_stationary_downsample ? 1 : 0,
@@ -1099,7 +1108,11 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
                      * size offset to the background's width/height. */
                     ref_px=ld_preview_style_reference_px(ref_dp,d,
                         g_home_options.icon_size_enabled,g_home_options.icon_size_percent,
+#ifdef LD_ICON_GLASS_H
+                        ld_icon_glass_effective_offset());
+#else
                         (float)g_home_options.glass_icon_size);
+#endif
                 }
 #else
                 (void)ref_dp;
@@ -1282,6 +1295,7 @@ static int ld_compose_should_upscale(void)
 #endif
     return g_tls_in_glass_acquire &&
            g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+           g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
            (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED);
 }
 
@@ -1297,7 +1311,10 @@ __attribute__((used)) static float ld_compose_sampling_scale(float vendor)
     if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
         vendor != 0.25f) return 1.0f;
-    return ld_glass_sampling_target(ld_glass_sampling_current());
+    float s = ld_glass_sampling_target(ld_glass_sampling_current());
+    float (*cap_fn)(float) = __atomic_load_n(&g_scroll_motion_compose_cap_fn, __ATOMIC_ACQUIRE);
+    if (cap_fn) s = cap_fn(s);
+    return s;
 }
 
 /* Remember a native wallpaper input, but only an explicitly identified live
@@ -1423,6 +1440,7 @@ static void repl_make_base_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_tex
         return;
     }
     if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+        g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
         (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
@@ -1438,6 +1456,7 @@ static void repl_make_reflect_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_
         return;
     }
     if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+        g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
         (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
@@ -1565,11 +1584,12 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_render_kind_known = 0;
 
     const struct ld_prismal_snapshot *snapshot = NULL;
-    int expanded_rect = 0, expanded_alt = 0, expanded_geo = 0;
+    int expanded_rect = 0, expanded_alt = 0, expanded_geo = 0, expanded_geo_origin = 0;
     int icon_scissor_expand=0,icon_clip_reason=0;uint64_t icon_scissor_lt=0,icon_scissor_rb=0;
     float orig_rect[4] = {0, 0, 0, 0};
     float orig_alt[4] = {0, 0, 0, 0};
     float orig_geo[2] = {0, 0};
+    float orig_geo_origin[2] = {0, 0};
     if (self && __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)) {
         ld_prismal_update_motion(pass);
         float d = ld_prismal_get_density();
@@ -1745,6 +1765,15 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                     if (admit && ld_gse_matches_recorded_large_folder(orig_geo[0] / d, orig_geo[1] / d))
                         admit = 0;
 #endif
+                    if (admit && !use_alt) {
+                        /* 1383 Render uses self+1d0 as the physical shape
+                         * origin when the alternative extent is absent.
+                         * Refuse ambiguous or invalid fallback geometry. */
+                        memcpy(orig_geo_origin,(const uint8_t*)self+0x1d0u,sizeof orig_geo_origin);
+                        if(!isfinite(orig_geo_origin[0])||!isfinite(orig_geo_origin[1])||
+                           !isfinite(orig_alt[2])||!isfinite(orig_alt[3])||
+                           (orig_alt[2]>0.0f&&orig_alt[3]>0.0f))admit=0;
+                    }
                     if (admit) {
                         float x=use_alt?orig_alt[0]:orig_rect[0],y=use_alt?orig_alt[1]:orig_rect[1];
                         /* A roomy scissor is not evidence of an independent
@@ -1818,6 +1847,16 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                         };
                         memcpy((uint8_t *)self + 0x28u, exp_rect, sizeof exp_rect);
                         expanded_rect = 1;
+                        if (g_tls_icon_shadow_draw) {
+                            /* Keep the physical rounded shape centered as
+                             * well as the fallback draw rect. Only the
+                             * exact admitted icon path changes this field. */
+                            float expanded_origin[2]={
+                                orig_geo_origin[0]-pad_px,
+                                orig_geo_origin[1]-pad_px};
+                            memcpy((uint8_t*)self+0x1d0u,expanded_origin,sizeof expanded_origin);
+                            expanded_geo_origin=1;
+                        }
                     }
                     float exp_geo[2] = {
                         orig_geo[0] + 2.0f * (pad_px + lr_px + lf_x_px),
@@ -1928,6 +1967,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     if (expanded_alt)  memcpy((uint8_t *)self + 0x1d8u, orig_alt, sizeof orig_alt);
     if (expanded_rect) memcpy((uint8_t *)self + 0x28u, orig_rect, sizeof orig_rect);
     if (expanded_geo)  memcpy((uint8_t *)self + 0x1c8u, orig_geo, sizeof orig_geo);
+    if (expanded_geo_origin) memcpy((uint8_t*)self+0x1d0u,orig_geo_origin,sizeof orig_geo_origin);
     g_tls_render_kind_known = prev_kind_known;
     g_tls_render_kind = prev_kind;
     g_tls_render_scope = prev_scope;
@@ -2340,9 +2380,13 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
                                         const struct ld_prismal_options *initial_opts)
 {
     static int state;
-    if (initial_opts)
+    if (initial_opts) {
         ld_glass_sampling_initialize(initial_opts->disable_stationary_downsample,
             initial_opts->icon_downsample, initial_opts->stationary_sampling_scale);
+        if (g_scroll_motion_init_fn)
+            g_scroll_motion_init_fn(initial_opts->scroll_sampling_cap,
+                                    initial_opts->scroll_sampling_scale);
+    }
     if (state) return;
     if (!gui_enabled && access(LD_PRISMAL_MARKER, F_OK) != 0) {
         return;
@@ -2369,8 +2413,12 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     int ws_motion_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_MOTION,
         "workstation animation glass bypass");
     if(g_home_options.glass_enabled&&g_home_options.glass_icons&&ld_drawer_parent_install(&eng)&&
-       ld_drawer_cache_route_install(api,&eng))
+       ld_drawer_cache_route_install(api,&eng)){
         __atomic_store_n(&g_drawer_parent_frame_cleanup,ld_drawer_parent_frame_end,__ATOMIC_RELEASE);
+        int (*rm_install)(const struct native_api *, const struct ld_hyper_engine_info *) =
+            __atomic_load_n(&g_scroll_motion_remove_install_fn, __ATOMIC_ACQUIRE);
+        if (rm_install) (void)rm_install(api, &eng);
+    }
 #endif
 
     uintptr_t pipe_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller10PipelineVK6CreateE",

@@ -62,6 +62,8 @@ static int ld_glass_fast_write(const uintptr_t *addrs, const float *vals, size_t
     return 1;
 }
 
+static int (*g_scroll_motion_shared_eligible_fn)(uint64_t sampling) __attribute__((unused));
+
 static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int from_unwrap, uint64_t sampling)
 {
     if ((uintptr_t)obj < 4096u) return LD_GLASS_ACQUIRE_NATIVE;
@@ -164,6 +166,14 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     int downsample_icon = !drawer_live && is_small_icon &&
         (sampling & LD_SAMPLING_ICON_ENABLED) &&
         (ld_glass_filter_is_icon((uintptr_t)obj, raw_scope) || exact_shared_icon);
+    int (*sm_shared)(uint64_t) = __atomic_load_n(&g_scroll_motion_shared_eligible_fn, __ATOMIC_ACQUIRE);
+    int scroll_shared = prismal_active && !drawer_live && !downsample_icon &&
+        window_blur == 1 &&
+        raw_scope != LD_GLASS_SCOPE_POPUP &&
+        scope != LD_GLASS_SCOPE_POPUP && scope != LD_GLASS_SCOPE_RECENTS &&
+        (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
+        sm_shared && sm_shared(sampling);
+    int use_shared_cache = downsample_icon || scroll_shared;
     if (is_small_icon && exact_icon_draw && raw_scope==LD_GLASS_SCOPE_GLOBAL &&
         g_home_options.debug_logging) {
         static unsigned reports;
@@ -183,7 +193,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
         int32_t rate_i = 0;
         uint8_t *rate_ptr = (uint8_t *)obj + 0x34u;
         memcpy(&rate_i, rate_ptr, sizeof(rate_i));
-        if (!downsample_icon && rate_i >= 0) {
+        if (!use_shared_cache && rate_i >= 0) {
             int32_t live_rate = -1;
             int change_rate=1;
 #ifdef LD_ICON_SF_RENDERER_H
@@ -201,7 +211,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             }
 #endif
             if(change_rate)memcpy(rate_ptr, &live_rate, sizeof(live_rate));
-        } else if (downsample_icon && rate_i < 0) {
+        } else if (use_shared_cache && rate_i < 0) {
             int32_t shared_rate = 0;
             memcpy(rate_ptr, &shared_rate, sizeof(shared_rate));
         }
@@ -225,6 +235,8 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     }
     if (prismal_active && raw_scope == LD_GLASS_SCOPE_POPUP && window_blur == 0)
         return LD_GLASS_ACQUIRE_LIVE_POPUP;
+    if (scroll_shared)
+        return LD_GLASS_ACQUIRE_SCROLL_SHARED;
     if (scope == LD_GLASS_SCOPE_LARGE_FOLDER)
         return LD_GLASS_ACQUIRE_FOLDER;
     if (downsample_icon)
@@ -251,6 +263,9 @@ static inline enum ld_glass_acquire_mode ld_glass_apply_obj(void *obj, int from_
 {
     return ld_glass_apply_obj_with_policy(obj, from_unwrap, ld_glass_sampling_current());
 }
+
+static int (*g_scroll_motion_acq_before_fn)(void *canvas, void *filter, uintptr_t id, uintptr_t engaged, uint64_t sampling, void *tx_buf) __attribute__((unused));
+static int (*g_scroll_motion_acq_after_fn)(void *tx_buf, bool ok, const void *result) __attribute__((unused));
 
 /* Canvas::AcquireGlassBlurTextures reads blur_refract/blur_background straight from the
  * filter; apply the customization right before it so icon/folder blur follows it. */
@@ -312,6 +327,7 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
             }
         }
         if (mode != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+            mode != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
             mode != LD_GLASS_ACQUIRE_WS_FADE_ICON &&
 #ifdef LD_ICON_SF_RENDERER_H
             !ld_prismal_drawer_live_draw() &&
@@ -360,9 +376,31 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         if(!drawer_private)
             drawer_private=ld_drawer_root_key_before(canvas,filter,(uintptr_t)a3,(uintptr_t)a4,&drawer_tx);
     }
+    int scroll_private=0;
+    _Alignas(16) uint8_t scroll_tx_buf[128];
+    uintptr_t acq_lr=(uintptr_t)__builtin_return_address(0);
+    int (*sm_before)(void*,void*,uintptr_t,uintptr_t,uint64_t,void*)=
+        __atomic_load_n(&g_scroll_motion_acq_before_fn,__ATOMIC_ACQUIRE);
+    int (*sm_after)(void*,bool,const void*)=
+        __atomic_load_n(&g_scroll_motion_acq_after_fn,__ATOMIC_ACQUIRE);
+    int sm_pa=__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE);
+    int sm_cv=__atomic_load_n(&g_ld_compose_scale_verified,__ATOMIC_ACQUIRE);
+    int scroll_callsite=(w6==0&&acq_lr==g_ld_drawer_parent_engine_base+0xc3f2a0u)||
+                        (w6==1&&acq_lr==g_ld_drawer_parent_engine_base+0xc35bb0u);
+    if(!drawer_private&&sm_before&&sm_after&&
+       (mode==LD_GLASS_ACQUIRE_NATIVE||mode==LD_GLASS_ACQUIRE_FOLDER)&&
+       sm_pa&&sm_cv&&filter&&a5&&scroll_callsite){
+        scroll_private=sm_before(canvas,filter,(uintptr_t)a3,(uintptr_t)a4,sampling,scroll_tx_buf);
+    }
 #endif
     bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
 #if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
+    if(scroll_private){
+        int scroll_res=sm_after(scroll_tx_buf,ok,a5);
+        if(g_scroll_motion_debug_acq_fn)g_scroll_motion_debug_acq_fn(1,scroll_res>0);
+        if(scroll_res<0)
+            ok=g_orig_acquire_blur(canvas,filter,a2,a3,a4,a5,w6,s0);
+    }
     /* The original rate is restored even on a capture failure. If a private
      * cache hit cannot be proven to belong to this mask/frame, discard it
      * using native Acquire's existing result ownership path. */

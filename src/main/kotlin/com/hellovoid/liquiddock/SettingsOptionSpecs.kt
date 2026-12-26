@@ -42,6 +42,12 @@ internal val stationarySamplingScaleSpec = IntSpec(
     ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE, "静止下采样倍率", "%",
     summary = "控制玻璃合成目标的采样倍率：100% 全尺寸合成，25% 为原厂常用倍率，不改变原始壁纸纹理分辨率。「图标共享背景优化」开启时，已识别的 1×1 图标不跟随此倍率。新采集时生效；若仍显示旧清晰度，可重启桌面。",
 )
+internal const val scrollSamplingCapTitle = "滑动桌面时降低背景采样倍率"
+internal const val scrollSamplingCapSummary = "仅在桌面水平翻页滑动期间临时限制背景合成倍率上限，使用独立隔离缓存并在停稳后自动清理，不影响静止时的清晰度；若静止倍率已低于上限则自动跳过。"
+internal val scrollSamplingScaleSpec = IntSpec(
+    ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_SCALE, "滑动采样倍率上限", "%",
+    summary = "滑动期间背景合成倍率的上限（默认 50%，对应面积降至 1/4）；仅在静止采样倍率高于此值时生效，实时生效。",
+)
 
 internal data class HighlightToggleSpec(
     val compactConfig: ConfigKey<Boolean>,
@@ -364,6 +370,9 @@ internal val shortcutBlurSpec = IntSpec(
     summary = "控制桌面长按图标弹出菜单时的背景系统模糊；0% 完全清晰，100% 保持原生",
 )
 internal val iconSizeOffsetSpec = IntSpec(ConfigSchema.Glass.ICON_SIZE_OFFSET, "图标尺寸偏移", "dp/边", summary = "重启桌面生效")
+internal val os4IconSizeOffsetSpec = iconSizeOffsetSpec.copy(
+    summary = "仅调整图标玻璃背景；正值以图标中心向四边扩展，负值收缩。不适用于未通过桌面渲染校验的版本或图标场景，设置仍保留；重启桌面生效。",
+)
 internal val iconCornerRadiusSpec = IntSpec(ConfigSchema.Glass.ICON_CORNER_RADIUS, "图标圆角", "dp", summary = "重启桌面生效")
 internal val widgetSizeOffsetSpec = IntSpec(ConfigSchema.Glass.WIDGET_SIZE_OFFSET, "小部件尺寸偏移", "dp/边")
 internal val widget2x2BgOffsetXSpec = IntSpec(ConfigSchema.Glass.WIDGET_2X2_BG_OFFSET_X, "1×1 小组件背景水平偏移", "dp/边", summary = "正值向左右扩展玻璃背景，负值向内收缩")

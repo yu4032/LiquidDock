@@ -383,6 +383,10 @@ public final class ConfigSchema {
                 "liquid_disable_stationary_downsample", false, false, false, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Integer> STATIONARY_SAMPLING_SCALE = integer(
                 "liquid_stationary_sampling_scale", 100, 100, 100, 25, 100, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Boolean> SCROLL_MOTION_SAMPLING_CAP = bool(
+                "liquid_scroll_sampling_cap", true, true, true, ConfigKey.ExportMode.IF_PRESENT);
+        public static final ConfigKey<Integer> SCROLL_MOTION_SAMPLING_SCALE = integer(
+                "liquid_scroll_sampling_scale", 50, 50, 50, 25, 100, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Boolean> MOTION_DOWNSAMPLE = bool(
                 "liquid_motion_downsample", true, true, true, ConfigKey.ExportMode.IF_PRESENT);
         public static final ConfigKey<Boolean> WIDGET_DARK_CONTENT = bool(
@@ -1059,6 +1063,7 @@ public final class ConfigSchema {
                 Glass.WIDGET_GLASS,
                 Glass.USE_DRAG_MATERIAL,
                 Glass.DISABLE_STATIONARY_DOWNSAMPLE, Glass.STATIONARY_SAMPLING_SCALE,
+                Glass.SCROLL_MOTION_SAMPLING_CAP, Glass.SCROLL_MOTION_SAMPLING_SCALE,
                 Glass.MOTION_DOWNSAMPLE,
                 Glass.WIDGET_DARK_CONTENT, Glass.WIDGET_FORCE_DARK_MODE, Glass.ICON_GLASS, Glass.OS4_ICON_GLASS_DOWNSAMPLE,
                 Glass.OS4_WS_ALLAPPS_PAUSE_GLASS, Glass.OS4_ICON_RETURN_FADE, Glass.OS4_ICON_GLASS_FIXED_WALLPAPER,

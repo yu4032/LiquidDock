@@ -178,6 +178,7 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "folder_open_fix.h"
 #include "folder_swipe_page.h"
 #include "dock_icon_size.h"
+#include "hook_reheal.h"
 #include "safe_mode.h"
 #include "home_indicator.h"
 #include "home_widgets.h"
@@ -195,7 +196,143 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "preview_initial_owner.h"
 #include "preview_motion_ui.h"
 #include "ws_glass_motion_ui.h"
+#include "scroll_motion_cap.h"
 #include "glass_scope.h"
+
+static void ld_scroll_motion_engine_render_bridge(uintptr_t tree, uintptr_t root, uintptr_t lr) {
+    if (!tree || (tree & 7u)) return;
+    if (lr == g_preview_motion_engine_base + 0xf338c4u && g_tls_scroll_pending_valid) {
+        uint8_t s = g_tls_scroll_pending_state;
+        g_tls_scroll_pending_valid = 0;
+        g_tls_scroll_pending_state = 0;
+        int ok = ld_scroll_scene_store(tree, root, s);
+        if (__atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
+            static __thread int last_s = -1;
+            static unsigned logs;
+            if ((int)s != last_s && __atomic_fetch_add(&logs, 1u, __ATOMIC_RELAXED) < 16u) {
+                last_s = (int)s;
+                ld_blog("scroll cap engine_render store s=%u ok=%d tree=0x%lx root=0x%lx",
+                        s, ok, (unsigned long)tree, (unsigned long)root);
+            }
+        }
+    } else {
+        if (g_tls_scroll_pending_valid && __atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
+            static unsigned lr_logs;
+            if (__atomic_fetch_add(&lr_logs, 1u, __ATOMIC_RELAXED) < 4u) {
+                ld_blog("scroll cap engine_render lr mismatch off=0x%lx",
+                        (unsigned long)(lr - g_preview_motion_engine_base));
+            }
+        }
+        (void)ld_scroll_scene_store(tree, 0, 0);
+    }
+}
+static int ld_scroll_motion_raster_enter_bridge(uintptr_t tree, uintptr_t root, uintptr_t lr) {
+    int prev = g_tls_scroll_motion_active;
+    int lookup = 0;
+    int pending = 0;
+    g_tls_scroll_motion_active = 0;
+    if (lr == g_preview_motion_engine_base + 0xe381ecu && tree && root) {
+        uint8_t scrolling = 0;
+        lookup = ld_scroll_scene_lookup(tree, root, &scrolling);
+        pending = (lookup && scrolling) ? 1 : 0;
+        g_tls_scroll_pending_raster_active = pending;
+        g_tls_scroll_pending_raster_valid = 1;
+    } else if (__atomic_load_n(&g_ld_scroll_scene_serial, __ATOMIC_RELAXED) > 0 &&
+               __atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
+        static unsigned rlr_logs;
+        if (__atomic_fetch_add(&rlr_logs, 1u, __ATOMIC_RELAXED) < 4u) {
+            ld_blog("scroll cap raster_enter lr mismatch off=0x%lx",
+                    (unsigned long)(lr - g_preview_motion_engine_base));
+        }
+    }
+    if (__atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
+        static __thread int last_pending = -1;
+        static unsigned rlogs;
+        if (pending != last_pending &&
+            __atomic_fetch_add(&rlogs, 1u, __ATOMIC_RELAXED) < 16u) {
+            last_pending = pending;
+            ld_blog("scroll cap raster_enter pending=%d lookup=%d tid=0x%lx tree=0x%lx root=0x%lx",
+                    pending, lookup, (unsigned long)pthread_self(),
+                    (unsigned long)tree, (unsigned long)root);
+        }
+    }
+    return prev;
+}
+static void ld_scroll_motion_raster_exit_bridge(int prev) {
+    g_tls_scroll_motion_active = prev;
+}
+static int ld_scroll_motion_acq_before_bridge(void *canvas, void *filter, uintptr_t id,
+                                              uintptr_t engaged, uint64_t sampling, void *tx_buf) {
+    _Static_assert(sizeof(struct ld_scroll_motion_tx) <= 128u, "scroll_tx_buf too small");
+    if (!g_tls_scroll_motion_active) return 0;
+    float cap = 1.0f;
+    uint64_t sp = ld_scroll_sampling_snapshot();
+    if (!ld_scroll_sampling_effective_cap(sampling, sp, &cap)) {
+        if (__atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
+            static unsigned slogs;
+            if (__atomic_fetch_add(&slogs, 1u, __ATOMIC_RELAXED) < 8u) {
+                ld_blog("scroll cap acq_bridge skip: eff=0 sampling=0x%llx sp=0x%llx",
+                        (unsigned long long)sampling, (unsigned long long)sp);
+            }
+        }
+        return 0;
+    }
+    struct ld_scroll_motion_tx *tx = (struct ld_scroll_motion_tx *)tx_buf;
+    memset(tx, 0, sizeof *tx);
+    return ld_scroll_motion_key_before(canvas, filter, id, engaged, cap, tx);
+}
+static int ld_scroll_motion_acq_after_bridge(void *tx_buf, bool ok, const void *result) {
+    return ld_scroll_motion_key_after((struct ld_scroll_motion_tx *)tx_buf, ok, result);
+}
+static int ld_scroll_motion_remove_install_bridge(const struct native_api *api,
+                                                  const struct ld_hyper_engine_info *eng) {
+    if (g_orig_scroll_cache_remove) return 1;
+    if (!api || !api->hook || !eng || eng->elf_base != g_ld_drawer_parent_engine_base) return 0;
+    int rc = api->hook((void *)(eng->elf_base + 0xd63cd0u),
+                       (void *)ld_scroll_cache_remove_hook,
+                       (void **)&g_orig_scroll_cache_remove);
+    if (rc == 0 && g_orig_scroll_cache_remove) {
+        g_ld_drawer_parent_remove = g_orig_scroll_cache_remove;
+        ld_blog("scroll cap MiGlassCache::Remove hook installed");
+        return 1;
+    }
+    ld_blog("scroll cap MiGlassCache::Remove hook failed rc=%d", rc);
+    return 0;
+}
+static void ld_scroll_motion_wire_callbacks(void) {
+    __atomic_store_n(&g_scroll_motion_publish_fn, ld_scroll_sampling_publish, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_init_fn, ld_scroll_sampling_initialize, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_compose_cap_fn, ld_scroll_motion_compose_cap, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_remove_install_fn, ld_scroll_motion_remove_install_bridge, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_acq_before_fn, ld_scroll_motion_acq_before_bridge, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_acq_after_fn, ld_scroll_motion_acq_after_bridge, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_shared_eligible_fn, ld_scroll_motion_shared_eligible, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_root_enter_hook, ld_scroll_motion_root_enter, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_root_exit_hook, ld_scroll_motion_root_exit, __ATOMIC_RELEASE);
+}
+static void ld_scroll_motion_install_transport(const struct native_api *api, const ld_lib_info *lib) {
+    if (__atomic_load_n(&g_ld_scroll_motion_native_ready, __ATOMIC_ACQUIRE)) return;
+    if (!g_home_options.glass_enabled || !g_home_options.glass_icons) return;
+    int shared_ready = __atomic_load_n(&g_glass_shared_scope_ready, __ATOMIC_ACQUIRE);
+    if (!shared_ready) return;
+    if (!g_orig_scroll_cache_remove && g_ld_drawer_parent_engine_base) {
+        struct ld_hyper_engine_info eng;
+        if (ld_hyper_engine_locate(&eng) && eng.elf_base == g_ld_drawer_parent_engine_base) {
+            (void)ld_scroll_motion_remove_install_bridge(api, &eng);
+        }
+    }
+    if (!g_orig_scroll_cache_remove) return;
+    if (!ld_preview_motion_native_install(api, shared_ready)) return;
+    if (!ld_shared_scene_render_install(api, lib)) return;
+    __atomic_store_n(&g_scroll_motion_engine_render_hook, ld_scroll_motion_engine_render_bridge, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_raster_enter_hook, ld_scroll_motion_raster_enter_bridge, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_raster_exit_hook, ld_scroll_motion_raster_exit_bridge, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_ui_pre_hook, ld_scroll_motion_ui_pre, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_ui_post_hook, ld_scroll_motion_ui_post, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ld_scroll_motion_ui_ready, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ld_scroll_motion_native_ready, 1, __ATOMIC_RELEASE);
+    ld_blog("scroll motion cap ready: UI PageController -> LayerTree -> isolated cache");
+}
 static void *g_orig_home_pipeline __attribute__((used));
 __attribute__((used)) static void ld_post_home_pipeline(struct ld_ws_ctx *ws)
 {
@@ -277,13 +414,19 @@ static void load_grid_config(void)
 }
 
 static void pin_installed_hook(uintptr_t site) {
+    uint8_t existing_state = LD_PIN_SITE_UNKNOWN;
+    if (ld_get_hook_site_pin_state(site, &existing_state) && existing_state == LD_PIN_SITE_LOCKED) {
+        return;
+    }
     int pin_rc=ld_pin_code_pages_status(site,16);
     if(pin_rc==LD_PIN_FAILED) {
         g_hook_pin_ok=0; g_layout_hooks_ready=0;
         g_grid_cols=0; g_grid_rows=0; g_count_cols=0; g_count_rows=0;
         ld_blog("hook pin failed; custom grid and placement disabled");
+    } else if (existing_state != LD_PIN_SITE_UNKNOWN) {
+        ld_update_hook_site_pin(site, ld_pin_status_to_site_state(pin_rc));
     } else {
-        ld_record_hook_site(site);
+        ld_record_hook_site_full(site, NULL, 4u, ld_pin_status_to_site_state(pin_rc));
     }
     ld_blog("hook page pinned site=%llx ok=%d pin=%s errno=%d",
             (unsigned long long)site, pin_rc!=LD_PIN_FAILED,
@@ -706,6 +849,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     ld_install_phone_dock_glass(api,&lib);
     int any_glass = g_home_options.glass_enabled || g_home_options.soft_glass_enabled;
     int se_on = any_glass && g_home_options.prismal.continuous_corners;
+    ld_scroll_motion_wire_callbacks();
     ld_prismal_glass_install_ex(api, g_home_options.glass_enabled,
                                 &g_home_options.prismal);
     int soft_corner_on = !g_home_options.glass_enabled && g_home_options.soft_glass_enabled &&
@@ -758,6 +902,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         __atomic_store_n(&g_preview_motion_enabled,1,__ATOMIC_RELEASE);
         ld_blog("preview motion enabled: actual UI pose → submitted LayerTree → exact clone");
     }
+    ld_scroll_motion_install_transport(api, &lib);
     ld_wdm_install(api, &lib, &g_home_options);
     ld_dock_icon_size_install(api,&lib);
     if (g_installed) {
@@ -1146,6 +1291,7 @@ static void on_library_loaded(const char *name, void *handle)
         else if(!strcmp(base,"libhyper_os_flutter.so")) {
             pthread_mutex_lock(&g_install_lock);
             int se_on = (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) && g_home_options.prismal.continuous_corners;
+            ld_scroll_motion_wire_callbacks();
             ld_prismal_glass_install_ex(g_api, g_home_options.glass_enabled,
                                         &g_home_options.prismal);
             ld_prismal_publish_scoped_opts(&g_home_options.prismal, g_home_options.prismal_scopes);
@@ -1308,6 +1454,7 @@ on_library_loaded_t native_init(struct native_api *api)
     load_grid_config();
     ld_prepare_native_glass();
     pthread_mutex_lock(&g_install_lock);
+    ld_scroll_motion_wire_callbacks();
     ld_prismal_glass_install_ex(g_api, g_home_options.glass_enabled,
                                 &g_home_options.prismal);
     ld_prismal_publish_scoped_opts(&g_home_options.prismal, g_home_options.prismal_scopes);
