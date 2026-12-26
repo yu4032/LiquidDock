@@ -8,6 +8,7 @@
 #include "icon_background_owner.h"
 #include "icon_background_owner_sig.h"
 #include "drawer_mask_owner.h"
+#include "workspace_motion_reader.h"
 static void *g_orig_preview_render_owner __attribute__((used));
 static uintptr_t g_owner_return;
 static uintptr_t g_icon_bg_allapps_page_entry;
@@ -184,6 +185,21 @@ static int ld_icon_bg_element_checked(const struct ld_dart_context *c,uintptr_t 
            ld_read_heap(fn+7,&entry,8)&&entry==g_drawer_mask_builder_entry)
             p->drawer=ld_icon_bg_drawer_witness(&h,p->branch_element,g_icon_bg_outer_entry,
                                                 entry,ld_drawer_mask_widget_witness);
+    }
+    if(ok&&!p->allapps&&!p->drawer&&ld_workspace_motion_enabled()&&
+       !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&
+       __atomic_load_n(&g_workspace_motion_reader_ready,__ATOMIC_ACQUIRE)){
+        uintptr_t fields=0,cell_fn=0,workspace_fns[3]={0},workspace=0;
+        /* The full CellScreen/Workspace builder bodies and AllocateClosure
+         * were attested at the independent workspace observer install. */
+        if(h.read(c->x[26]+0x78,&fields,8)&&(workspace=ld_workspace_motion_controller(&h,fields))&&
+           ld_workspace_motion_normal_mode(&h,fields,workspace)&&
+           h.read(c->x[27]+0x1060d8,&cell_fn,8)&&
+           h.read(c->x[27]+0x1043e8,&workspace_fns[0],8)&&
+           h.read(c->x[27]+0x1043f8,&workspace_fns[1],8)&&
+           h.read(c->x[27]+0x104400,&workspace_fns[2],8))
+            p->workspace=ld_icon_bg_workspace_witness(&h,p->branch_element,g_icon_bg_outer_entry,
+                                                     workspace,cell_fn,workspace_fns);
     }
     return ok;
 }

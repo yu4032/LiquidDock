@@ -7,6 +7,7 @@
 #include "preview_heap_read_cache.h"
 #include "preview_scene_path_cache.h"
 #include "preview_scene_owner_sig.h"
+#include "preview_association_read.h"
 static void *g_orig_preview_scene_owner __attribute__((used));
 static void *g_orig_preview_scene_owner_norect __attribute__((used));
 static uintptr_t g_scene_owner_return;
@@ -155,20 +156,11 @@ static int64_t ld_preview_scene_match_indexed(void *opaque,uintptr_t element,con
 static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect) {
     if((!ld_icon_bg_enabled()&&!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))||
        !__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE))return;
-    uintptr_t fp=c->x[29],caller=0,pc=0,layer=0,recipe=0,rect=0;
-    if(!ld_read_heap(fp,&caller,8)||!ld_read_heap(fp+8,&pc,8)||pc!=g_scene_owner_return||
-       !ld_read_heap(caller-8,&layer,8)||ld_preview_diag_cid(layer)!=0x170du||
-       !ld_read_heap(fp-0x10,&recipe,8)||ld_preview_diag_cid(recipe)!=0x27bfu||
-       ld_preview_diag_ref(c,layer,0x4f)!=recipe||
-       !ld_read_heap(fp-0x18,&rect,8)||ld_preview_diag_ref(c,layer,0x5b)!=(rect==c->x[22]?0:rect))return;
-    uintptr_t native=c->x[0],carrier=0,field=0,holder=0,filter=0,vt=0,shared=0;
+    const struct ld_preview_heap heap={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
+    struct ld_preview_association association;
     uintptr_t expected=__atomic_load_n(&g_preview_scene_shared_entry,__ATOMIC_ACQUIRE);
-    if(!expected||ld_preview_diag_cid(native)!=0x2de2u||ld_preview_diag_ref(c,native,0xb)!=recipe||
-       !(carrier=ld_preview_diag_ref(c,native,7))||
-       !ld_read_heap(carrier+7,&field,8)||field<4096||(field&7)||
-       !ld_read_heap(field,&holder,8)||holder<4096||(holder&7)||
-       !ld_read_heap(holder+0x30,&filter,8)||filter<4096||(filter&7)||
-       !ld_read_heap(filter,&vt,8)||!vt||!ld_read_heap(vt+0x10,&shared,8)||shared!=expected)return;
+    if(!ld_preview_association_read(&heap,c->x[29],g_scene_owner_return,c->x[0],expected,&association))return;
+    uintptr_t layer=association.layer,recipe=association.recipe,rect=association.rect,filter=association.filter;
     uint64_t fpsr=0;
 #if defined(__aarch64__)
     __asm__ volatile("mrs %0,fpsr":"=r"(fpsr));

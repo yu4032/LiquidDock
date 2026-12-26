@@ -116,7 +116,7 @@ static uintptr_t ld_icon_bg_keys[LD_ICON_BG_SLOTS][LD_ICON_BG_WAYS];
 static uintptr_t ld_icon_bg_probes[LD_ICON_BG_SLOTS][LD_ICON_BG_WAYS];
 static pthread_mutex_t ld_icon_bg_lock=PTHREAD_MUTEX_INITIALIZER;
 static inline unsigned ld_icon_bg_bucket(uintptr_t p){uintptr_t x=p>>3;return (unsigned)(x^(x>>9)^(x>>19))&(LD_ICON_BG_SLOTS-1u);}
-/* State 1 ordinary, 3 verified workstation AllApps, 5 verified ordinary
+/* State 1 ordinary, 3 verified workstation AllApps, 6 verified desktop page, 5 verified ordinary
  * drawer category, 4 conflicting positive scope, 2 contradictory non-icon. Scope ambiguity must not revoke icon shading,
  * but it permanently revokes eligibility for background sharing. */
 static inline unsigned ld_icon_bg_owner_state(uintptr_t p){
@@ -134,6 +134,7 @@ static inline int ld_icon_bg_owner_get(uintptr_t p){
 }
 static inline int ld_icon_bg_owner_allapps(uintptr_t p){return ld_icon_bg_owner_state(p)==3;}
 static inline int ld_icon_bg_owner_drawer(uintptr_t p){return ld_icon_bg_owner_state(p)==5;}
+static inline int ld_icon_bg_owner_workspace(uintptr_t p){return ld_icon_bg_owner_state(p)==6;}
 static inline void ld_icon_bg_owner_write_locked(uintptr_t p,int state,int fresh){
     uintptr_t *bucket=ld_icon_bg_keys[ld_icon_bg_bucket(p)];
     unsigned next=state<0?2u:(unsigned)state,vacant=LD_ICON_BG_WAYS;
@@ -157,11 +158,11 @@ static inline void ld_icon_bg_probe_erase_locked(uintptr_t p){
         __atomic_store_n(&bucket[i],0,__ATOMIC_RELEASE);return;
     }
 }
-/* Scope 0 ordinary, 1 workstation AllApps, 2 ordinary drawer. */
+/* Scope 0 ordinary, 1 workstation AllApps, 2 ordinary drawer, 3 workspace. */
 static inline void ld_icon_bg_owner_mark_scope(uintptr_t p,int matched,int scope){
     if(!p||(p&7u))return;
     pthread_mutex_lock(&ld_icon_bg_lock);
-    ld_icon_bg_owner_write_locked(p,matched>0?(scope==2?5:scope==1?3:1):-1,0);
+    ld_icon_bg_owner_write_locked(p,matched>0?(scope==3?6:scope==2?5:scope==1?3:1):-1,0);
     pthread_mutex_unlock(&ld_icon_bg_lock);
 }
 static inline void ld_icon_bg_owner_mark(uintptr_t p,int matched){ld_icon_bg_owner_mark_scope(p,matched,0);}

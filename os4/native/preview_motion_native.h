@@ -5,6 +5,7 @@
  * it into the exact LayerTree, and verified on-screen ScopedFrame::Raster
  * scopes DL clone creation (offscreen raster cannot consume a stale key). */
 #include "preview_motion.h"
+#include "workspace_motion_scene.h"
 static unsigned g_preview_motion_native_installed;
 static uintptr_t g_preview_motion_engine_base;
 static uint64_t g_preview_motion_scene_serial;
@@ -15,6 +16,14 @@ static int (*g_orig_preview_scoped_raster)(void*,const void*,bool,void*,int64_t)
 static void ld_preview_engine_render(void *engine,int64_t view,uintptr_t *unique_tree,float dpr) {
     /* std::unique_ptr is passed by invisible reference (x2), confirmed by
      * exact Engine::Render prologue. The live root pair is LayerTree+0. */
+    uintptr_t submit_lr=(uintptr_t)__builtin_return_address(0);
+    /* The same exact transport is installed independently of folder poses.
+     * Clear pending even on wrong caller or malformed tree. */
+    if(ld_workspace_motion_enabled()||g_workspace_motion_pending>=0){
+        uintptr_t tree=unique_tree?*unique_tree:0,root=0;
+        if(tree&&!(tree&7u))memcpy(&root,(const void*)tree,sizeof root);
+        ld_workspace_motion_submit(tree,root,view,submit_lr==g_preview_motion_engine_base+0xf338c4u);
+    }
     if(__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE)&&unique_tree) {
         uintptr_t tree=*unique_tree,root=0;
         if(tree && !(tree&7u)) {
@@ -44,6 +53,11 @@ static int ld_preview_scoped_raster(void *frame,const void *tree,bool ignore_cac
     const struct ld_preview_scene_packet *old=g_preview_motion_paint;
     uintptr_t root=0,lr=(uintptr_t)__builtin_return_address(0);
     g_preview_motion_paint=NULL;
+    int old_workspace=g_workspace_motion_paint;g_workspace_motion_paint=-1;
+    if(ld_workspace_motion_enabled()&&tree&&lr==g_preview_motion_engine_base+0xe381ecu){
+        memcpy(&root,tree,sizeof root);
+        g_workspace_motion_paint=ld_workspace_motion_consume((uintptr_t)tree,root,view,1);
+    }
     /* On-screen Rasterizer::DrawToSurfacesUnsafe at e381e8 has exact
      * virtual dispatch to ScopedFrame::Raster. Offscreen raster does not. */
     if(lr==g_preview_motion_engine_base+0xe381ecu &&
@@ -60,8 +74,18 @@ static int ld_preview_scoped_raster(void *frame,const void *tree,bool ignore_cac
             }
         }
     }
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    /* Begin/finish even for unknown or nested scenes to prevent borrowing
+     * another root's observation. No probe work when disabled. */
+    int probe_scope=ld_workspace_motion_enabled()||g_ws_cache_depth;
+    if(probe_scope)ld_ws_cache_probe_frame_begin(ld_workspace_motion_paint_phase());
+#endif
     int result=g_orig_preview_scoped_raster(frame,tree,ignore_cache,damage,view);
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    if(probe_scope)ld_ws_cache_probe_frame_end();
+#endif
     g_preview_motion_paint=old;
+    g_workspace_motion_paint=old_workspace;
     return result;
 }
 static inline void ld_preview_motion_clone_bind(uintptr_t src,uintptr_t dst,uintptr_t lr,int64_t id) {

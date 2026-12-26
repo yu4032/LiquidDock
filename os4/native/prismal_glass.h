@@ -1295,13 +1295,19 @@ static int ld_compose_should_upscale(void)
 __attribute__((used)) static float ld_compose_sampling_scale(float vendor)
 {
     if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->compose;
-    if (!ld_compose_should_upscale()) return vendor;
-    /* Verified Acquire callsite supplies native 0.25. Keep the old
-     * full-resolution override for any different vendor Compose path. */
-    if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
-        !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
-        vendor != 0.25f) return 1.0f;
-    return ld_glass_sampling_target(ld_glass_sampling_current());
+    float selected=vendor;
+    if (ld_compose_should_upscale()) {
+        /* Verified Acquire callsite supplies native 0.25. Keep the old
+         * full-resolution override for any different vendor Compose path. */
+        if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
+            !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
+            vendor != 0.25f) selected=1.0f;
+        else selected=ld_glass_sampling_target(ld_glass_sampling_current());
+    }
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    ld_ws_cache_probe_compose(selected);
+#endif
+    return selected;
 }
 
 /* Remember a native wallpaper input, but only an explicitly identified live
@@ -1447,6 +1453,9 @@ static void repl_make_reflect_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_
         scale = 1.0f;
     }
     if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->reflect;
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    ld_ws_cache_probe_reflect();
+#endif
     g_orig_make_reflect_blur(sret, ctx, src_tex, out_opt, cmd_buf, blur, scale);
 }
 

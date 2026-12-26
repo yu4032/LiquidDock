@@ -206,6 +206,17 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             memcpy(rate_ptr, &shared_rate, sizeof(shared_rate));
         }
     }
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    if(g_ws_cache_scope){
+        int32_t observed_rate=0;memcpy(&observed_rate,(const uint8_t*)obj+0x34u,4);
+        /* State 6 is the new positive workspace ancestor witness. Other
+         * positive icon identities and default ordinary are not enough. */
+        ld_ws_cache_probe_mark((uintptr_t)obj,prismal_active&&is_small_icon&&exact_icon_draw&&
+            (raw_scope==LD_GLASS_SCOPE_GLOBAL||raw_scope==LD_GLASS_SCOPE_ICON)&&
+            ld_icon_bg_owner_state((uintptr_t)obj)==6u&&!ld_preview_owner_get((uintptr_t)obj)&&
+            !drawer_live&&!downsample_icon&&observed_rate==-1&&window_blur);
+    }
+#endif
     if (__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)) {
         uint8_t *base = (uint8_t *)obj;
         float blur_px = ld_prismal_current_blur_px_for_scope(scope);
@@ -361,7 +372,15 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
             drawer_private=ld_drawer_root_key_before(canvas,filter,(uintptr_t)a3,(uintptr_t)a4,&drawer_tx);
     }
 #endif
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    if(g_ws_cache_scope&&(!g_ld_gse_draw_kind||g_ld_gse_draw_kind->canvas!=canvas||
+       g_ws_cache_scope->filter!=(uintptr_t)filter))ld_ws_cache_probe_mark((uintptr_t)filter,0);
+    ld_ws_cache_probe_acquire(0,0);
+#endif
     bool ok = g_orig_acquire_blur(canvas, filter, a2, a3, a4, a5, w6, s0);
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    ld_ws_cache_probe_acquire(1,ok);
+#endif
 #if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
     /* The original rate is restored even on a capture failure. If a private
      * cache hit cannot be proven to belong to this mask/frame, discard it

@@ -52,6 +52,7 @@ static struct ld_grid_conf g_home_options;
 #include "icon_sf_renderer.h"
 /* Folder capture tracing reads the published native settings. */
 #include "preview_lattice.h"
+#include "workspace_cache_probe.h"
 #include "preview_motion_native.h"
 #include "glass_superellipse.h"
 static double ld_ws_icon_ratio(int *out_pct);
@@ -194,6 +195,7 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "preview_initial_owner.h"
 #include "preview_motion_ui.h"
 #include "ws_glass_motion_ui.h"
+#include "workspace_motion_ui.h"
 #include "glass_scope.h"
 static void *g_orig_home_pipeline __attribute__((used));
 __attribute__((used)) static void ld_post_home_pipeline(struct ld_ws_ctx *ws)
@@ -267,6 +269,9 @@ static void load_grid_config(void)
     g_grid_rows = conf.rows;
     g_home_options=conf;
     __atomic_store_n(&g_diag_logging, conf.debug_logging, __ATOMIC_RELAXED);
+    /* Experimental measurement only: opt in with existing module logging at
+     * launcher startup; no capture quality or native cache mutation. */
+    ld_workspace_motion_publish_enabled(conf.debug_logging && conf.glass_enabled && conf.glass_icons);
     LOGI("grid config %dx%d source=%s", conf.cols, conf.rows, source);
     ld_blog("grid config %dx%d source=%s", conf.cols, conf.rows, source);
     if (conf.cols > 0 && conf.rows > 0) {
@@ -733,6 +738,18 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                                   (float)g_home_options.prismal.widget_corner,
                                   (float)g_home_options.prismal.small_folder_corner);
     ld_glass_filter_hook_install(api);
+    if(g_orig_acquire_blur&&g_orig_unwrap_glass&&g_orig_compose_textures&&g_ld_gse_orig_dhm&&
+       __atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE)&&
+       __atomic_load_n(&g_ld_ws_icon_fade_sampling_ready,__ATOMIC_ACQUIRE))
+        __atomic_store_n(&g_ws_cache_probe_ready,1,__ATOMIC_RELEASE);
+    if(ld_workspace_motion_enabled()){
+        if(__atomic_load_n(&g_ws_cache_probe_ready,__ATOMIC_ACQUIRE))
+            ld_workspace_motion_ui_install(api,&lib);
+        else {
+            static int probe_unavailable_reported;
+            if(!probe_unavailable_reported){probe_unavailable_reported=1;ld_blog("workspace cache observation disabled: exact engine probe prerequisites missing");}
+        }
+    }
     if(!__atomic_load_n(&g_prismal_drawer_capture_ready,__ATOMIC_ACQUIRE)&&
        __atomic_load_n(&g_prismal_drawer_replay_query,__ATOMIC_ACQUIRE)&&
        g_ld_drawer_parent_engine_base&&__atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE)&&

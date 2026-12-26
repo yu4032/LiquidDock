@@ -36,7 +36,7 @@ static inline uintptr_t ld_icon_bg_creator_element(const struct ld_preview_heap 
 }
 enum ld_icon_bg_stage {LD_ICON_BG_STATE=1,LD_ICON_BG_DIRECT_NOT_VERIFIED,LD_ICON_BG_BUILDER,LD_ICON_BG_CLIP,
     LD_ICON_BG_ANCESTORS,LD_ICON_BG_STACK,LD_ICON_BG_OK};
-struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];uintptr_t branch_element;int allapps,drawer;};
+struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];uintptr_t branch_element;int allapps,drawer,workspace;};
 static inline int ld_icon_bg_patch_words_ok(int installed,const uint32_t a[9],const uint32_t b[9]){
     /* Attested 1383 registered 9-word replacement of each original Obx
      * allocation. Direct buildFolderGlass@147eb40 then branch to ClipRRect. */
@@ -170,7 +170,48 @@ static inline int ld_icon_bg_drawer_witness(const struct ld_preview_heap *h,uint
     }
     return 0;
 }
+/* Only the actual CellScreen.build Obx closure, then the captured exact
+ * CellScreen widget ancestor, then an actual Workspace.build Obx closure
+ * and its captured exact Workspace ancestor authorize this positive scope.
+ * A model container alone or unclassified ordinary icon is not proof. */
+static inline int ld_icon_bg_function_context(const struct ld_preview_heap*h,uintptr_t widget,
+                                               uintptr_t fn,unsigned count,uintptr_t *context){
+    if(!fn||ld_preview_source_cid(h,widget)!=0x25cbu)return 0;
+    uintptr_t closure=ld_preview_source_ref(h,widget,0xb),entry=0,expected=0;
+    if(ld_preview_source_cid(h,closure)!=0x39u||ld_preview_source_ref(h,closure,0x13)!=fn||
+       !h->read(fn+7,&expected,8)||!expected||!h->read(closure+0x1f,&entry,8)||entry!=expected)return 0;
+    uintptr_t ctx=ld_preview_source_ref(h,closure,0x17);uint32_t n=0;
+    if(ld_preview_source_cid(h,ctx)!=0x1du||!h->read(ctx+7,&n,4)||n!=count)return 0;
+    *context=ctx;return 1;
+}
+static inline int ld_icon_bg_workspace_witness(const struct ld_preview_heap*h,uintptr_t branch,
+        uintptr_t outer_entry,uintptr_t workspace,uintptr_t cell_fn,const uintptr_t workspace_fns[3]){
+    if(!workspace||!cell_fn||!workspace_fns[0]||!workspace_fns[1]||!workspace_fns[2])return 0;
+    uintptr_t w=ld_preview_source_ref(h,branch,0x17);
+    if(!ld_icon_bg_closure(h,w,outer_entry))return 0;
+    uintptr_t closure=ld_preview_source_ref(h,w,0xb),ctx=ld_preview_source_ref(h,closure,0x17);
+    uint32_t count=0;
+    if(ld_preview_source_cid(h,ctx)!=0x1du||!h->read(ctx+7,&count,4)||count!=1)return 0;
+    uintptr_t owner=ld_preview_source_ref(h,ctx,0xf),ctrl=ld_preview_source_ref(h,owner,0x2b);
+    uintptr_t item=ld_preview_source_ref(h,ctrl,0x15b);int64_t container=0;
+    if(!item||!h->read(item+0x47,&container,8)||container!=-100)return 0;
+    uintptr_t cell_widget=0,workspace_widget=0;unsigned phase=0;
+    struct ld_icon_bg_ancestor it={.el=branch,.next=ld_preview_source_ref(h,branch,7)};
+    for(unsigned i=0;i<256&&ld_icon_bg_ancestor_next(h,&it);i++){
+        w=it.widget;
+        if(phase==0&&ld_icon_bg_function_context(h,w,cell_fn,3,&ctx)){
+            if(ld_preview_source_ref(h,ctx,0x13)!=workspace)return 0;
+            cell_widget=ld_preview_source_ref(h,ctx,0xf);if(!cell_widget)return 0;phase=1;
+        }else if(phase==1&&w==cell_widget){phase=2;}
+        else if(phase==2){
+            for(unsigned f=0;f<3;f++)if(ld_icon_bg_function_context(h,w,workspace_fns[f],4,&ctx)){
+                workspace_widget=ld_preview_source_ref(h,ctx,0xf);if(!workspace_widget)return 0;phase=3;break;
+            }
+        }else if(phase==3&&w==workspace_widget)return 1;
+    }
+    return 0;
+}
 static inline int ld_icon_bg_probe_scope(const struct ld_icon_bg_probe *p){
-    return p->allapps?1:p->drawer?2:0;
+    return p->allapps?1:p->drawer?2:p->workspace?3:0;
 }
 #endif

@@ -4,12 +4,14 @@
  * early native scene interface and exact folder/lattice source readers. */
 #include "preview_motion.h"
 #include "preview_static_scene.h"
+#include "workspace_motion_scene.h"
 #include "preview_motion_ui_sig.h"
 static void *g_orig_preview_motion_child __attribute__((used));
 static void *g_orig_preview_motion_render __attribute__((used));
 static int g_preview_motion_ui_attempted,g_preview_motion_ui_ready;
 static int g_shared_scene_render_attempted,g_shared_scene_render_ready;
 static void (*g_shared_scene_render_pre_observer)(struct ld_ws_ctx *);
+static void (*g_workspace_scene_render_pre_observer)(struct ld_ws_ctx *);
 static uintptr_t g_preview_motion_render_return;
 static __thread struct ld_preview_scene_packet g_preview_ui_packet;
 static __thread uint64_t g_preview_ui_epoch=1;
@@ -285,8 +287,10 @@ static void ld_preview_motion_ui_prepare(const struct ld_ws_ctx *w){
 __attribute__((used)) static void ld_preview_motion_render_pre(struct ld_ws_ctx *w){
     /* Clear any stale token first, even if a prior Dart render threw before
      * its post callback. Unexpected nested render also fails closed. */
-    g_preview_motion_ui=NULL;
+    g_preview_motion_ui=NULL;g_workspace_motion_pending=-1;
     if(w->x[30]!=g_preview_motion_render_return)return;
+    void (*workspace)(struct ld_ws_ctx *)=__atomic_load_n(&g_workspace_scene_render_pre_observer,__ATOMIC_ACQUIRE);
+    if(workspace)workspace(w);
     /* This is the actual scene submission through the independently
      * attested RenderView.compositeFrame call site. Both features consume
      * the same synchronous live UI state without patching our caller. */
@@ -308,6 +312,7 @@ __attribute__((used)) static void ld_preview_motion_render_pre(struct ld_ws_ctx 
 __attribute__((used)) static void ld_preview_motion_render_post(struct ld_ws_ctx *w){
     /* Native exact Engine::Render consumes the token (sets pointer NULL).
      * A merely built or exceptional/unsubmitted Dart scene does not count. */
+    g_workspace_motion_pending=-1;
     int submitted=w->x[30]==g_preview_motion_render_return&&g_preview_ui_packet.count&&!g_preview_motion_ui;
     g_preview_motion_ui=NULL;
     if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;

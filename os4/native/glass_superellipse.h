@@ -648,10 +648,22 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
         memcpy(draw_kind.folder.observed_rect, observed_rect, sizeof observed_rect);
     struct ld_gse_draw_kind *previous_draw = g_ld_gse_draw_kind;
     g_ld_gse_draw_kind = &draw_kind;
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    struct ld_ws_cache_scope ws_cache_probe;
+    const int ws_cache_observe=ld_ws_cache_probe_frame_active();
+    struct ld_ws_cache_scope *previous_ws_probe=NULL;
+    if(ws_cache_observe){
+        memset(&ws_cache_probe,0,sizeof ws_cache_probe);
+        previous_ws_probe=ld_ws_cache_probe_draw_begin(&ws_cache_probe,previous_draw==NULL);
+    }
+#endif
     void *ret = NULL;
     if (g_ld_gse_orig_dhm)
         ret = ((ld_gse_dhm_fn)g_ld_gse_orig_dhm)(self, a1, a2, a3,
                                                  a4, a5, a6, a7, a8);
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    if(ws_cache_observe)ld_ws_cache_probe_draw_end(&ws_cache_probe,previous_ws_probe,ret!=NULL);
+#endif
     if(draw_kind.drawer_rate_filter)
         memcpy((uint8_t*)draw_kind.drawer_rate_filter+0x34u,&draw_kind.drawer_saved_rate,4);
     if (g_home_options.debug_logging) ld_gse_log_folder_trace(&draw_kind.folder, self);

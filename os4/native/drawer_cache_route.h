@@ -35,7 +35,14 @@ static bool ld_drawer_cache_try_hook(void *cache,const void *key,const void *rec
         if(found)*found=false;
         return false;
     }
-    return g_orig_drawer_cache_try(cache,key,rect,entry,found);
+    bool result=g_orig_drawer_cache_try(cache,key,rect,entry,found);
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    if(g_ws_cache_scope&&ld_drawer_cache_pre_try(base,lr)&&entry){
+        uintptr_t a=0,b=0;memcpy(&a,entry,8);memcpy(&b,(const uint8_t*)entry+16,8);
+        ld_ws_cache_probe_try(lr-base,result,a&&b);
+    }
+#endif
+    return result;
 }
 static void ld_drawer_cache_query_hook(void *out,void *filter,void *ctx,const void *rect,
         uint64_t id,uint64_t engaged,const void *key,const void *matrix,int special){
@@ -49,6 +56,10 @@ static void ld_drawer_cache_query_hook(void *out,void *filter,void *ctx,const vo
         return;
     }
     g_orig_drawer_cache_query(out,filter,ctx,rect,id,engaged,key,matrix,special);
+#ifdef LD_WORKSPACE_CACHE_PROBE_H
+    if(g_ws_cache_scope&&base&&out&&(ld_drawer_cache_pre_query(base,lr)||lr==base+0xc45c04u))
+        ld_ws_cache_probe_query(lr-base,!!(*(const uint8_t*)out&1u));
+#endif
 }
 static inline int ld_drawer_cache_route_install(const struct native_api *api,const struct ld_hyper_engine_info *eng){
     if(__atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE))return 1;
