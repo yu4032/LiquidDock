@@ -174,12 +174,14 @@ int main(void)
         puts("FAIL: old override does not default to full resolution"); return 1;
     }
     const char *sampling = "soft_glass_enabled=1\nprismal_disable_stationary_downsample=1\n"
-        "prismal_stationary_sampling_scale=0.65\nprismal_icon_downsample=0\nend=1\n";
+        "prismal_stationary_sampling_scale=0.65\nprismal_scroll_sampling_cap=1\n"
+        "prismal_scroll_sampling_scale=0.45\nprismal_icon_downsample=0\nend=1\n";
     if (!ld_grid_conf_parse(sampling,strlen(sampling),&glass) ||
         !glass.soft_glass_enabled || !glass.prismal.disable_stationary_downsample || glass.prismal.icon_downsample ||
         fabs(glass.prismal.stationary_sampling_scale-0.65)>1e-6 ||
+        !glass.prismal.scroll_sampling_cap || fabs(glass.prismal.scroll_sampling_scale-0.45)>1e-6 ||
         fabs(glass.prismal_scopes[LD_GLASS_SCOPE_ICON].stationary_sampling_scale-0.65)>1e-6) {
-        puts("FAIL: stationary sampling scale rejected or misparsed"); return 1;
+        puts("FAIL: stationary/scroll sampling scale rejected or misparsed"); return 1;
     }
     const char *sampling_off = "prismal_disable_stationary_downsample=0\nprismal_stationary_sampling_scale=0.25\nend=1\n";
     if (!ld_grid_conf_parse(sampling_off,strlen(sampling_off),&glass) ||

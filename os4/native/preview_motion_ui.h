@@ -10,6 +10,8 @@ static void *g_orig_preview_motion_render __attribute__((used));
 static int g_preview_motion_ui_attempted,g_preview_motion_ui_ready;
 static int g_shared_scene_render_attempted,g_shared_scene_render_ready;
 static void (*g_shared_scene_render_pre_observer)(struct ld_ws_ctx *);
+static void (*g_scroll_motion_ui_pre_hook)(struct ld_ws_ctx *);
+static void (*g_scroll_motion_ui_post_hook)(void);
 static uintptr_t g_preview_motion_render_return;
 static __thread struct ld_preview_scene_packet g_preview_ui_packet;
 static __thread uint64_t g_preview_ui_epoch=1;
@@ -291,6 +293,8 @@ __attribute__((used)) static void ld_preview_motion_render_pre(struct ld_ws_ctx 
      * the same synchronous live UI state without patching our caller. */
     void (*observe)(struct ld_ws_ctx *)=__atomic_load_n(&g_shared_scene_render_pre_observer,__ATOMIC_ACQUIRE);
     if(observe)observe(w);
+    void (*scroll_pre)(struct ld_ws_ctx *)=__atomic_load_n(&g_scroll_motion_ui_pre_hook,__ATOMIC_ACQUIRE);
+    if(scroll_pre)scroll_pre(w);
     if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;
     uint64_t fpsr=0;
 #if defined(__aarch64__)
@@ -309,6 +313,8 @@ __attribute__((used)) static void ld_preview_motion_render_post(struct ld_ws_ctx
      * A merely built or exceptional/unsubmitted Dart scene does not count. */
     int submitted=w->x[30]==g_preview_motion_render_return&&g_preview_ui_packet.count&&!g_preview_motion_ui;
     g_preview_motion_ui=NULL;
+    void (*scroll_post)(void)=__atomic_load_n(&g_scroll_motion_ui_post_hook,__ATOMIC_ACQUIRE);
+    if(scroll_post)scroll_post();
     if(!__atomic_load_n(&g_preview_motion_enabled,__ATOMIC_ACQUIRE))return;
     for(unsigned i=0;i<LD_PREVIEW_ARM_SLOTS;i++){
         struct ld_preview_ui_arm_state *s=&g_preview_ui_arm_states[i];
