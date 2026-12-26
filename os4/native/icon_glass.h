@@ -3,6 +3,7 @@
 
 #include "dart_heap.h"
 #include "icon_glass_fingerprints.h"
+#include "icon_paint_scale.h"
 #include "sha256_region.h"
 
 #include <math.h>
@@ -12,6 +13,10 @@
 
 __attribute__((used)) static void *g_orig_icon_glass_enabled;
 __attribute__((used)) static void *g_orig_icon_glass_size;
+__attribute__((used)) static void *g_orig_icon_paint_scale_body;
+__attribute__((used)) static void *g_orig_icon_paint_scale_common;
+static int g_icon_paint_scale_attested;
+static int g_icon_paint_scale_ready;
 __attribute__((used)) static void *g_orig_icon_glass_radius;
 __attribute__((used)) static void *g_orig_icon_glass_radius_b;
 __attribute__((used)) static void *g_orig_icon_glass_bdi;
@@ -56,7 +61,7 @@ static volatile unsigned g_icon_size_cache_idx;
 
 static inline void ld_icon_cache_size(uintptr_t ctx, double w, double h, double s)
 {
-    if (!ctx || !(w > 0.0) || !(h > 0.0)) return;
+    if (!ctx || !isfinite(w) || !isfinite(h) || !(w > 0.0) || !(h > 0.0)) return;
     double min_dim = (w < h) ? w : h;
     double scale = (s > 0.0 && isfinite(s)) ? s : 1.0;
     unsigned idx = __atomic_fetch_add(&g_icon_size_cache_idx, 1, __ATOMIC_RELAXED) % LD_ICON_SIZE_CACHE_N;
@@ -871,6 +876,12 @@ static inline bool ld_icon_fast_read(uintptr_t addr, void *dst, size_t n)
     return true;
 }
 
+static inline float ld_icon_glass_effective_offset(void)
+{
+    return __atomic_load_n(&g_icon_paint_scale_ready,__ATOMIC_ACQUIRE)
+        ? (float)g_home_options.glass_icon_size : 0.f;
+}
+
 static inline int ld_icon_any_glass_enabled(void)
 {
     return (g_home_options.glass_enabled || g_home_options.soft_glass_enabled) &&
@@ -921,15 +932,13 @@ __attribute__((used)) static void ld_icon_adjust_native_size(struct ld_dart_cont
     ld_icon_fast_read(frame-0x40,&width,sizeof width);
     ld_icon_fast_read(frame-0x48,&height,sizeof height);
 
-    if(isfinite(g_home_options.glass_icon_size) && g_home_options.glass_icon_size!=0.0) {
-        double delta=2.0*g_home_options.glass_icon_size;
-        width+=delta; height+=delta;
-        if(width>0.0 && height>0.0 && isfinite(width) && isfinite(height)) {
-            memcpy((void *)(frame-0x40), &width, sizeof width);
-            memcpy((void *)(frame-0x48), &height, sizeof height);
-        }
-    }
-    double min_s = (d113 > 0.0 && d10f > 0.0) ? ((d113 < d10f) ? d113 : d10f) : 1.0;
+    /* Cache the unmodified layout box. In this exact AOT the paint-only
+     * transform scales the contour itself, so the cached local radius must
+     * not additionally scale by either opacity or the animation scale. */
+    double min_s = (d113 > 0.0 && d10f > 0.0) ? fmin(d113,d10f) : 1.0;
+    if (g_icon_glass_container_patched &&
+        __atomic_load_n(&g_icon_paint_scale_attested,__ATOMIC_ACQUIRE) == 1)
+        min_s = 1.0;
     double prev_dim = 0.0, prev_scale = 1.0;
     double cur_dim = (width < height) ? width : height;
     if (ld_icon_lookup_size(owner, &prev_dim, &prev_scale) &&
@@ -937,6 +946,35 @@ __attribute__((used)) static void ld_icon_adjust_native_size(struct ld_dart_cont
         ld_icon_mark_refresh_needed(1u);
     }
     ld_icon_cache_size(owner, width, height, min_s);
+}
+
+/* Exact 8.01.03.1383 closure: the SizedBox has already been initialized
+ * and rooted, and x0 is the LiteFolmeOpacityScale widget whose target
+ * scale goes into +0x27. Validate the actual alignment pool object before
+ * changing q0. Never alter the SizedBox, foreground, or opacity. */
+__attribute__((used)) static void ld_icon_adjust_paint_scale(struct ld_dart_context *c)
+{
+    if (!g_hook_pin_ok || !g_icon_glass_installed || !ld_icon_any_glass_enabled() ||
+        !__atomic_load_n(&g_icon_paint_scale_ready,__ATOMIC_ACQUIRE) ||
+        !isfinite(g_home_options.glass_icon_size) || g_home_options.glass_icon_size == 0.0)
+        return;
+    if (ld_icon_owner_class_id(c->x[0]) != 0x25a4u) return;
+    uintptr_t alignment=0, box=0;
+    double ax=0,ay=0,w=0,h=0,base=0;
+    if (!ld_read_heap(c->x[27]+0x8450u,&alignment,sizeof alignment) ||
+        ld_icon_owner_class_id(alignment) != 0x18feu ||
+        !ld_read_heap(alignment+7,&ax,sizeof ax) ||
+        !ld_read_heap(alignment+15,&ay,sizeof ay) || ax != 0.0 || ay != 0.0 ||
+        !ld_read_heap(c->x[29]-0x38u,&box,sizeof box) ||
+        ld_icon_owner_class_id(box) != 0x21c9u) return;
+    uintptr_t width=ld_heap_pointer(c,box,0xf),height=ld_heap_pointer(c,box,0x13);
+    if (ld_icon_owner_class_id(width) != 0x3eu ||
+        ld_icon_owner_class_id(height) != 0x3eu ||
+        !ld_read_heap(width+7,&w,sizeof w) ||
+        !ld_read_heap(height+7,&h,sizeof h)) return;
+    memcpy(&base,c->q[0],sizeof base);
+    const double scale=ld_icon_paint_scale(w,h,g_home_options.glass_icon_size,base);
+    memcpy(c->q[0],&scale,sizeof scale);
 }
 
 static void ld_icon_adjust_radius_site(struct ld_dart_context *c,unsigned site)
@@ -1030,6 +1068,8 @@ __attribute__((unused)) static bool ld_resolve_so(const char *lib_substr, ld_lib
 
 LD_DART_OBSERVER(repl_icon_glass_enabled,ld_icon_force_folder_flag,g_orig_icon_glass_enabled)
 LD_DART_OBSERVER(repl_icon_glass_size,ld_icon_adjust_native_size,g_orig_icon_glass_size)
+LD_DART_OBSERVER(repl_icon_paint_scale_body,ld_icon_adjust_paint_scale,g_orig_icon_paint_scale_body)
+LD_DART_OBSERVER(repl_icon_paint_scale_common,ld_icon_adjust_paint_scale,g_orig_icon_paint_scale_common)
 LD_DART_OBSERVER(repl_icon_glass_radius,ld_icon_adjust_radius,g_orig_icon_glass_radius)
 LD_DART_OBSERVER(repl_icon_glass_radius_b,ld_icon_adjust_radius_b,g_orig_icon_glass_radius_b)
 LD_DART_OBSERVER(repl_icon_glass_bdi,ld_icon_observe_owner,g_orig_icon_glass_bdi)

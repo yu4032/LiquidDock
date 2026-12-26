@@ -12,6 +12,9 @@ int main(void) {
     struct ld_preview_icon_style a,b;
     assert(closef(ld_preview_style_reference_px(60,3,1,120,2),228));
     assert(closef(ld_preview_style_reference_px(60,3,0,120,0),180));
+    assert(closef(ld_preview_style_reference_px(60,3,0,100,-40),180));
+    assert(closef(ld_preview_style_reference_px(60,3,0,100,-6),144));
+    assert(closef(ld_preview_style_reference_px(60,3,0,100,6),216));
     assert(!ld_preview_style_reference_px(0,3,1,100,0));
     assert(ld_preview_style_make(100,200,&m,&a));
     assert(ld_preview_style_make(50,200,&m,&b));

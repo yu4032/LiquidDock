@@ -364,6 +364,9 @@ internal val shortcutBlurSpec = IntSpec(
     summary = "控制桌面长按图标弹出菜单时的背景系统模糊；0% 完全清晰，100% 保持原生",
 )
 internal val iconSizeOffsetSpec = IntSpec(ConfigSchema.Glass.ICON_SIZE_OFFSET, "图标尺寸偏移", "dp/边", summary = "重启桌面生效")
+internal val os4IconSizeOffsetSpec = iconSizeOffsetSpec.copy(
+    summary = "仅调整图标玻璃背景；正值以图标中心向四边扩展，负值收缩。不适用于未通过桌面渲染校验的版本或图标场景，设置仍保留；重启桌面生效。",
+)
 internal val iconCornerRadiusSpec = IntSpec(ConfigSchema.Glass.ICON_CORNER_RADIUS, "图标圆角", "dp", summary = "重启桌面生效")
 internal val widgetSizeOffsetSpec = IntSpec(ConfigSchema.Glass.WIDGET_SIZE_OFFSET, "小部件尺寸偏移", "dp/边")
 internal val widget2x2BgOffsetXSpec = IntSpec(ConfigSchema.Glass.WIDGET_2X2_BG_OFFSET_X, "1×1 小组件背景水平偏移", "dp/边", summary = "正值向左右扩展玻璃背景，负值向内收缩")

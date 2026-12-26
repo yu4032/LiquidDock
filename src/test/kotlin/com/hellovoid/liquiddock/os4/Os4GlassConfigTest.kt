@@ -9,6 +9,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Os4GlassConfigTest {
+    @Test fun iconSizeOffsetRemainsSignedFractionalDpPerSide() {
+        val key = ConfigSchema.Glass.ICON_SIZE_OFFSET.name()
+        val enabled = ConfigSchema.Glass.ICON_GLASS.name()
+        val base = mapOf<String, Any>(
+            ConfigSchema.Glass.ENABLED.name() to true,
+            enabled to true,
+        )
+        assertTrue(key in Os4MainScreenOptions.watchedKeys)
+        assertTrue("${key}_tenths" in Os4MainScreenOptions.watchedKeys)
+        for ((raw, tenths, dp) in listOf(
+            Triple(40, 400, "40.0"),
+            Triple(1, 13, "1.3"),
+            Triple(0, 0, "0.0"),
+            Triple(-1, -13, "-1.3"),
+            Triple(-40, -400, "-40.0"),
+        )) {
+            val conf = Os4MainScreenOptions.fromPreferences(
+                base + mapOf(key to raw, "${key}_tenths" to tenths),
+            )!!
+            assertTrue(conf.contains("glass_icon_size=$dp\n"))
+        }
+        assertTrue(Os4MainScreenOptions.fromPreferences(base + (key to -3))!!
+            .contains("glass_icon_size=-3.0\n"))
+        assertEquals(null, Os4MainScreenOptions.fromPreferences(base + ("${key}_tenths" to 401)))
+        assertEquals(null, Os4MainScreenOptions.fromPreferences(base + ("${key}_tenths" to -401)))
+        assertFalse(Os4MainScreenOptions.fromPreferences(
+            base + mapOf(enabled to false, "${key}_tenths" to 13),
+        )!!.contains("glass_icon_size="))
+    }
+
     @Test fun allAppsPauseGlassIsWatchedAndSerializedWithEnabledDefault() {
         val key = ConfigSchema.Glass.OS4_WS_ALLAPPS_PAUSE_GLASS
         val base = mapOf<String, Any>(ConfigSchema.Glass.ENABLED.name() to true)
