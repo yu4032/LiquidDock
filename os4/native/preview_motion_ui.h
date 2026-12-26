@@ -287,6 +287,8 @@ __attribute__((used)) static void ld_preview_motion_render_pre(struct ld_ws_ctx 
     /* Clear any stale token first, even if a prior Dart render threw before
      * its post callback. Unexpected nested render also fails closed. */
     g_preview_motion_ui=NULL;
+    void (*clear_scroll)(void)=__atomic_load_n(&g_scroll_motion_ui_post_hook,__ATOMIC_ACQUIRE);
+    if(clear_scroll)clear_scroll();
     if(w->x[30]!=g_preview_motion_render_return)return;
     /* This is the actual scene submission through the independently
      * attested RenderView.compositeFrame call site. Both features consume

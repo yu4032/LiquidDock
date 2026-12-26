@@ -33,6 +33,7 @@
  */
 #ifndef LD_GLASS_SUPERELLIPSE_H
 #define LD_GLASS_SUPERELLIPSE_H
+#include "static_background_policy.h"
 
 #include "icon_shadow_diag.h"
 #include "glass_sampling_policy.h"
@@ -147,6 +148,10 @@ struct ld_gse_draw_kind {
     int drawer_identity; /* exact ordinary drawer ancestry, conflict is sticky */
     void *drawer_rate_filter; /* borrowed for this DrawHyperMaterial only */
     int32_t drawer_saved_rate;
+    struct ld_static_bg_tx static_bg;
+    void *static_source_filter; /* exact current FindGlassFilter result */
+    int32_t static_source_rate;
+    int static_source_known;
     /* Same top record as the attested engine, not an ancestor clip. */
     float effective_opacity;
     int opacity_known;
@@ -652,6 +657,7 @@ __attribute__((used)) static void *ld_gse_draw_hyper_material(
     if (g_ld_gse_orig_dhm)
         ret = ((ld_gse_dhm_fn)g_ld_gse_orig_dhm)(self, a1, a2, a3,
                                                  a4, a5, a6, a7, a8);
+    ld_static_bg_restore(&draw_kind.static_bg);
     if(draw_kind.drawer_rate_filter)
         memcpy((uint8_t*)draw_kind.drawer_rate_filter+0x34u,&draw_kind.drawer_saved_rate,4);
     if (g_home_options.debug_logging) ld_gse_log_folder_trace(&draw_kind.folder, self);

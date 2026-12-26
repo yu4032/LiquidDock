@@ -195,6 +195,7 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "preview_initial_owner.h"
 #include "preview_motion_ui.h"
 #include "ws_glass_motion_ui.h"
+#include "static_background_ui.h"
 #include "scroll_motion_cap.h"
 #include "glass_scope.h"
 
@@ -226,14 +227,16 @@ static void ld_scroll_motion_engine_render_bridge(uintptr_t tree, uintptr_t root
     }
 }
 static int ld_scroll_motion_raster_enter_bridge(uintptr_t tree, uintptr_t root, uintptr_t lr) {
-    int prev = g_tls_scroll_motion_active;
+    int prev = (g_tls_scroll_motion_active?LD_SCENE_SCROLLING:0)|(g_ld_static_bg_root?LD_SCENE_STATIC_BACKGROUND:0);
     int lookup = 0;
     int pending = 0;
     g_tls_scroll_motion_active = 0;
+    g_ld_static_bg_root=0;g_ld_static_bg_wp=-1;
+    g_tls_scroll_pending_raster_valid=0;g_tls_scroll_pending_raster_active=0;
     if (lr == g_preview_motion_engine_base + 0xe381ecu && tree && root) {
         uint8_t scrolling = 0;
         lookup = ld_scroll_scene_lookup(tree, root, &scrolling);
-        pending = (lookup && scrolling) ? 1 : 0;
+        pending = lookup ? scrolling & LD_SCENE_FLAGS : 0;
         g_tls_scroll_pending_raster_active = pending;
         g_tls_scroll_pending_raster_valid = 1;
     } else if (__atomic_load_n(&g_ld_scroll_scene_serial, __ATOMIC_RELAXED) > 0 &&
@@ -258,7 +261,10 @@ static int ld_scroll_motion_raster_enter_bridge(uintptr_t tree, uintptr_t root, 
     return prev;
 }
 static void ld_scroll_motion_raster_exit_bridge(int prev) {
-    g_tls_scroll_motion_active = prev;
+    g_tls_scroll_motion_active = !!(prev&LD_SCENE_SCROLLING);
+    g_ld_static_bg_root=!!(prev&LD_SCENE_STATIC_BACKGROUND);
+    g_ld_static_bg_wp=-1;
+    g_tls_scroll_pending_raster_valid=0;g_tls_scroll_pending_raster_active=0;
 }
 static int ld_scroll_motion_acq_before_bridge(void *canvas, void *filter, uintptr_t id,
                                               uintptr_t engaged, uint64_t sampling, void *tx_buf) {
@@ -308,9 +314,21 @@ static void ld_scroll_motion_wire_callbacks(void) {
     __atomic_store_n(&g_scroll_motion_root_enter_hook, ld_scroll_motion_root_enter, __ATOMIC_RELEASE);
     __atomic_store_n(&g_scroll_motion_root_exit_hook, ld_scroll_motion_root_exit, __ATOMIC_RELEASE);
 }
+static void ld_static_bg_transport_status(void){
+    if(!ld_static_bg_requested())return;
+    __atomic_store_n(&g_ld_static_bg_transport_ready,
+        __atomic_load_n(&g_ld_scroll_motion_native_ready,__ATOMIC_ACQUIRE)&&
+        g_orig_unwrap_glass&&g_orig_acquire_blur&&g_orig_compose_textures&&g_ld_gse_orig_dhm&&
+        __atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE)&&
+        __atomic_load_n(&g_ld_ws_icon_fade_sampling_ready,__ATOMIC_ACQUIRE)&&
+        __atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE)&&ld_rf_root_hooks_ready(),__ATOMIC_RELEASE);
+}
 static void ld_scroll_motion_install_transport(const struct native_api *api, const ld_lib_info *lib) {
-    if (__atomic_load_n(&g_ld_scroll_motion_native_ready, __ATOMIC_ACQUIRE)) return;
-    if (!g_home_options.glass_enabled || !g_home_options.glass_icons) return;
+    ld_static_bg_attest(lib);
+    if (__atomic_load_n(&g_ld_scroll_motion_native_ready, __ATOMIC_ACQUIRE)) {
+        ld_static_bg_transport_status();return;
+    }
+    if (!g_home_options.glass_enabled || (!g_home_options.glass_icons&&!ld_static_bg_requested())) return;
     int shared_ready = __atomic_load_n(&g_glass_shared_scope_ready, __ATOMIC_ACQUIRE);
     if (!shared_ready) return;
     if (!g_orig_scroll_cache_remove && g_ld_drawer_parent_engine_base) {
@@ -329,7 +347,8 @@ static void ld_scroll_motion_install_transport(const struct native_api *api, con
     __atomic_store_n(&g_scroll_motion_ui_post_hook, ld_scroll_motion_ui_post, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ld_scroll_motion_ui_ready, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ld_scroll_motion_native_ready, 1, __ATOMIC_RELEASE);
-    ld_blog("scroll motion cap ready: UI PageController -> LayerTree -> isolated cache");
+    ld_static_bg_transport_status();
+    ld_blog("scroll motion cap ready: UI PageController -> LayerTree -> isolated cache; static_background=%d",ld_static_bg_ready());
 }
 static void *g_orig_home_pipeline __attribute__((used));
 __attribute__((used)) static void ld_post_home_pipeline(struct ld_ws_ctx *ws)
@@ -402,6 +421,7 @@ static void load_grid_config(void)
     g_grid_cols = conf.cols;
     g_grid_rows = conf.rows;
     g_home_options=conf;
+    ld_static_bg_initialize(conf.prismal.static_background);
     __atomic_store_n(&g_diag_logging, conf.debug_logging, __ATOMIC_RELAXED);
     LOGI("grid config %dx%d source=%s", conf.cols, conf.rows, source);
     ld_blog("grid config %dx%d source=%s", conf.cols, conf.rows, source);
@@ -869,7 +889,7 @@ static void install_grid_hook_unlocked(const struct native_api *api)
         g_home_options.widget_4x2_bg_offset_x, g_home_options.widget_4x2_bg_offset_y,
         g_home_options.widget_4x4_bg_offset_x, g_home_options.widget_4x4_bg_offset_y);
     ld_superellipse_blur_install(se_on);
-    ld_rf_renderer_install(api, g_home_options.glass_enabled && g_home_options.glass_icons);
+    ld_rf_renderer_install(api, g_home_options.glass_enabled && (g_home_options.glass_icons||ld_static_bg_requested()));
     ld_glass_superellipse_install(api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                   (float)g_home_options.large_folder_corner,
                                   (float)g_home_options.large_folder_2x1_corner,
@@ -1267,7 +1287,7 @@ static void on_library_loaded(const char *name, void *handle)
                                             g_home_options.prismal.continuous_corners);
             ld_soft_glass_corner_install(g_api, soft_corner_on);
             ld_superellipse_blur_install(se_on);
-            ld_rf_renderer_install(g_api, g_home_options.glass_enabled && g_home_options.glass_icons);
+            ld_rf_renderer_install(g_api, g_home_options.glass_enabled && (g_home_options.glass_icons||ld_static_bg_requested()));
             ld_glass_superellipse_install(g_api, se_on, g_home_options.glass_enabled && g_home_options.shortcut_popup_glass,
                                           (float)g_home_options.large_folder_corner,
                                           (float)g_home_options.large_folder_2x1_corner,

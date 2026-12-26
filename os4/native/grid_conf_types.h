@@ -127,6 +127,7 @@ struct ld_prismal_options {
     int icon_backlit_enabled;
     int icon_outer_shadow_enabled;
     double stationary_sampling_scale; /* 0.25..1.0; only used with stationary override */
+    int static_background;            /* verified ordinary desktop: stock window texture */
     int scroll_sampling_cap;          /* 1 = lower Compose scale while desktop scrolls */
     double scroll_sampling_scale;     /* 0.25..1.0; motion cap ceiling */
 };
@@ -183,6 +184,7 @@ static inline void ld_prismal_options_defaults(struct ld_prismal_options *p)
     p->outer_shadow_light_follow = 0.65;
     p->disable_stationary_downsample = 0;
     p->stationary_sampling_scale = 1.0;
+    p->static_background = 0;
     p->scroll_sampling_cap = 1;
     p->scroll_sampling_scale = 0.50;
     p->motion_downsample = 1;

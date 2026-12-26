@@ -247,6 +247,7 @@ public final class PresetManager {
         source.put(ConfigSchema.Glass.BACKLIT_ENABLED.name(), Boolean.TRUE);
         source.put(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE.name(), Boolean.FALSE);
         source.put(ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name(), 100);
+        source.put(ConfigSchema.Glass.STATIC_BACKGROUND.name(), Boolean.FALSE);
         source.put(ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_CAP.name(), Boolean.TRUE);
         source.put(ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_SCALE.name(), 50);
         source.put("liquid_security_center_glass", Boolean.FALSE);

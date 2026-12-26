@@ -79,6 +79,14 @@ class Os4NativeConfTest {
             ))!!
             assertTrue(scrollCap.contains("prismal_scroll_sampling_cap=1\n"))
             assertTrue(scrollCap.contains("prismal_scroll_sampling_scale=0.45\n"))
+            for (enabled in listOf(true,false)) {
+                val conf = Os4MainScreenOptions.fromPreferences(base + mapOf(
+                    ConfigSchema.Glass.STATIC_BACKGROUND.name() to enabled,
+                    scaleKey to 65,
+                ))!!
+                assertTrue(conf.contains("prismal_static_background=${if(enabled) 1 else 0}\n"))
+                assertTrue(conf.contains("prismal_stationary_sampling_scale=0.65\n"))
+            }
             assertNull(Os4MainScreenOptions.fromPreferences(base + (ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_SCALE.name() to 24)))
             assertNull(Os4MainScreenOptions.fromPreferences(base + (scaleKey to 24)))
             assertNull(Os4MainScreenOptions.fromPreferences(base + (scaleKey to 101)))

@@ -69,6 +69,8 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
     page(Page.LiquidSampling, "控制桌面玻璃的静止采样分辨率与动画期着色性能优化。",
         listOf(
             SettingsBlock.Header("sampling.performance", "实时背景采样与性能"),
+            toggle(ConfigSchema.Glass.STATIC_BACKGROUND, "普通桌面玻璃使用静态背景",
+                "实验功能：已验证的普通桌面玻璃使用原生壁纸背景，保留折射位置与材质。Dock、菜单、拖动、抽屉及未知场景沿用原路径；开启后共享背景采用全局采样倍率，不再使用图标独立共享降采样。仅适配已验证引擎，切换后需重启桌面。"),
             toggle(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE, stationarySamplingOverrideTitle,
                 stationarySamplingOverrideSummary),
             row(stationarySamplingScaleSpec, listOf(ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE to true)),

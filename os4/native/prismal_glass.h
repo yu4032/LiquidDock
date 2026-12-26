@@ -6,6 +6,7 @@
  */
 #ifndef LD_PRISMAL_GLASS_H
 #define LD_PRISMAL_GLASS_H
+#include "static_background_policy.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -1351,6 +1352,22 @@ __attribute__((used)) static const ld_sp_t *ld_prismal_compose_sources(
     out->snap=snap;out->origin=origin;
 #if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
     struct ld_gse_draw_kind *draw=g_ld_gse_draw_kind;
+    if(g_home_options.debug_logging&&draw&&draw->static_bg.rate&&
+       caller==g_ld_drawer_parent_engine_base+0xc46ef8u){
+        static __thread unsigned wallpaper,live,empty;
+        static __thread uint64_t last;
+        wallpaper+=snap&&!snap->ptr&&wp&&wp->ptr;
+        live+=snap&&snap->ptr;
+        empty+=(!snap||!snap->ptr)&&(!wp||!wp->ptr);
+        struct timespec t;
+        if(!clock_gettime(CLOCK_MONOTONIC,&t)){
+            uint64_t ms=(uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u;
+            if(ms-last>=500u){
+                ld_blog("static background Compose: wallpaper=%u live=%u unavailable=%u",wallpaper,live,empty);
+                last=ms;wallpaper=live=empty=0;
+            }
+        }
+    }
     /* A skipped native resolve must never feed an unfinished child texture
      * to Compose. Complete the already-attested transaction even if a live
      * settings publication arrived between EndPass and Compose. */
@@ -2378,6 +2395,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
 {
     static int state;
     if (initial_opts) {
+        ld_static_bg_initialize(initial_opts->static_background);
         ld_glass_sampling_initialize(initial_opts->disable_stationary_downsample,
             initial_opts->icon_downsample, initial_opts->stationary_sampling_scale);
         if (g_scroll_motion_init_fn)
@@ -2409,7 +2427,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         "workstation icon fade sampling");
     int ws_motion_verified=ld_engine_1383_match(&eng,LD_ENGINE_1383_WS_MOTION,
         "workstation animation glass bypass");
-    if(g_home_options.glass_enabled&&g_home_options.glass_icons&&ld_drawer_parent_install(&eng)&&
+    if(g_home_options.glass_enabled&&(g_home_options.glass_icons||ld_static_bg_requested())&&ld_drawer_parent_install(&eng)&&
        ld_drawer_cache_route_install(api,&eng)){
         __atomic_store_n(&g_drawer_parent_frame_cleanup,ld_drawer_parent_frame_end,__ATOMIC_RELEASE);
         int (*rm_install)(const struct native_api *, const struct ld_hyper_engine_info *) =

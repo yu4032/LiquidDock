@@ -3,6 +3,7 @@
 /* Exact 1383 engine adapter. No new surface, capture, or forced animation.
  * A root framebuffer render owns a bounded transient flight snapshot.
  * No native or Dart address is retained across a render invocation. */
+#include "static_background_policy.h"
 #include "icon_sf_return.h"
 #include "icon_sf_diagnostics.h"
 #include "icon_sf_render_policy.h"
@@ -338,7 +339,7 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
     /* Probe-only attestation is independent of the functional renderer.
      * Acquire's chain and Consume's pending/texture fields are checked
      * before their own hooks install; nothing is called by the probe. */
-    int probe_verified=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)&&
+    int probe_verified=(ld_static_bg_requested()||__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED))&&
         ld_engine_1383_match(&eng,LD_ENGINE_1383_RETURN_PROBE,"icon SF source probe");
     g_rf_engine_base=eng.elf_base;
     g_rf_exact_dhm=eng.elf_base+0xc3c20cu;
@@ -354,13 +355,28 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
             eng.elf_base+0x119d7c0u, eng.elf_base+0x119c1b8u,
             eng.elf_base+0x119f270u, eng.elf_base+0x119cc50u,
             eng.elf_base+0xdb2860u};
-        void *end=(void*)(eng.elf_base+0xc4d868u);
-        int rc=api->hook(end,(void*)ld_rf_probe_end_replay,(void**)&g_rf_end_replay_orig);
-        ld_blog("icon SF return read-only source probe installed=%d",rc==0&&g_rf_end_replay_orig!=NULL);
+        __atomic_store_n(&g_ld_static_bg_native_ready,1,__ATOMIC_RELEASE);
+        if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)){
+            void *end=(void*)(eng.elf_base+0xc4d868u);
+            int rc=api->hook(end,(void*)ld_rf_probe_end_replay,(void**)&g_rf_end_replay_orig);
+            ld_blog("icon SF return read-only source probe installed=%d",rc==0&&g_rf_end_replay_orig!=NULL);
+        }
     } else if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED))
         ld_blog("icon SF return read-only source probe skipped: body attestation");
     __atomic_store_n(&g_rf_root_hooks,1u,__ATOMIC_RELEASE);
     ld_blog("icon SF return root renderer hooks installed; awaiting exact DrawHyperMaterial");
+}
+static inline int ld_static_bg_root_source(void *canvas){
+    if(!ld_static_bg_ready()||!g_ld_static_bg_root||!canvas||
+       !g_ld_icon_rect_witness||g_ld_icon_rect_witness->canvas!=canvas)return 0;
+    unsigned count=0;
+    if(!ld_icon_clip_subpass_count(canvas,&count)||count!=1)return 0;
+    if(g_ld_static_bg_wp<0){
+        struct ld_rf_probe_sample sample;
+        enum ld_rf_probe_code code=ld_rf_probe_inspect((uintptr_t)canvas,&g_rf_probe_layout,ld_read_heap,&sample);
+        g_ld_static_bg_wp=code==LD_RF_PROBE_OK&&!sample.pending;
+    }
+    return g_ld_static_bg_wp==1;
 }
 static inline int ld_rf_root_hooks_ready(void) {
     return __atomic_load_n(&g_rf_root_hooks,__ATOMIC_ACQUIRE)!=0;

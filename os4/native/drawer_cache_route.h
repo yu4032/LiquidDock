@@ -23,13 +23,23 @@ typedef void (*ld_drawer_cache_query_fn)(void*,void*,void*,const void*,uint64_t,
 static ld_drawer_cache_try_fn g_orig_drawer_cache_try;
 static ld_drawer_cache_query_fn g_orig_drawer_cache_query;
 static int g_drawer_cache_route_ready;
+static inline int ld_static_bg_prelookup_mismatch(void *ctx,const void *filter,const void *key){
+    struct ld_gse_draw_kind *d=g_ld_gse_draw_kind;
+    int32_t rate=0;
+    if(!ld_static_bg_ready()||!ctx||!key||!d||d->static_source_known!=1||
+       !d->canvas||ld_drawer_parent_ptr(d->canvas,0)!=ctx||
+       (filter&&filter!=d->static_source_filter))return 0;
+    memcpy(&rate,key,4);
+    return ld_static_bg_rate_mismatch(d->static_source_rate,rate);
+}
 static bool ld_drawer_cache_try_hook(void *cache,const void *key,const void *rect,void *entry,bool *found){
     uintptr_t lr=(uintptr_t)__builtin_return_address(0),base=g_ld_drawer_parent_engine_base;
     if(__atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE)&&
        ((ld_drawer_cache_private_lookup(base,lr)&&key&&ld_drawer_parent_key_force_miss(cache)&&
           ld_drawer_parent_key_equal((const struct ld_drawer_parent_key*)key,&g_tls_ld_drawer_parent_keys.tx->key))||
         (ld_drawer_cache_pre_try(base,lr)&&(uintptr_t)cache>=872u&&
-         ld_prismal_drawer_live_context((uint8_t*)cache-872u)))){
+         (ld_prismal_drawer_live_context((uint8_t*)cache-872u)||
+          ld_static_bg_prelookup_mismatch((uint8_t*)cache-872u,NULL,key))))){
         /* All three attested callers construct a zero-initialized entry.
          * Return a native miss; never clear or release an existing entry. */
         if(found)*found=false;
@@ -41,8 +51,9 @@ static void ld_drawer_cache_query_hook(void *out,void *filter,void *ctx,const vo
         uint64_t id,uint64_t engaged,const void *key,const void *matrix,int special){
     uintptr_t lr=(uintptr_t)__builtin_return_address(0),base=g_ld_drawer_parent_engine_base;
     if(__atomic_load_n(&g_drawer_cache_route_ready,__ATOMIC_ACQUIRE)&&out&&filter&&
-       ld_drawer_cache_pre_query(base,lr)&&ld_prismal_drawer_live_context(ctx)&&
-       ld_icon_bg_owner_drawer((uintptr_t)filter)){
+       ld_drawer_cache_pre_query(base,lr)&&
+       ((ld_prismal_drawer_live_context(ctx)&&ld_icon_bg_owner_drawer((uintptr_t)filter))||
+        ld_static_bg_prelookup_mismatch(ctx,filter,key))){
         /* Query's explicit sret is a fresh 168-byte MiGlassCacheResult.
          * The original miss branch checks byte0 and both texture pairs. */
         memset(out,0,168u);

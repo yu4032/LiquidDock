@@ -77,6 +77,10 @@ static void test_scene_ring(void) {
     assert(!ld_scroll_scene_lookup(0x1000, 0x2001, &s));
     assert(ld_scroll_scene_store(0x1000, 0x2000, 0));
     assert(ld_scroll_scene_lookup(0x1000, 0x2000, &s) && s == 0);
+    assert(ld_scroll_scene_store(0x1000,0x2000,LD_SCENE_STATIC_BACKGROUND));
+    assert(ld_scroll_scene_lookup(0x1000,0x2000,&s)&&s==LD_SCENE_STATIC_BACKGROUND);
+    assert(ld_scroll_scene_store(0x1000,0x2000,LD_SCENE_STATIC_BACKGROUND|LD_SCENE_SCROLLING));
+    assert(ld_scroll_scene_lookup(0x1000,0x2000,&s)&&s==LD_SCENE_FLAGS);
     /* Evict with 0 root */
     assert(!ld_scroll_scene_store(0x1000, 0, 1));
     assert(!ld_scroll_scene_lookup(0x1000, 0x2000, &s));
@@ -222,6 +226,12 @@ static void test_root_enter_exit_lifecycle(void) {
     assert(g_tls_scroll_keys.count == 0u);
     assert(g_rm_calls == 1u);
     ld_scroll_motion_root_exit(prev);
+    g_tls_scroll_pending_raster_valid=1;
+    g_tls_scroll_pending_raster_active=LD_SCENE_STATIC_BACKGROUND;
+    prev=ld_scroll_motion_root_enter(ctx);
+    assert(!g_tls_scroll_motion_active&&g_ld_static_bg_root);
+    ld_scroll_motion_root_exit(prev);
+    assert(!g_ld_static_bg_root&&!g_tls_scroll_motion_active);
     g_orig_scroll_cache_remove = NULL;
 }
 

@@ -161,7 +161,8 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
 #ifdef LD_ICON_SF_RENDERER_H
     drawer_live=ld_prismal_drawer_live_draw();
 #endif
-    int downsample_icon = !drawer_live && is_small_icon &&
+    int static_policy=ld_static_bg_ready();
+    int downsample_icon = !static_policy && !drawer_live && is_small_icon &&
         (sampling & LD_SAMPLING_ICON_ENABLED) &&
         (ld_glass_filter_is_icon((uintptr_t)obj, raw_scope) || exact_shared_icon);
     if (is_small_icon && exact_icon_draw && raw_scope==LD_GLASS_SCOPE_GLOBAL &&
@@ -175,7 +176,41 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
                     !!(sampling&LD_SAMPLING_ICON_ENABLED),downsample_icon,rate);
         }
     }
-    if ((sampling & LD_SAMPLING_OVERRIDE_ENABLED)||drawer_live) {
+    int static_source=0;
+#if defined(LD_ICON_SF_RENDERER_H) && defined(LD_GSE_ICON_IDENTITY)
+    struct ld_gse_draw_kind *static_draw=g_ld_gse_draw_kind;
+    if(static_policy&&prismal_active&&static_draw&&static_draw->known&&!drawer_live&&
+       static_draw->kind!=LD_GLASS_KIND_DOCK&&static_draw->kind!=LD_GLASS_KIND_POPUP&&
+       !__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)){
+        unsigned owner=ld_icon_bg_owner_state((uintptr_t)obj);
+        int icon=exact_icon_draw&&owner==1u&&scope==LD_GLASS_SCOPE_ICON;
+        int folder=scope==LD_GLASS_SCOPE_LARGE_FOLDER&&
+            (static_draw->kind==LD_GLASS_KIND_LARGE_FOLDER||static_draw->kind==LD_GLASS_KIND_LARGE_FOLDER_2X1)&&
+            (raw_scope==LD_GLASS_SCOPE_LARGE_FOLDER||ld_preview_owner_get((uintptr_t)obj)>0);
+        int eligible_scope=scope;
+        if(scope==LD_GLASS_SCOPE_WIDGET&&(raw_scope!=LD_GLASS_SCOPE_WIDGET||(static_draw->kind!=LD_GLASS_KIND_WIDGET&&static_draw->kind!=LD_GLASS_KIND_CIRCULAR)))
+            eligible_scope=LD_GLASS_SCOPE_GLOBAL;
+        if(ld_static_bg_select(1,1,window_blur,eligible_scope,icon,folder)&&
+           ld_static_bg_root_source(static_draw->canvas)){
+            /* Do not mutate a retained recipe or invent windowBlur. Native
+             * rate zero owns cache lookup/refresh and wallpaper transforms.
+             * All rate-zero override draws have one selected Compose scale;
+             * old icon-only sharing is superseded while this mode is on. */
+            int32_t original=0;void *rp=(uint8_t*)obj+0x34u;
+            memcpy(&original,rp,4);
+            if((original==-1||original==0)&&
+               ld_static_bg_set_rate(&static_draw->static_bg,rp,0)){
+                static_source=1;
+                if(g_home_options.debug_logging){
+                    static unsigned reports;
+                    if(__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<12u)
+                        ld_blog("static background native window scope=%d kind=%d rate=%d->0",scope,static_draw->kind,original);
+                }
+            }
+        }
+    }
+#endif
+    if (!static_source&&((sampling & LD_SAMPLING_OVERRIDE_ENABLED)||drawer_live)) {
         /* Set pass_blur_rate = -1 in BOTH UnwrapGlassFilter and AcquireGlassBlurTextures
          * (matching abae314f) so DrawHyperMaterial sees rate = -1 before choosing
          * the shared pass_blur cache path. Only use shared cache (rate = 0) for 1x1
@@ -206,6 +241,16 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             memcpy(rate_ptr, &shared_rate, sizeof(shared_rate));
         }
     }
+#ifdef LD_GSE_ICON_IDENTITY
+    if(static_policy&&from_unwrap&&g_ld_gse_draw_kind&&g_ld_gse_draw_kind->known){
+        struct ld_gse_draw_kind *d=g_ld_gse_draw_kind;
+        if(d->static_source_filter&&d->static_source_filter!=obj)d->static_source_known=-1;
+        else if(!d->static_source_known){
+            d->static_source_filter=obj;memcpy(&d->static_source_rate,(uint8_t*)obj+0x34u,4);
+            d->static_source_known=1;
+        }
+    }
+#endif
     if (__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)) {
         uint8_t *base = (uint8_t *)obj;
         float blur_px = ld_prismal_current_blur_px_for_scope(scope);

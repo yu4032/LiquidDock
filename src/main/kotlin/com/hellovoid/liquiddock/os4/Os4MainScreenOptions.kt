@@ -255,6 +255,7 @@ data class Os4MainScreenOptions(
             PrismalFieldSpec("prismal_backlit_softness", ConfigSchema.Glass.BACKLIT_SOFTNESS, divisor = 100.0, min = 0.05, max = 2.0),
             PrismalFieldSpec("prismal_disable_stationary_downsample", ConfigSchema.Glass.DISABLE_STATIONARY_DOWNSAMPLE, isBool = true),
             PrismalFieldSpec("prismal_stationary_sampling_scale", ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE, divisor = 100.0, min = 0.25, max = 1.0),
+            PrismalFieldSpec("prismal_static_background", ConfigSchema.Glass.STATIC_BACKGROUND, isBool = true),
             PrismalFieldSpec("prismal_scroll_sampling_cap", ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_CAP, isBool = true),
             PrismalFieldSpec("prismal_scroll_sampling_scale", ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_SCALE, divisor = 100.0, min = 0.25, max = 1.0),
             PrismalFieldSpec("prismal_motion_downsample", ConfigSchema.Glass.MOTION_DOWNSAMPLE, isBool = true),

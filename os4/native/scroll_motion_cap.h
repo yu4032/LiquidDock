@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "static_background_policy.h"
 
 #define LD_SCROLL_MOTION_PRIVATE_RATE_BITS UINT32_C(0x804c4420)
 #define LD_SCROLL_MOTION_SCENES 32u
@@ -151,7 +152,7 @@ static inline int ld_scroll_scene_store(uintptr_t tree, uintptr_t root, uint8_t 
         e->tree = tree;
         e->root = root;
         e->generation = gen;
-        e->scrolling = scrolling ? 1u : 0u;
+        e->scrolling = scrolling & LD_SCENE_FLAGS;
     }
     pthread_mutex_unlock(&g_ld_scroll_scene_lock);
     return root != 0;
@@ -439,17 +440,21 @@ static inline void ld_scroll_motion_root_ingress(void *ctx) {
 }
 
 static inline int ld_scroll_motion_root_enter(void *ctx) {
-    int prev = g_tls_scroll_motion_active;
+    int prev = (g_tls_scroll_motion_active?LD_SCENE_SCROLLING:0)|(g_ld_static_bg_root?LD_SCENE_STATIC_BACKGROUND:0);
     int active = g_tls_scroll_pending_raster_valid ? g_tls_scroll_pending_raster_active : 0;
     g_tls_scroll_pending_raster_valid = 0;
     g_tls_scroll_pending_raster_active = 0;
-    g_tls_scroll_motion_active = active;
+    g_tls_scroll_motion_active = !!(active&LD_SCENE_SCROLLING);
+    g_ld_static_bg_root=!!(active&LD_SCENE_STATIC_BACKGROUND);
+    g_ld_static_bg_wp=-1;
     ld_scroll_motion_root_ingress(ctx);
     return prev;
 }
 
 static inline void ld_scroll_motion_root_exit(int prev) {
-    g_tls_scroll_motion_active = prev;
+    g_tls_scroll_motion_active = !!(prev&LD_SCENE_SCROLLING);
+    g_ld_static_bg_root=!!(prev&LD_SCENE_STATIC_BACKGROUND);
+    g_ld_static_bg_wp=-1;
 }
 
 #ifndef LD_SCROLL_MOTION_CAP_HOST_TEST
@@ -567,12 +572,13 @@ static inline void ld_scroll_motion_ui_pre(struct ld_ws_ctx *w) {
     __asm__ volatile("mrs %0,fpsr" : "=r"(fpsr));
 #endif
     int s = ld_scroll_motion_read_ui(&c);
+    int static_bg=ld_static_bg_read_ui(&c);
 #if defined(__aarch64__)
     __asm__ volatile("msr fpsr,%0" :: "r"(fpsr));
 #else
     (void)fpsr;
 #endif
-    g_tls_scroll_pending_state = s ? 1u : 0u;
+    g_tls_scroll_pending_state = (s?LD_SCENE_SCROLLING:0u)|(static_bg?LD_SCENE_STATIC_BACKGROUND:0u);
     g_tls_scroll_pending_valid = 1;
 }
 

@@ -191,7 +191,7 @@ int main(void)
     }
     const char *ws_pause_legacy = "glass_enabled=1\nend=1\n";
     if (!ld_grid_conf_parse(ws_pause_legacy,strlen(ws_pause_legacy),&glass) ||
-        !glass.prismal.ws_allapps_pause_glass) {
+        !glass.prismal.ws_allapps_pause_glass || glass.prismal.static_background) {
         puts("FAIL: missing AllApps pause option must preserve current default"); return 1;
     }
     const char *ws_pause_off = "glass_enabled=1\nprismal_ws_allapps_pause_glass=0\nend=1\n";
@@ -199,7 +199,13 @@ int main(void)
         glass.prismal.ws_allapps_pause_glass) {
         puts("FAIL: configured AllApps pause off ignored"); return 1;
     }
+    const char *static_bg = "glass_enabled=1\nprismal_static_background=1\nprismal_disable_stationary_downsample=1\nprismal_stationary_sampling_scale=0.65\nend=1\n";
+    if(!ld_grid_conf_parse(static_bg,strlen(static_bg),&glass)||!glass.prismal.static_background||
+       !glass.prismal.disable_stationary_downsample||fabs(glass.prismal.stationary_sampling_scale-0.65)>1e-6){
+        puts("FAIL: static background and sampling ratio must be independent");return 1;
+    }
     const char *bad_prismal[] = {
+        "prismal_static_background=2\nend=1\n",
         "prismal_ws_allapps_pause_glass=2\nend=1\n",
         "prismal_stationary_sampling_scale=0.24\nend=1\n",
         "prismal_stationary_sampling_scale=1.01\nend=1\n",
