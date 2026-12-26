@@ -225,8 +225,41 @@ static void test_root_enter_exit_lifecycle(void) {
     g_orig_scroll_cache_remove = NULL;
 }
 
+static void test_shared_cache_eligibility(void) {
+    reset_state();
+    uint64_t gp_off = ld_glass_sampling_pack(0, 1, 1.0);
+    uint64_t gp_100 = ld_glass_sampling_pack(1, 1, 1.0);
+    uint64_t gp_030 = ld_glass_sampling_pack(1, 1, 0.30);
+    uint64_t gp_025 = ld_glass_sampling_pack(1, 1, 0.25);
+    uint64_t sp_off = ld_scroll_sampling_pack(0, 0.25);
+    uint64_t sp_025 = ld_scroll_sampling_pack(1, 0.25);
+    uint64_t sp_050 = ld_scroll_sampling_pack(1, 0.50);
+
+    assert(ld_scroll_sampling_use_shared_cache(gp_030, sp_025));
+    assert(ld_scroll_sampling_use_shared_cache(gp_100, sp_025));
+    assert(!ld_scroll_sampling_use_shared_cache(gp_030, sp_050));
+    assert(!ld_scroll_sampling_use_shared_cache(gp_030, sp_off));
+    assert(!ld_scroll_sampling_use_shared_cache(gp_off, sp_025));
+    assert(!ld_scroll_sampling_use_shared_cache(gp_025, sp_025));
+
+    ld_scroll_sampling_publish(1, 0.25);
+    g_tls_scroll_motion_active = 0;
+    assert(!ld_scroll_motion_shared_eligible(gp_030));
+    g_tls_scroll_motion_active = 1;
+    assert(ld_scroll_motion_shared_eligible(gp_030));
+    assert(ld_scroll_motion_shared_eligible(gp_100));
+    assert(!ld_scroll_motion_shared_eligible(gp_025));
+    assert(!ld_scroll_motion_shared_eligible(gp_off));
+    ld_scroll_sampling_publish(1, 0.50);
+    assert(!ld_scroll_motion_shared_eligible(gp_030));
+    ld_scroll_sampling_publish(0, 0.25);
+    assert(!ld_scroll_motion_shared_eligible(gp_030));
+    g_tls_scroll_motion_active = 0;
+}
+
 int main(void) {
     test_effective_cap_gating();
+    test_shared_cache_eligibility();
     test_scene_ring();
     test_key_lifecycle_mirror_and_cleanup();
     test_mismatch_restores_and_disables();

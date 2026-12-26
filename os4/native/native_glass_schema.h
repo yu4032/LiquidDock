@@ -66,5 +66,6 @@ enum ld_glass_acquire_mode {
     LD_GLASS_ACQUIRE_FOLDER = 3,
     LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON = 4, /* explicit exemption, confirmed ICON */
     LD_GLASS_ACQUIRE_WS_FADE_ICON = 5, /* exact live icon with native compositing opacity */
+    LD_GLASS_ACQUIRE_SCROLL_SHARED = 6, /* scroll-motion 0.25x stock PassBlurState shared cache */
 };
 #endif
