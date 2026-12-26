@@ -41,13 +41,10 @@ class WidgetComponentDetailActivity : SettingsActivity() {
         }
         setContent {
             val uiPrefs = remember { getSharedPreferences(SETTINGS_UI_PREFS, Context.MODE_PRIVATE) }
-            val availability = remember { SettingsAvailability.detect(this@WidgetComponentDetailActivity) }
             val palette = rememberSettingsUiPalette(uiPrefs).value
             val controller = rememberSettingsUiThemeController(palette)
             SettingsUiColorTheme(controller = controller, palette = palette) {
-                CompositionLocalProvider(LocalSettingsAvailability provides availability) {
-                    WidgetComponentDetailScreen(this, widgetKey)
-                }
+                WidgetComponentDetailScreen(this, widgetKey)
             }
         }
     }
@@ -96,8 +93,7 @@ private fun WidgetComponentDetailScreen(
     val first = components.firstOrNull()
     val owner = first?.displayOwner() ?: "小组件组件"
     val isMaml = first?.isMaml() == true
-    val isOs4Maml = LocalSettingsAvailability.current.isOs4Launcher() &&
-        isMaml && first?.owner?.startsWith("os4:") == true
+    val isOs4Maml = isMaml && first?.owner?.startsWith("os4:") == true
     val supportsWhiteMode = !isMaml || isOs4Maml
     val activeWhiteMode = whiteMode && supportsWhiteMode
     val categoryVisible = when {

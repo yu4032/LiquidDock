@@ -38,10 +38,9 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
     fun row(spec: IntSpec, requires: List<Pair<ConfigKey<Boolean>, Boolean>> = emptyList()) =
         SettingsBlock.Row(spec.key, spec.key, spec.title, spec.summary, number = spec, requires = requires)
     fun toggle(config: ConfigKey<Boolean>, title: String, summary: String = "",
-               requires: List<Pair<ConfigKey<Boolean>, Boolean>> = emptyList(),
-               os4Unavailable: Boolean = false) =
+               requires: List<Pair<ConfigKey<Boolean>, Boolean>> = emptyList()) =
         SettingsBlock.Row(config.name(), config.name(), title, summary, toggle = config,
-            requires = requires, os4Unavailable = os4Unavailable)
+            requires = requires)
     fun page(page: Page, summary: String, blocks: List<SettingsBlock>,
              requires: List<Pair<ConfigKey<Boolean>, Boolean>> = emptyList()) {
         put(page, SettingsMeta(page, text(page.titleRes),
@@ -121,10 +120,7 @@ internal fun declaredSettingsPages(text: (Int) -> String): Map<Page, SettingsMet
         row(wsAllAppsBlurSpec),
         row(shortcutBlurSpec),
     ))
-    page(Page.AnimationSystem, "控制通知与控制中心顶部模糊及系统界面联动。", listOf(
-        toggle(ConfigSchema.Animation.SYSTEM_UI_HEADER_GRADIENT_BLUR,
-            "控制中心/通知中心顶部渐变模糊",
-            "只影响面板顶部渐变模糊，不改变面板主体背景模糊；需启用 LiquidDock4 的 SystemUI 作用域，切换后重启系统界面生效"),
+    page(Page.AnimationSystem, "控制手势小白条隐藏与壁纸防闪烁等系统界面联动。", listOf(
         toggle(ConfigSchema.Animation.HIDE_GESTURE_HANDLE_HOME_RECENTS, "桌面/多任务隐藏手势小白条",
             "进入桌面或多任务后隐藏手势手柄，离开后交还系统原生显示时序；开关即时生效，首次安装此版本需重启系统界面"),
         toggle(ConfigSchema.Glass.WALLPAPER_FLICKER_FIX, "壁纸闪烁 / 抖动修复",

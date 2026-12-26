@@ -55,9 +55,8 @@ object Os4HookHealth {
         page: Page,
         prefs: SharedPreferences,
         status: Map<String, Boolean>,
-        os4Launcher: Boolean,
     ): String? {
-        if (!os4Launcher || status.isEmpty()) return null
+        if (status.isEmpty()) return null
         if (!prefs.getBoolean(ConfigSchema.Core.ENABLED.name(), ConfigSchema.Core.ENABLED.uiDefault())) {
             return null
         }
@@ -142,16 +141,12 @@ object Os4HookHealth {
 }
 
 @Composable
-fun rememberOs4HookStatus(enabled: Boolean): Map<String, Boolean> {
-    var status by remember(enabled) {
-        mutableStateOf(if (enabled) Os4HookHealth.readStatus() else emptyMap())
-    }
-    if (enabled) {
-        LaunchedEffect(Unit) {
-            while (true) {
-                status = Os4HookHealth.readStatus()
-                delay(2000)
-            }
+fun rememberOs4HookStatus(): Map<String, Boolean> {
+    var status by remember { mutableStateOf(Os4HookHealth.readStatus()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            status = Os4HookHealth.readStatus()
+            delay(2000)
         }
     }
     return status

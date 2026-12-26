@@ -24,7 +24,6 @@ final class Miuix307PassBlurBridge {
     private static final String TAG = "[DC][PBGL]";
     private static final String FRAME_SYNC_TAG = "[DC][DockFrameSync]";
     private static final String GBOARD_FRAME_SYNC_TAG = "[DC][GboardFrameSync]";
-    private static final String WORKSPACE_FRAME_SYNC_TAG = "[DC][WorkspaceFrameSync]";
     private static final int FORCE_REFRESH_LEASE_MS = 250;
     private static final long FORCE_REFRESH_MIN_INTERVAL_MS = 50L;
     private static final long FORCE_REFRESH_ERROR_LOG_MIN_MS = 5000L;
@@ -63,7 +62,6 @@ final class Miuix307PassBlurBridge {
         long detachSubmittedUptimeMs;
         boolean vendorClaimReleased;
         final ArrayList<Runnable> detachCallbacks = new ArrayList<>();
-        volatile boolean workspaceTransitionFrameSync;
         volatile long lastForceRefreshMs;
 
         Binding(

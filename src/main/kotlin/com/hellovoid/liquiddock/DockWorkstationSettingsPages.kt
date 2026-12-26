@@ -48,7 +48,6 @@ internal fun DockPage(
             ),
         )
     }
-    val availability = LocalSettingsAvailability.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -74,17 +73,17 @@ internal fun DockPage(
                 ) { dockEnabled = it }
             }
         }
-        if (availability.isOs4Launcher()) item {
+        item {
             SettingsCard {
                 BooleanSetting(
                     prefs, ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT,
                     "隐藏手机互联图标",
-                    "仅限制 Dock 的设备互联入口；重启桌面生效（实验性）",
+                    "仅限制 Dock 的设备互联入口；重启桌面生效",
                     masterEnabled,
                 )
             }
         }
-        dockEntries.filter { availability.allows(it.page) }.forEach { entry ->
+        dockEntries.forEach { entry ->
             item {
                 ModernFeatureCard(
                     title = stringResource(entry.titleRes),
@@ -146,7 +145,6 @@ internal fun WorkstationPage(
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isOs4 = LocalSettingsAvailability.current.isOs4Launcher()
     var multiWindowEnabled by remember { mutableStateOf(false) }
     var stageCount by remember { mutableStateOf(SystemMultiWindowProps.DEFAULT_STAGES) }
     var stageDraft by remember { mutableStateOf<Float?>(null) }
@@ -158,7 +156,6 @@ internal fun WorkstationPage(
         multiWindowEnabled = enabledState
         stageCount = countState
     }
-    val availability = LocalSettingsAvailability.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(

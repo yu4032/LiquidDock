@@ -45,11 +45,7 @@ internal fun DeclaredSettingsPage(
     val state = rememberLazyListState()
     val focusGlow = remember(meta.page) { Animatable(0f) }
     var generation by remember(meta.page) { mutableIntStateOf(0) }
-    val availability = LocalSettingsAvailability.current
-    val os4Launcher = availability.isOs4Launcher()
-    val samplingSupport = rememberPrismalSamplingEngineSupport(
-        os4Launcher && meta.page == Page.LiquidSampling,
-    )
+    val samplingSupport = rememberPrismalSamplingEngineSupport(meta.page == Page.LiquidSampling)
     val revisions = LocalSettingsPreferenceRevisions.current
     fun matches(requirements: List<Pair<ConfigKey<Boolean>, Boolean>>) = requirements.all { (config, expected) ->
         revisions[config.name()]
@@ -108,22 +104,18 @@ internal fun DeclaredSettingsPage(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val visibleBlocks = (if (hideRows) meta.blocks.filterNot {
+        val visibleBlocks = if (hideRows) meta.blocks.filterNot {
             it is SettingsBlock.Row || it is SettingsBlock.Header
-        } else meta.blocks).filterNot { block ->
-            (os4Launcher && block is SettingsBlock.Row && block.os4Unavailable) ||
-                (block is SettingsBlock.Link && !availability.allows(block.destination))
-        }
+        } else meta.blocks
         items(visibleBlocks, key = { it.id }) { block ->
             when (block) {
                 is SettingsBlock.Info -> PageHeader(meta.title, block.text)
                 is SettingsBlock.Header -> SmallTitle(block.title)
                 is SettingsBlock.Link -> SettingsCard {
-                    val linkAvailable = availability.allows(block.destination)
                     ArrowPreference(
                         block.title,
-                        if (linkAvailable) block.summary else "尚未移植 · HyperOS 4",
-                        enabled = active && linkAvailable,
+                        block.summary,
+                        enabled = active,
                         onClick = { open(block.destination) },
                     )
                 }
@@ -163,18 +155,15 @@ internal fun DeclaredSettingsPage(
                         }
                     }) {
                         SettingsCard {
-                            val rowUnavailable = os4Launcher && block.os4Unavailable
-                            val enabled = active && matches(block.requires) && !rowUnavailable
-                            val rowSummary = if (rowUnavailable) "仅旧版桌面 Dock 有效 · HyperOS 4 已失效" else block.summary
+                            val enabled = active && matches(block.requires)
                             if (block.scope == null) {
                                 block.number?.let { spec ->
-                                    val withCapability = if (os4Launcher &&
-                                        spec.key == ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name()) {
+                                    val withCapability = if (spec.key == ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name()) {
                                         spec.copy(summary = spec.summary + "\n" + samplingSupport.description)
                                     } else spec
                                     IntSetting(prefs, withCapability, enabled)
                                 }
-                                block.toggle?.let { BooleanSetting(prefs, it, block.title, rowSummary, enabled) }
+                                block.toggle?.let { BooleanSetting(prefs, it, block.title, block.summary, enabled) }
                             } else {
                                 block.number?.let { spec ->
                                     ScopedGlassSlider(prefs = prefs, key = block.key,

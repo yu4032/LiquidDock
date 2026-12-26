@@ -23,32 +23,22 @@ public class GlassComponentCornersTest {
         assertEquals(0f, GlassComponentCorners.resolve(12, 28, 2, 0, 100), 0);
     }
 
-    @Test public void oldConfigurationKeepsAllThreeNativeRadii() {
+    @Test public void oldConfigurationKeepsNativeHandleMenuRadius() {
         LiquidDockConfig.Glass glass = new LiquidDockConfig.Glass(new ConfigReader(Map.of()));
-        assertEquals(-1f, glass.dialogCornerRadiusDp, 0);
-        assertEquals(-1f, glass.shortcutPopupCornerRadiusDp, 0);
         assertEquals(-1f, glass.handleMenuCornerRadiusDp, 0);
     }
 
     @Test public void independentFractionalSettingsSurviveScopedOpticalOverrides() {
         ConfigReader reader = new ConfigReader(Map.of(
-                "liquid_dialog_corner_radius_tenths", 155,
-                "liquid_shortcut_popup_corner_radius", 0,
                 "liquid_handle_menu_corner_radius", 48,
                 "liquid_scope_popup_ior", 150));
         LiquidDockConfig.Glass base = LiquidDockConfig.from(reader).glass;
         LiquidDockConfig.Glass resolved = ScopedGlassOptics.resolve(reader, base, ScopedGlassOptics.POPUP);
-        assertEquals(15.5f, resolved.dialogCornerRadiusDp, 0);
-        assertEquals(0f, resolved.shortcutPopupCornerRadiusDp, 0);
         assertEquals(48f, resolved.handleMenuCornerRadiusDp, 0);
     }
     @Test public void corruptOrOutOfRangeSettingsAreBounded() {
         LiquidDockConfig.Glass glass = new LiquidDockConfig.Glass(new ConfigReader(Map.of(
-                "liquid_dialog_corner_radius", Float.NaN,
-                "liquid_shortcut_popup_corner_radius", 999,
                 "liquid_handle_menu_corner_radius", -20)));
-        assertEquals(-1f, glass.dialogCornerRadiusDp, 0);
-        assertEquals(160f, glass.shortcutPopupCornerRadiusDp, 0);
         assertEquals(-1f, glass.handleMenuCornerRadiusDp, 0);
     }
 

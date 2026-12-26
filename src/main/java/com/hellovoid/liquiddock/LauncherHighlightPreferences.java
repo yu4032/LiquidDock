@@ -8,13 +8,6 @@ import com.hellovoid.prismal.PrismalHighlightProfile;
 public final class LauncherHighlightPreferences {
     private LauncherHighlightPreferences() {}
 
-    static PrismalHighlightProfile read(ConfigReader c) {
-        return readProfile(c,
-                ConfigSchema.LauncherHighlight.SKY_HAZE,
-                ConfigSchema.LauncherHighlight.CAUSTICS,
-                ConfigSchema.LauncherHighlight.PRESS_GLOW);
-    }
-
     static PrismalHighlightProfile readLargeSurfaces(ConfigReader c) {
         return readProfile(c,
                 ConfigSchema.LauncherHighlight.LARGE_SKY_HAZE,

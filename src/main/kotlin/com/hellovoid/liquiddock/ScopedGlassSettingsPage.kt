@@ -33,8 +33,7 @@ internal fun ScopedGlassSettingsPage(
     searchFocus: SettingsFocusRequest? = null,
     onOpenEdge: (() -> Unit)? = null,
 ) {
-    val os4Launcher = LocalSettingsAvailability.current.isOs4Launcher()
-    val edgeAction = onOpenEdge.takeIf { os4Launcher }
+    val edgeAction = onOpenEdge
     val liquidEnabled = prefs.getBoolean(
         ConfigSchema.Glass.ENABLED.name(), ConfigSchema.Glass.ENABLED.uiDefault(),
     )
@@ -131,9 +130,7 @@ internal fun ScopedGlassSettingsPage(
                             edit.remove(key).remove("${key}_tenths")
                         }
                         edit.remove(normalsKey)
-                        if (os4Launcher) {
-                            LauncherPrismalScopes.edgeOverrideKeys(scope).forEach { edit.remove(it) }
-                        }
+                        LauncherPrismalScopes.edgeOverrideKeys(scope).forEach { edit.remove(it) }
                         if (ScopedGlassOptics.isMenuScope(scope)) {
                             for (setting in profileHighlightSpecs) {
                                 edit.remove(ScopedGlassOptics.menuHighlightKey(scope, setting.global))

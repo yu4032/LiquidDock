@@ -33,7 +33,6 @@ class SettingsGuiOrganizationContractTest {
     )
 
     @Test fun componentEdgesExposeAllIndependentFieldsAndAreNavigable() {
-        val os4 = SettingsAvailability(true)
         val globalLinks = declared.getValue(Page.GlassEdge).blocks.filterIsInstance<SettingsBlock.Link>()
         for ((page, scope) in mapOf(
             Page.DockEdge to GlassEdgeEffects.DOCK,
@@ -45,8 +44,7 @@ class SettingsGuiOrganizationContractTest {
             val rows = declared.getValue(page).blocks.filterIsInstance<SettingsBlock.Row>()
             assertEquals(GlassEdgeEffects.KEYS.map { GlassEdgeEffects.key(scope, it) }.toSet(),
                 rows.map { it.key }.toSet())
-            assertTrue(rows.all { !it.os4Unavailable && it.scope == scope })
-            assertTrue(os4.allows(page))
+            assertTrue(rows.all { it.scope == scope })
             assertTrue(globalLinks.any { it.destination == page })
         }
     }
@@ -103,27 +101,5 @@ class SettingsGuiOrganizationContractTest {
         assertEquals(liquidSpecs.map(IntSpec::key).toSet(), allKeys.toSet())
         assertEquals(FolderGlassCell.entries.map { it.id }, folderGlassCellOrder)
         assertEquals(folderGlassCellOrder.size, folderGlassCellOrder.toSet().size)
-    }
-
-    @Test fun os4ExposedPagesAreAllowedByAvailability() {
-        val os4 = SettingsAvailability(os4Launcher = true)
-        val exposed = buildList {
-            softGlassEntries.forEach { add(it.page) }
-            add(Page.SoftGlass)
-            add(Page.SoftGlassComponents)
-            add(Page.WidgetComponents)
-            add(Page.Grid)
-            add(Page.IconSize)
-            add(Page.GridBasics)
-            add(Page.GridLandscape)
-            add(Page.GridPortrait)
-            add(Page.Dock)
-            add(Page.DockGeometry)
-            add(Page.Divider)
-            add(Page.Recents)
-        }
-        exposed.forEach { page ->
-            assertTrue("OS4 exposed page $page must be allowed by SettingsAvailability", os4.allows(page))
-        }
     }
 }

@@ -101,10 +101,8 @@ class ComposeSettingsActivity : SettingsActivity() {
                 preferences.registerOnSharedPreferenceChangeListener(listener)
                 onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
             }
-            val availability = remember { SettingsAvailability.detect(this) }
             CompositionLocalProvider(
                 LocalSettingsPreferenceRevisions provides revisions,
-                LocalSettingsAvailability provides availability,
             ) {
                 SettingsUiColorTheme(controller = controller, palette = palette) {
                     LiquidDockSettings(
@@ -147,13 +145,11 @@ private fun LiquidDockSettings(
             ),
         )
     }
-    val availability = LocalSettingsAvailability.current
-    val hookStatus = rememberOs4HookStatus(availability.isOs4Launcher())
+    val hookStatus = rememberOs4HookStatus()
     val layoutDirection = LocalLayoutDirection.current
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var navigationStack by rememberSaveable { mutableStateOf(ArrayList<String>()) }
-    // Saved navigation from another Launcher build must never expose unsupported controls.
-    val visiblePage = if (availability.allows(page)) page else Page.Home
+    val visiblePage = page
     val root = isRootPage(visiblePage)
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -193,7 +189,7 @@ private fun LiquidDockSettings(
 
     fun navigateTo(target: Page) {
         searchFocusKey = null
-        if (!availability.allows(target) || target == visiblePage) return
+        if (target == visiblePage) return
         navigationStack = ArrayList(navigationStack).apply { add(visiblePage.name) }
         page = target
     }
@@ -201,7 +197,7 @@ private fun LiquidDockSettings(
     fun navigateBack() {
         searchFocusKey = null
         val index = navigationStack.indexOfLast { name ->
-            runCatching { availability.allows(Page.valueOf(name)) }.getOrDefault(false)
+            runCatching { Page.valueOf(name) }.isSuccess
         }
         val previous = if (index >= 0) Page.valueOf(navigationStack[index]) else Page.Home
         navigationStack = ArrayList(navigationStack.take(index.coerceAtLeast(0)))
@@ -209,7 +205,6 @@ private fun LiquidDockSettings(
     }
 
     fun selectRoot(target: Page) {
-        if (!availability.allows(target)) return
         searchFocusKey = null
         navigationStack = arrayListOf()
         page = target
@@ -381,7 +376,6 @@ private fun LiquidDockSettings(
                     target,
                     prefs,
                     hookStatus,
-                    availability.isOs4Launcher(),
                 )
                 val renderTargetPage: @Composable (PaddingValues) -> Unit = { padding ->
                 if (meta != null) DeclaredSettingsPage(
