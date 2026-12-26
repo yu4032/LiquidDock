@@ -305,6 +305,7 @@ static void ld_scroll_motion_wire_callbacks(void) {
     __atomic_store_n(&g_scroll_motion_remove_install_fn, ld_scroll_motion_remove_install_bridge, __ATOMIC_RELEASE);
     __atomic_store_n(&g_scroll_motion_acq_before_fn, ld_scroll_motion_acq_before_bridge, __ATOMIC_RELEASE);
     __atomic_store_n(&g_scroll_motion_acq_after_fn, ld_scroll_motion_acq_after_bridge, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_shared_eligible_fn, ld_scroll_motion_shared_eligible, __ATOMIC_RELEASE);
     __atomic_store_n(&g_scroll_motion_root_enter_hook, ld_scroll_motion_root_enter, __ATOMIC_RELEASE);
     __atomic_store_n(&g_scroll_motion_root_exit_hook, ld_scroll_motion_root_exit, __ATOMIC_RELEASE);
 }

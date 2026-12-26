@@ -62,6 +62,8 @@ static int ld_glass_fast_write(const uintptr_t *addrs, const float *vals, size_t
     return 1;
 }
 
+static int (*g_scroll_motion_shared_eligible_fn)(uint64_t sampling) __attribute__((unused));
+
 static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int from_unwrap, uint64_t sampling)
 {
     if ((uintptr_t)obj < 4096u) return LD_GLASS_ACQUIRE_NATIVE;
@@ -164,6 +166,14 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     int downsample_icon = !drawer_live && is_small_icon &&
         (sampling & LD_SAMPLING_ICON_ENABLED) &&
         (ld_glass_filter_is_icon((uintptr_t)obj, raw_scope) || exact_shared_icon);
+    int (*sm_shared)(uint64_t) = __atomic_load_n(&g_scroll_motion_shared_eligible_fn, __ATOMIC_ACQUIRE);
+    int scroll_shared = prismal_active && !drawer_live && !downsample_icon &&
+        window_blur == 1 &&
+        raw_scope != LD_GLASS_SCOPE_POPUP &&
+        scope != LD_GLASS_SCOPE_POPUP && scope != LD_GLASS_SCOPE_RECENTS &&
+        (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
+        sm_shared && sm_shared(sampling);
+    int use_shared_cache = downsample_icon || scroll_shared;
     if (is_small_icon && exact_icon_draw && raw_scope==LD_GLASS_SCOPE_GLOBAL &&
         g_home_options.debug_logging) {
         static unsigned reports;
@@ -183,7 +193,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
         int32_t rate_i = 0;
         uint8_t *rate_ptr = (uint8_t *)obj + 0x34u;
         memcpy(&rate_i, rate_ptr, sizeof(rate_i));
-        if (!downsample_icon && rate_i >= 0) {
+        if (!use_shared_cache && rate_i >= 0) {
             int32_t live_rate = -1;
             int change_rate=1;
 #ifdef LD_ICON_SF_RENDERER_H
@@ -201,7 +211,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             }
 #endif
             if(change_rate)memcpy(rate_ptr, &live_rate, sizeof(live_rate));
-        } else if (downsample_icon && rate_i < 0) {
+        } else if (use_shared_cache && rate_i < 0) {
             int32_t shared_rate = 0;
             memcpy(rate_ptr, &shared_rate, sizeof(shared_rate));
         }
@@ -225,6 +235,8 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
     }
     if (prismal_active && raw_scope == LD_GLASS_SCOPE_POPUP && window_blur == 0)
         return LD_GLASS_ACQUIRE_LIVE_POPUP;
+    if (scroll_shared)
+        return LD_GLASS_ACQUIRE_SCROLL_SHARED;
     if (scope == LD_GLASS_SCOPE_LARGE_FOLDER)
         return LD_GLASS_ACQUIRE_FOLDER;
     if (downsample_icon)
@@ -315,6 +327,7 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
             }
         }
         if (mode != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+            mode != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
             mode != LD_GLASS_ACQUIRE_WS_FADE_ICON &&
 #ifdef LD_ICON_SF_RENDERER_H
             !ld_prismal_drawer_live_draw() &&

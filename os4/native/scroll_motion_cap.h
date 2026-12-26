@@ -126,6 +126,20 @@ static inline int ld_scroll_sampling_effective_cap(uint64_t sampling_policy,
     return 1;
 }
 
+/* Returns 1 iff motion cap targets <= 0.25x so stock PassBlurState (rate=0)
+ * matches the requested scroll resolution without per-element EndPass/Compose. */
+static inline int ld_scroll_sampling_use_shared_cache(uint64_t sampling_policy,
+                                                      uint64_t scroll_policy) {
+    float cap = 1.0f;
+    return ld_scroll_sampling_effective_cap(sampling_policy, scroll_policy, &cap) &&
+           cap <= 0.251f;
+}
+
+static inline int ld_scroll_motion_shared_eligible(uint64_t sampling_policy) {
+    if (!g_tls_scroll_motion_active) return 0;
+    return ld_scroll_sampling_use_shared_cache(sampling_policy, ld_scroll_sampling_snapshot());
+}
+
 /* ---- Bounded scene transport (UI thread -> Engine::Render -> ScopedFrame::Raster) ---- */
 
 static inline int ld_scroll_scene_store(uintptr_t tree, uintptr_t root, uint8_t scrolling) {

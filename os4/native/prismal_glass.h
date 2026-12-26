@@ -1295,6 +1295,7 @@ static int ld_compose_should_upscale(void)
 #endif
     return g_tls_in_glass_acquire &&
            g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+           g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
            (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED);
 }
 
@@ -1439,6 +1440,7 @@ static void repl_make_base_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_tex
         return;
     }
     if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+        g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
         (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
@@ -1454,6 +1456,7 @@ static void repl_make_reflect_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_
         return;
     }
     if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
+        g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
         (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
