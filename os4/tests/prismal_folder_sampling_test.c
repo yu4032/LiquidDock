@@ -37,7 +37,7 @@ static int elide_square(float size) {
 static uint8_t icon_ubo[0x180];
 static int icon_scissor_calls;
 static uint64_t icon_last_lt,icon_last_rb,icon_first_lt,icon_first_rb;
-static float icon_render_w, icon_render_h;
+static float icon_render_w, icon_render_h, icon_render_x, icon_render_y;
 static float icon_f32(size_t off) {
     float v;
     memcpy(&v, icon_ubo + off, sizeof v);
@@ -53,6 +53,11 @@ static uint8_t render_icon_test(void *self, const void *ctx, const void *entity,
     (void)ctx; (void)entity; (void)pass;
     memcpy(&icon_render_w, (uint8_t *)self + 0x1c8u, 4);
     memcpy(&icon_render_h, (uint8_t *)self + 0x1ccu, 4);
+    /* 1383 Render: fallback origin is physical self+1d0/1d4; the
+     * actual alternate origin/size is chosen only when both lengths >0. */
+    float alt[4];memcpy(alt,(uint8_t*)self+0x1d8u,sizeof alt);
+    if(alt[2]>0&&alt[3]>0){icon_render_x=alt[0];icon_render_y=alt[1];}
+    else{memcpy(&icon_render_x,(uint8_t*)self+0x1d0u,4);memcpy(&icon_render_y,(uint8_t*)self+0x1d4u,4);}
     memset(icon_ubo, 0, sizeof icon_ubo);
     ld_write_vec3(icon_ubo, 0x10u, icon_render_w, icon_render_h, 30.0f);
     struct { void *buf, *p1, *p2; uint64_t offset, len; } view =
@@ -179,7 +184,35 @@ static void test_icon_local_clip_render(void){
     repl_set_scissor(pass,lt,rb);icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));
     assert(icon_render_w>160&&icon_f32(0x12c)>0&&icon_scissor_calls==2&&icon_last_lt==lt&&icon_last_rb==rb);
+    assert(fabsf(icon_render_x+icon_render_w*.5f-180.f)<1e-4f);
+    assert(fabsf(icon_render_y+icon_render_h*.5f-180.f)<1e-4f);
     assert(!memcmp(contents,orig,sizeof orig));
+    /* Fallback rect and native physical SDF origin must expand together.
+     * Native physical size feeds shape construction before BindUBO. */
+    ld_write_vec4(contents,0x1d8,0,0,0,0);
+    ld_write_vec4(contents,0x28,100,100,260,260);
+    ld_write_vec2(contents,0x1d0,100,100);
+    uint8_t fallback_orig[sizeof contents];memcpy(fallback_orig,contents,sizeof contents);
+    repl_set_scissor(pass,lt,rb);icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));
+    float physical_pad=icon_f32(0x13c);
+    assert(physical_pad>0 && fabsf(icon_render_w-160-2*physical_pad)<1e-4f);
+    assert(fabsf(icon_render_x+icon_render_w*.5f-180.f)<1e-4f);
+    assert(fabsf(icon_render_y+icon_render_h*.5f-180.f)<1e-4f);
+    assert(!memcmp(contents,fallback_orig,sizeof contents));
+    assert(icon_scissor_calls==2 && icon_last_lt==lt && icon_last_rb==rb);
+    /* Unproved fallback must not mutate either origin or native extent. */
+    draw.icon_identity=0;icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));
+    assert(icon_render_x==100&&icon_render_y==100&&icon_render_w==160&&icon_render_h==160);
+    assert(!memcmp(contents,fallback_orig,sizeof contents)&&icon_scissor_calls==0);
+    /* An alternate extent below the hook threshold is not native fallback. */
+    draw.icon_identity=1;ld_write_vec4(contents,0x1d8,100,100,6,6);
+    icon_scissor_calls=0;
+    assert(repl_glass_contents_render(contents,NULL,entity,pass));
+    assert(icon_render_x==100&&icon_render_y==100&&icon_render_w==160&&icon_render_h==160);
+    assert(icon_f32(0x13c)==0&&icon_scissor_calls==0);
+    memcpy(contents,orig,sizeof orig);
     draw.icon_identity=0;icon_scissor_calls=0;
     assert(repl_glass_contents_render(contents,NULL,entity,pass));assert(icon_render_w==160&&icon_f32(0x12c)==0&&icon_scissor_calls==0);
     /* Even a genuine owner cannot attest a stale wide scissor. */

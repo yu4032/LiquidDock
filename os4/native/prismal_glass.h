@@ -1099,7 +1099,11 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
                      * size offset to the background's width/height. */
                     ref_px=ld_preview_style_reference_px(ref_dp,d,
                         g_home_options.icon_size_enabled,g_home_options.icon_size_percent,
+#ifdef LD_ICON_GLASS_H
+                        ld_icon_glass_effective_offset());
+#else
                         (float)g_home_options.glass_icon_size);
+#endif
                 }
 #else
                 (void)ref_dp;
@@ -1565,11 +1569,12 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     g_tls_render_kind_known = 0;
 
     const struct ld_prismal_snapshot *snapshot = NULL;
-    int expanded_rect = 0, expanded_alt = 0, expanded_geo = 0;
+    int expanded_rect = 0, expanded_alt = 0, expanded_geo = 0, expanded_geo_origin = 0;
     int icon_scissor_expand=0,icon_clip_reason=0;uint64_t icon_scissor_lt=0,icon_scissor_rb=0;
     float orig_rect[4] = {0, 0, 0, 0};
     float orig_alt[4] = {0, 0, 0, 0};
     float orig_geo[2] = {0, 0};
+    float orig_geo_origin[2] = {0, 0};
     if (self && __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)) {
         ld_prismal_update_motion(pass);
         float d = ld_prismal_get_density();
@@ -1745,6 +1750,15 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                     if (admit && ld_gse_matches_recorded_large_folder(orig_geo[0] / d, orig_geo[1] / d))
                         admit = 0;
 #endif
+                    if (admit && !use_alt) {
+                        /* 1383 Render uses self+1d0 as the physical shape
+                         * origin when the alternative extent is absent.
+                         * Refuse ambiguous or invalid fallback geometry. */
+                        memcpy(orig_geo_origin,(const uint8_t*)self+0x1d0u,sizeof orig_geo_origin);
+                        if(!isfinite(orig_geo_origin[0])||!isfinite(orig_geo_origin[1])||
+                           !isfinite(orig_alt[2])||!isfinite(orig_alt[3])||
+                           (orig_alt[2]>0.0f&&orig_alt[3]>0.0f))admit=0;
+                    }
                     if (admit) {
                         float x=use_alt?orig_alt[0]:orig_rect[0],y=use_alt?orig_alt[1]:orig_rect[1];
                         /* A roomy scissor is not evidence of an independent
@@ -1818,6 +1832,16 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                         };
                         memcpy((uint8_t *)self + 0x28u, exp_rect, sizeof exp_rect);
                         expanded_rect = 1;
+                        if (g_tls_icon_shadow_draw) {
+                            /* Keep the physical rounded shape centered as
+                             * well as the fallback draw rect. Only the
+                             * exact admitted icon path changes this field. */
+                            float expanded_origin[2]={
+                                orig_geo_origin[0]-pad_px,
+                                orig_geo_origin[1]-pad_px};
+                            memcpy((uint8_t*)self+0x1d0u,expanded_origin,sizeof expanded_origin);
+                            expanded_geo_origin=1;
+                        }
                     }
                     float exp_geo[2] = {
                         orig_geo[0] + 2.0f * (pad_px + lr_px + lf_x_px),
@@ -1928,6 +1952,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     if (expanded_alt)  memcpy((uint8_t *)self + 0x1d8u, orig_alt, sizeof orig_alt);
     if (expanded_rect) memcpy((uint8_t *)self + 0x28u, orig_rect, sizeof orig_rect);
     if (expanded_geo)  memcpy((uint8_t *)self + 0x1c8u, orig_geo, sizeof orig_geo);
+    if (expanded_geo_origin) memcpy((uint8_t*)self+0x1d0u,orig_geo_origin,sizeof orig_geo_origin);
     g_tls_render_kind_known = prev_kind_known;
     g_tls_render_kind = prev_kind;
     g_tls_render_scope = prev_scope;

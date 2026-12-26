@@ -27,6 +27,70 @@ struct ld_preview_scene_match {
     unsigned indexed_paths,target_depth;
     struct ld_icon_bg_probe icon_probe;
 };
+
+/* Diagnostic only: exact 1383 current two-child icon Stack after paint.
+ * Container>0 is the stock folder branch (buildDesktopIcon@1ae253c).
+ * Sizes and child offsets are in Stack-local dp, rect is paint-local.
+ * The animated 0x25a4 widget's scale property is not a global transform.
+ * No reference is retained, no tree rediscovery or extra hook. */
+static inline int ld_icon_stack_diag_pair(const struct ld_preview_heap *h,uintptr_t obj,
+                                          unsigned cid,double v[2]){
+    uint64_t bits[2];
+    if(ld_preview_source_cid(h,obj)!=cid||!h->read(obj+7,bits,sizeof bits))return 0;
+    for(unsigned i=0;i<2;i++)if((bits[i]&UINT64_C(0x7fffffffffffffff))>UINT64_C(0x40f0000000000000))return 0;
+    memcpy(v,bits,sizeof bits);return 1;
+}
+static void ld_icon_stack_diag(const struct ld_dart_context *c,const struct ld_icon_bg_probe *p,
+                               uintptr_t glass_el,uintptr_t backdrop,uintptr_t layer){
+    static unsigned reports;
+    if(!g_icon_stack_diag_ready||!g_icon_bg_creator_ready||
+       !__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)||
+       __atomic_load_n(&reports,__ATOMIC_RELAXED)>=32||p->stage!=LD_ICON_BG_OK)return;
+    const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
+    uintptr_t branch=p->branch_element;
+    uintptr_t w=ld_preview_source_ref(&h,branch,0x17);
+    if(!ld_icon_bg_closure(&h,w,g_icon_bg_outer_entry))return;
+    uintptr_t closure=ld_preview_source_ref(&h,w,0xb),ctx=ld_preview_source_ref(&h,closure,0x17);
+    uint32_t count=0;
+    if(ld_preview_source_cid(&h,ctx)!=0x1du||!h.read(ctx+7,&count,4)||count!=1)return;
+    uintptr_t owner=ld_preview_source_ref(&h,ctx,0xf),ctrl=ld_preview_source_ref(&h,owner,0x2b);
+    uintptr_t item=ld_preview_source_ref(&h,ctrl,0x15b);
+    int64_t container=0;
+    if(!item||!h.read(item+0x47,&container,8)||container<=0)return;
+    uintptr_t stack_el=ld_preview_source_ref(&h,branch,7);
+    uintptr_t stack=ld_preview_source_ref(&h,stack_el,0x3b);
+    if(ld_preview_source_cid(&h,stack)!=0x176au||ld_preview_source_cid(&h,backdrop)!=0x17fau)return;
+    uintptr_t bg=ld_preview_source_ref(&h,stack,0x6f),pd0=ld_preview_source_ref(&h,bg,7);
+    unsigned cid0=ld_preview_source_cid(&h,pd0);
+    if(cid0!=0x18a6u&&cid0!=0x18a7u)return;
+    uintptr_t fg=ld_preview_source_ref(&h,pd0,0x13),pd1=ld_preview_source_ref(&h,fg,7);
+    unsigned cid1=ld_preview_source_cid(&h,pd1);
+    if(!fg||fg==bg||(cid1!=0x18a6u&&cid1!=0x18a7u)||ld_preview_source_ref(&h,pd1,0x13))return;
+    double ss[2],bs[2],fs[2],bo[2],fo[2],gs[2],rect[4]={0},scale=-1.,opacity=-1.;
+    if(!ld_icon_stack_diag_pair(&h,ld_preview_source_ref(&h,stack,0x63),0x27e6u,ss)||
+       !ld_icon_stack_diag_pair(&h,ld_preview_source_ref(&h,bg,0x63),0x27e6u,bs)||
+       !ld_icon_stack_diag_pair(&h,ld_preview_source_ref(&h,fg,0x63),0x27e6u,fs)||
+       !ld_icon_stack_diag_pair(&h,ld_preview_source_ref(&h,pd0,7),0x27e9u,bo)||
+       !ld_icon_stack_diag_pair(&h,ld_preview_source_ref(&h,pd1,7),0x27e9u,fo)||
+       !ld_icon_stack_diag_pair(&h,ld_preview_source_ref(&h,backdrop,0x63),0x27e6u,gs))return;
+    uintptr_t r=ld_preview_source_ref(&h,layer,0x5b);uint64_t bits[4];
+    int have_rect=ld_preview_source_cid(&h,r)==0x27e4u&&h.read(r+7,bits,sizeof bits)&&ld_preview_diag_values_valid(bits);
+    if(have_rect)memcpy(rect,bits,sizeof bits);
+    for(uintptr_t e=glass_el,i=0;e&&e!=branch&&i<12;i++,e=ld_preview_source_ref(&h,e,7)){
+        uintptr_t ew=ld_preview_source_ref(&h,e,0x17);uint64_t b=0;
+        if(ld_preview_source_cid(&h,ew)==0x25a4u){
+            /* didUpdateWidget@167a29c/167a360: +0x1f opacity, +0x27 scale. */
+            if(h.read(ew+0x27,&b,8)&&b<=UINT64_C(0x4020000000000000))memcpy(&scale,&b,8);
+            if(h.read(ew+0x1f,&b,8)&&b<=UINT64_C(0x3ff0000000000000))memcpy(&opacity,&b,8);
+            break;
+        }
+    }
+    if(ld_preview_diag_claim(&reports,1,32))
+        ld_blog("folder icon geometry offset=%g stack=%g,%g bg=%g,%g@%g,%g fg=%g,%g@%g,%g backdrop=%g,%g rect=%d:%g,%g,%g,%g widgetScale=%g widgetOpacity=%g",
+            (double)g_home_options.glass_icon_size,ss[0],ss[1],bs[0],bs[1],bo[0],bo[1],
+            fs[0],fs[1],fo[0],fo[1],gs[0],gs[1],have_rect,rect[0],rect[1],rect[2],rect[3],scale,opacity);
+}
+
 static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     struct ld_preview_scene_match *m=opaque;
     const struct ld_dart_context *c=m->ctx;
@@ -58,7 +122,7 @@ static int64_t ld_preview_scene_match_element(void *opaque,uintptr_t element) {
     /* Exact parent ownership already demonstrated in retained-update logs.
      * Here no inference from rectangle, group, draw order or matching text. */
     uintptr_t glass_el=ld_preview_diag_ref(c,element,7);
-    if(m->icon_candidate&&ld_icon_bg_element_checked(c,glass_el,&m->icon_probe)){m->icon_match=1;return 1;}
+    if(m->icon_candidate&&ld_icon_bg_element_checked(c,glass_el,&m->icon_probe)){m->icon_match=1;ld_icon_stack_diag(c,&m->icon_probe,glass_el,render,m->target_layer);return 1;}
     /* We found the exact current layer+recipe. Stop even on rejection; a
      * complete second walk cannot improve this actual owner's ancestry. */
     if(!m->folder_candidate||!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))return 1;
@@ -110,7 +174,7 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
     float ref_dp=ld_icon_bg_enabled()?ld_preview_reference_icon(c):0.f;
     float density=ld_prismal_get_density();
     float ref_px=ld_preview_style_reference_px(ref_dp,density,g_home_options.icon_size_enabled,
-        g_home_options.icon_size_percent,(float)g_home_options.glass_icon_size);
+        g_home_options.icon_size_percent,ld_icon_glass_effective_offset());
     /* Dock scaled state can legitimately differ. The verified reference only
      * narrows the scheduling bound; never authorizes background ownership. */
     if(ref_px>0.f)ref_px=fmaxf(ref_px,(float)ld_icon_get_dock_size()*density);

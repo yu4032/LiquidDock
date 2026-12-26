@@ -169,7 +169,7 @@ internal fun SoftGlassComponentsPage(
         }
         item(key = "soft-icons-geometry") {
             SettingsCard {
-                IntSetting(prefs, iconSizeOffsetSpec, masterEnabled && liquidEnabled && iconGlass)
+                IntSetting(prefs, if (os4Launcher) os4IconSizeOffsetSpec else iconSizeOffsetSpec, masterEnabled && liquidEnabled && iconGlass)
                 ModernListDivider()
                 IntSetting(prefs, iconCornerRadiusSpec, masterEnabled && liquidEnabled && iconGlass)
             }
@@ -407,7 +407,7 @@ internal fun GlassIconsPage(
             SettingsCard {
                 IntSetting(
                     prefs,
-                    iconSizeOffsetSpec,
+                    if (os4Launcher) os4IconSizeOffsetSpec else iconSizeOffsetSpec,
                     masterEnabled && liquidEnabled && iconGlass,
                 )
                 ModernListDivider()

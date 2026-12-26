@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include "icon_paint_scale.h"
 #define LD_PREVIEW_STYLE_CONTINUOUS 64u
 struct ld_preview_icon_material {
     float radius,edge,highlight,lens,reach,front,opposite,outline,backlit,lx,ly;
@@ -57,7 +58,8 @@ static inline float ld_preview_style_reference_px(float dp,float density,
     if(!isfinite(dp)||dp<5||dp>256||!isfinite(density)||density<=.1f||
        !isfinite(glass_delta_dp))return 0;
     if(!use_ws_scale||ws_percent<70||ws_percent>130)ws_percent=100;
-    float actual=dp*(float)ws_percent/100.0f+2.0f*glass_delta_dp;
+    float base=dp*(float)ws_percent/100.0f;
+    float actual=base*(float)ld_icon_paint_scale(base,base,glass_delta_dp,1.0);
     return isfinite(actual)&&actual>=5&&actual<=512?actual*density:0;
 }
 static inline int ld_preview_style_make(float child_px,float reference_px,
