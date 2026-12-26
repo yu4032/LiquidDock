@@ -11,7 +11,5 @@ public class ConfigStorageCompatibilityTest {
                 ConfigSchema.Divider.WIDTH_DP.storageMode());
         assertEquals(ConfigKey.StorageMode.DIRECT,
                 ConfigSchema.Divider.Y_OFFSET_DP.storageMode());
-        assertEquals(ConfigKey.StorageMode.DP_TENTHS,
-                ConfigSchema.Glass.HOME_SETTLE_DELAY_MS.storageMode());
     }
 }

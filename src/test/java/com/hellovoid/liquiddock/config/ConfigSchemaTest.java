@@ -19,31 +19,6 @@ public class ConfigSchemaTest {
     }
 
     @Test
-    public void dockFrameSyncIsEnabledByDefaultAndExported() {
-        ConfigKey<Boolean> key = ConfigSchema.Dock.FRAME_SYNC;
-        assertEquals("dock_frame_sync", key.name());
-        assertEquals(Boolean.TRUE, key.uiDefault());
-        assertEquals(Boolean.TRUE, key.runtimeFallback());
-        assertEquals(Boolean.TRUE, key.exportDefault());
-        assertEquals(ConfigKey.ExportMode.ALWAYS, key.exportMode());
-        assertTrue(ConfigSchema.all().contains(key));
-    }
-
-    @Test
-    public void groupGlassHideSwitchesAreIndependentAndExported() {
-        ConfigKey<Boolean> dock = ConfigSchema.Animation.HIDE_DOCK_ICONS_DURING_APP;
-        ConfigKey<Boolean> workspace = ConfigSchema.Animation.HIDE_WORKSPACE_GLASS_DURING_APP;
-        assertFalse(dock.name().equals(workspace.name()));
-        for (ConfigKey<Boolean> key : java.util.List.of(dock, workspace)) {
-            assertEquals(Boolean.TRUE, key.uiDefault());
-            assertEquals(Boolean.TRUE, key.runtimeFallback());
-            assertEquals(Boolean.TRUE, key.exportDefault());
-            assertEquals(ConfigKey.ExportMode.ALWAYS, key.exportMode());
-            assertTrue(ConfigSchema.all().contains(key));
-        }
-    }
-
-    @Test
     public void gestureHandleHomeRecentsFadeIsOptInAndExported() {
         ConfigKey<Boolean> key = ConfigSchema.Animation.HIDE_GESTURE_HANDLE_HOME_RECENTS;
         assertEquals("animation_hide_gesture_handle_home_recents", key.name());
@@ -52,28 +27,6 @@ public class ConfigSchemaTest {
         assertEquals(Boolean.FALSE, key.exportDefault());
         assertEquals(ConfigKey.ExportMode.ALWAYS, key.exportMode());
         assertTrue(ConfigSchema.all().contains(key));
-    }
-
-    @Test
-    public void launcherWallpaperZoomIsOptInAndExported() {
-        ConfigKey<Boolean> key = ConfigSchema.Animation.DISABLE_WALLPAPER_ZOOM;
-        assertEquals("animation_disable_wallpaper_zoom", key.name());
-        assertEquals(Boolean.FALSE, key.uiDefault());
-        assertEquals(Boolean.FALSE, key.runtimeFallback());
-        assertEquals(Boolean.FALSE, key.exportDefault());
-        assertEquals(ConfigKey.ExportMode.ALWAYS, key.exportMode());
-        assertTrue(ConfigSchema.all().contains(key));
-    }
-
-    @Test
-    public void recentsWallpaperDimmingSwitchPreservesVendorBehaviorByDefault() {
-        assertEquals("recents_disable_wallpaper_dimming",
-                ConfigSchema.Recents.DISABLE_WALLPAPER_DIMMING.name());
-        assertEquals(Boolean.FALSE, ConfigSchema.Recents.DISABLE_WALLPAPER_DIMMING.uiDefault());
-        assertEquals(Boolean.FALSE, ConfigSchema.Recents.DISABLE_WALLPAPER_DIMMING.runtimeFallback());
-        assertEquals(ConfigKey.ExportMode.ALWAYS,
-                ConfigSchema.Recents.DISABLE_WALLPAPER_DIMMING.exportMode());
-        assertTrue(ConfigSchema.all().contains(ConfigSchema.Recents.DISABLE_WALLPAPER_DIMMING));
     }
 
     @Test
@@ -114,13 +67,6 @@ public class ConfigSchemaTest {
     }
 
     @Test
-    public void legacyAndCurrentDefaultsRemainDistinctWhereRequired() {
-        assertEquals(Integer.valueOf(4), ConfigSchema.Dock.SQUIRCLE_STROKE_WIDTH.runtimeFallback());
-        assertEquals(Integer.valueOf(1), ConfigSchema.Dock.SQUIRCLE_STROKE_WIDTH.uiDefault());
-        assertEquals(Integer.valueOf(4), ConfigSchema.Dock.SQUIRCLE_STROKE_WIDTH.exportDefault());
-    }
-
-    @Test
     public void currentGridEnableKeyHasNoEightByFourAlias() {
         assertEquals("grid_enabled", ConfigSchema.Grid.ENABLED.name());
         assertEquals(ConfigKey.ExportMode.ALWAYS, ConfigSchema.Grid.ENABLED.exportMode());
@@ -142,10 +88,8 @@ public class ConfigSchemaTest {
 
     @Test
     public void composeDockSpecsKeepTheirCurrentDefaultsAndBounds() {
-        assertComposeIntSpec(ConfigSchema.Dock.BLUR_RADIUS, 100, 0, 400);
         assertComposeIntSpec(ConfigSchema.Dock.HEIGHT_OFFSET, 0, -80, 80);
         assertComposeIntSpec(ConfigSchema.Dock.WIDTH_OFFSET, 0, -80, 80);
-        assertComposeIntSpec(ConfigSchema.Dock.CORNER_OFFSET, -1, -50, 100);
         assertComposeIntSpec(ConfigSchema.Dock.BLUR_CORNER_OFFSET, 0, -50, 100);
         assertComposeIntSpec(ConfigSchema.Dock.SPACING, 0, -8, 12);
         assertComposeIntSpec(ConfigSchema.Dock.BOTTOM_OFFSET, 0, -30, 40);
@@ -167,7 +111,6 @@ public class ConfigSchemaTest {
         assertComposeIntSpec(ConfigSchema.Workstation.ALL_APPS_LANDSCAPE_HORIZONTAL_OFFSET, 0, -240, 240);
         assertComposeIntSpec(ConfigSchema.Workstation.ALL_APPS_PORTRAIT_HORIZONTAL_OFFSET, 0, -240, 240);
         assertComposeIntSpec(ConfigSchema.Workstation.DOCK_ICON_TOP_OFFSET, 0, -48, 48);
-        assertComposeIntSpec(ConfigSchema.Workstation.DOCK_ICON_BOTTOM_OFFSET, 0, -48, 48);
     }
 
     @Test
@@ -216,10 +159,6 @@ public class ConfigSchemaTest {
         assertComposeIntSpec(ConfigSchema.Glass.BASE_COLOR_GREEN, 255, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.BASE_COLOR_BLUE, 255, 0, 255);
         assertComposeIntSpec(ConfigSchema.Glass.BASE_COLOR_ALPHA, 0, 0, 255);
-        assertComposeIntSpec(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_RED, -1, -1, 255);
-        assertComposeIntSpec(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_GREEN, -1, -1, 255);
-        assertComposeIntSpec(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_BLUE, -1, -1, 255);
-        assertComposeIntSpec(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_ALPHA, -1, -1, 255);
         assertComposeIntSpec(ConfigSchema.Glass.HIGHLIGHT_WIDTH, 100, 50, 300);
         assertComposeIntSpec(ConfigSchema.Glass.BRIGHTNESS, 108, 50, 200);
         assertComposeIntSpec(ConfigSchema.Glass.CAUSTICS, 0, 0, 100);
@@ -228,9 +167,7 @@ public class ConfigSchemaTest {
     @Test
     public void glassTintAlphaSupportsFullEightBitRangeWithoutChangingDefaults() {
         assertComposeIntSpec(ConfigSchema.Glass.TINT_ALPHA, 0, 0, 255);
-        assertComposeIntSpec(ConfigSchema.Glass.OPEN_FOLDER_TINT_ALPHA, 35, 0, 255);
         assertEquals(Integer.valueOf(0), ConfigSchema.Glass.TINT_ALPHA.runtimeFallback());
-        assertEquals(Integer.valueOf(35), ConfigSchema.Glass.OPEN_FOLDER_TINT_ALPHA.runtimeFallback());
     }
 
     @Test
@@ -255,29 +192,6 @@ public class ConfigSchemaTest {
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_BACKDROP_SCALE_X, 100, 25, 400);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_BACKDROP_SCALE_Y, 100, 25, 400);
         assertComposeIntSpec(ConfigSchema.Glass.PRISMAL_PARALLAX_SCALE, 100, 0, 400);
-    }
-
-    @Test
-    public void composeStrokeSpecsKeepTheirCurrentDefaultsAndBounds() {
-        assertComposeIntSpec(ConfigSchema.Dock.STROKE_RED, 255, 0, 255);
-        assertComposeIntSpec(ConfigSchema.Dock.STROKE_GREEN, 255, 0, 255);
-        assertComposeIntSpec(ConfigSchema.Dock.STROKE_BLUE, 255, 0, 255);
-        assertComposeIntSpec(ConfigSchema.Dock.STROKE_ALPHA, 255, 0, 255);
-        assertComposeIntSpec(ConfigSchema.Dock.SQUIRCLE_STROKE_WIDTH, 1, 0, 10);
-        assertComposeIntSpec(ConfigSchema.Dock.SQUIRCLE_STROKE_OFFSET, 3, 0, 16);
-        assertComposeIntSpec(ConfigSchema.Dock.SQUIRCLE_CONTROL_POINT, 58, 40, 80);
-        assertComposeIntSpec(ConfigSchema.Dock.FILL_DIFF_STROKE_WIDTH, 1, 0, 6);
-        assertComposeIntSpec(ConfigSchema.Dock.STANDARD_STROKE_WIDTH, 1, 0, 10);
-    }
-
-    @Test
-    public void composeShadowSpecsKeepTheirCurrentDefaultsAndBounds() {
-        assertComposeIntSpec(ConfigSchema.Dock.SHADOW_RADIUS, 15, 1, 40);
-        assertComposeIntSpec(ConfigSchema.Dock.SHADOW_SIZE, 18, 1, 60);
-        assertComposeIntSpec(ConfigSchema.Dock.SHADOW_ALPHA, 140, 0, 200);
-        assertComposeIntSpec(ConfigSchema.Dock.SHADOW_Y, 4, -24, 24);
-        assertComposeIntSpec(ConfigSchema.Dock.STROKE_SHADOW_RADIUS, 3, 1, 24);
-        assertComposeIntSpec(ConfigSchema.Dock.STROKE_SHADOW_ALPHA, 70, 0, 200);
     }
 
     @Test

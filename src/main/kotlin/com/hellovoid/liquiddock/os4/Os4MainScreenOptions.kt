@@ -342,7 +342,6 @@ data class Os4MainScreenOptions(
             add(ConfigSchema.Glass.SHORTCUT_POPUP_DARK_MODE.name())
             add(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE.name())
             add(ConfigSchema.Glass.USE_DRAG_MATERIAL.name())
-            add(ConfigSchema.Glass.LARGE_FOLDER_GLASS.name())
             add(ConfigSchema.Glass.LARGE_FOLDER_NATIVE_OUTLINE.name())
             listOf(
                 ConfigSchema.Glass.ICON_SIZE_OFFSET,
@@ -506,7 +505,7 @@ data class Os4MainScreenOptions(
                 val glassWidgets = anyGlass && boolean(ConfigSchema.Glass.WIDGET_GLASS)
                 val shortcutPopupGlass = glassEnabled && boolean(ConfigSchema.Glass.SHORTCUT_POPUP_GLASS)
                 val shortcutPopupDarkMode = boolean(ConfigSchema.Glass.SHORTCUT_POPUP_DARK_MODE)
-                val glassLargeFolder = !anyGlass || boolean(ConfigSchema.Glass.LARGE_FOLDER_GLASS)
+                val glassLargeFolder = true
                 val glassLargeFolderNativeOutline = boolean(ConfigSchema.Glass.LARGE_FOLDER_NATIVE_OUTLINE)
                 val widgetOverrides = selectedOs4MamlWidget(values[WidgetComponentStore.SELECTION_KEY]) ||
                     selectedOs4MamlWidget(values[WidgetComponentStore.WHITE_SELECTION_KEY])

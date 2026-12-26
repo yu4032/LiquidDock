@@ -4,14 +4,10 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.database.Cursor;
-import android.net.Uri;
-import java.lang.reflect.Field;
 import android.os.Build;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
@@ -24,7 +20,6 @@ public final class LauncherManualDiscoveryBridge {
             "com.hellovoid.liquiddock.MANUAL_DISCOVERY_REQUEST";
     public static final String EXTRA_KIND = "kind";
     public static final String EXTRA_TOKEN = "token";
-    public static final String KIND_DOCK_RECENTS = "dock_recents";
     public static final String KIND_WIDGETS = "widgets";
     public static final String KIND_GRID_WIDGET_PREFLIGHT = "grid_widget_4x2";
     public static final String EXTRA_REQUEST_ID = "request_id";
@@ -34,30 +29,8 @@ public final class LauncherManualDiscoveryBridge {
     private static final String LAUNCHER_PACKAGE = "com.miui.home";
 
     private static volatile boolean receiverRegistered;
-    private static volatile WeakReference<Object> dockProvider = new WeakReference<>(null);
 
     private LauncherManualDiscoveryBridge() {}
-
-    static void installGridPreflightRegistration(ClassLoader classLoader) {
-        try {
-            HookUtil.hookMethod(classLoader, "com.miui.home.launcher.Launcher",
-                    "setupViews", chain -> {
-                        Object result = chain.proceed(chain.getArgs().toArray(new Object[0]));
-                        if (chain.getThisObject() instanceof Context) {
-                            ensureRegistered((Context) chain.getThisObject());
-                        }
-                        return result;
-                    });
-        } catch (Throwable error) {
-            MainHook.log("[DC][Grid4x2] Launcher receiver hook unavailable: " + error);
-        }
-    }
-
-    static void captureDockProvider(Object provider) {
-        if (provider != null) {
-            dockProvider = new WeakReference<>(provider);
-        }
-    }
 
     static void ensureRegistered(Context context) {
         if (context == null || receiverRegistered) return;
@@ -72,19 +45,7 @@ public final class LauncherManualDiscoveryBridge {
                     String kind = intent.getStringExtra(EXTRA_KIND);
                     boolean tokenValid = validToken(token);
                     if (!tokenValid) return;
-                    if (KIND_DOCK_RECENTS.equals(kind)) {
-                        Object provider = dockProvider.get();
-                        if (provider == null) {
-                            MainHook.log("[DC][ManualDiscover] Dock provider unavailable");
-                            return;
-                        }
-                        HookUtil.InvocationResult<Object> update =
-                                HookUtil.tryInvoke(provider, "requestUpdateRecommendTasks");
-                        if (!update.succeeded()) {
-                            MainHook.log("[DC][ManualDiscover] Dock refresh failed: "
-                                    + update.failure());
-                        }
-                    } else if (KIND_WIDGETS.equals(kind)) {
+                    if (KIND_WIDGETS.equals(kind)) {
                         WidgetComponentStore.beginManualDiscoverySession();
                         LauncherWidgetComponentDiscovery.scanTrackedHosts();
                     } else if (KIND_GRID_WIDGET_PREFLIGHT.equals(kind)) {
@@ -105,10 +66,6 @@ public final class LauncherManualDiscoveryBridge {
             receiverRegistered = true;
             MainHook.log("[DC][ManualDiscover] live request receiver installed");
         }
-    }
-
-    public static boolean requestDockRefresh(Context context, String token) {
-        return send(context, KIND_DOCK_RECENTS, token);
     }
 
     public static boolean requestWidgetScan(Context context, String token) {

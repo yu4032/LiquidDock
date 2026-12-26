@@ -57,8 +57,8 @@ internal fun settingsSearchCatalog(
 internal data class CustomGlassSearchRow(val key: String, val title: String, val summary: String)
 
 internal val expandedFolderSearchSpecs: List<IntSpec> = listOf(
-    smallFolderSizeOffsetSpec, smallFolderCornerRadiusSpec,
-    largeFolderSizeOffsetSpec, largeFolder2x1BgOffsetXSpec, largeFolder2x1BgOffsetYSpec,
+    smallFolderCornerRadiusSpec,
+    largeFolder2x1BgOffsetXSpec, largeFolder2x1BgOffsetYSpec,
     largeFolder2x2BgOffsetXSpec, largeFolder2x2BgOffsetYSpec,
     largeFolder1x2BgOffsetXSpec, largeFolder1x2BgOffsetYSpec,
     largeFolder4x2BgOffsetXSpec, largeFolder4x2BgOffsetYSpec,
@@ -99,11 +99,7 @@ internal fun customGlassSearchRows(page: Page): List<CustomGlassSearchRow> {
         return basics + optics
     }
     if (page == Page.GlassFolders) {
-        val toggles = listOf(
-            CustomGlassSearchRow(ConfigSchema.Glass.SMALL_FOLDER_GLASS.name(), "小文件夹玻璃", ""),
-            CustomGlassSearchRow(ConfigSchema.Glass.LARGE_FOLDER_GLASS.name(), "大文件夹玻璃", ""),
-        )
-        return toggles + expandedFolderSearchSpecs.map { spec ->
+        return expandedFolderSearchSpecs.map { spec ->
             CustomGlassSearchRow(spec.key, spec.title, spec.summary)
         }
     }
@@ -173,8 +169,6 @@ internal fun customGlassSearchRows(page: Page): List<CustomGlassSearchRow> {
         Page.GlassWidgets -> listOf(
             toggle(ConfigSchema.Glass.WIDGET_GLASS, "小部件玻璃"),
             toggle(ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE, "小组件强制深色模式"),
-            toggle(ConfigSchema.Glass.WIDGET_DARK_CONTENT, "小组件深色内容适配"),
-            number(widgetSizeOffsetSpec),
             number(widget2x2BgOffsetXSpec), number(widget2x2BgOffsetYSpec),
             number(widget4x2BgOffsetXSpec), number(widget4x2BgOffsetYSpec),
             number(widget4x4BgOffsetXSpec), number(widget4x4BgOffsetYSpec),
@@ -283,13 +277,11 @@ internal fun customDenseFocusIndex(page: Page, key: String): Int? {
         Page.GlassWidgets -> when (key) {
             ConfigSchema.Glass.WIDGET_GLASS.name(),
             ConfigSchema.Glass.WIDGET_FORCE_DARK_MODE.name() -> 2
-            ConfigSchema.Glass.WIDGET_DARK_CONTENT.name() -> 3
-            widgetSizeOffsetSpec.key,
             widget2x2BgOffsetXSpec.key, widget2x2BgOffsetYSpec.key,
             widget4x2BgOffsetXSpec.key, widget4x2BgOffsetYSpec.key,
             widget4x4BgOffsetXSpec.key, widget4x4BgOffsetYSpec.key,
-            widgetCornerRadiusSpec.key -> 5
-            "widget_components" -> 8
+            widgetCornerRadiusSpec.key -> 4
+            "widget_components" -> 7
             else -> -1
         }
         Page.WidgetComponents -> when (key) {
@@ -343,23 +335,7 @@ internal fun SettingsSearchScreen(
             keyboard?.show()
         }
     }
-    val availability = LocalSettingsAvailability.current
-    val os4HiddenKeys = remember {
-        setOf(
-            ConfigSchema.Glass.WIDGET_DARK_CONTENT.name(),
-            ConfigSchema.Glass.WIDGET_SIZE_OFFSET.name(),
-            ConfigSchema.Glass.SMALL_FOLDER_GLASS.name(),
-            ConfigSchema.Glass.SMALL_FOLDER_SIZE_OFFSET.name(),
-            ConfigSchema.Glass.LARGE_FOLDER_SIZE_OFFSET.name(),
-        )
-    }
-    val visibleCatalog = remember(catalog, availability) {
-        catalog.filter { item ->
-            availability.allows(item.page) &&
-                (!availability.isOs4Launcher() || item.key == null || item.key !in os4HiddenKeys)
-        }
-    }
-    val results = remember(query, visibleCatalog) { filterSettingsSearch(visibleCatalog, query) }
+    val results = remember(query, catalog) { filterSettingsSearch(catalog, query) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
