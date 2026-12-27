@@ -8,7 +8,7 @@
 #include "dart_heap.h"
 #endif
 static uintptr_t g_rf_dart_base;
-struct ld_rf_claim { int64_t owner,item; uint64_t ns,screen; unsigned live_epoch; };
+struct ld_rf_claim { int64_t owner,item,container; uint64_t ns,screen; unsigned live_epoch; };
 static struct ld_rf_claim g_rf_claim;
 static inline uint64_t ld_rf_clock(void) {
     struct timespec t;
@@ -50,10 +50,16 @@ static void ld_rf_claim_cb(const struct ld_dart_context*c) {
     else {
         memcpy(&id,fields,8); memcpy(&kind,fields+8,8); memcpy(&x,fields+24,8);
         memcpy(&y,fields+32,8); memcpy(&container,fields+64,8);
-        if(id>0 && kind==0 && x==1 && y==1 && container==-100) {
-            cl=(struct ld_rf_claim){(int64_t)c->x[2],id,ld_rf_clock(),atomic_load(&g_ld_screen_state),atomic_load(&g_ld_rf_live_epoch)};
-            ld_rf_note(LD_RF_CLAIM_OK,"claim accepted: ordinary workspace icon");
-        } else ld_rf_note(LD_RF_CLAIM_MODEL,"claim rejected: not ordinary workspace icon");
+        int is_ordinary = (container==-100 || container==-101);
+        int is_lf_exposed = 0;
+#ifdef LD_PREVIEW_LATTICE_H
+        if(!is_ordinary && container>0)
+            is_lf_exposed = ld_preview_is_exposed_child(container, id);
+#endif
+        if(id>0 && kind==0 && x==1 && y==1 && (is_ordinary || is_lf_exposed)) {
+            cl=(struct ld_rf_claim){(int64_t)c->x[2],id,is_lf_exposed?container:0,ld_rf_clock(),atomic_load(&g_ld_screen_state),atomic_load(&g_ld_rf_live_epoch)};
+            ld_rf_note(LD_RF_CLAIM_OK,is_lf_exposed?"claim accepted: large-folder exposed icon":"claim accepted: ordinary workspace/dock icon");
+        } else ld_rf_note(LD_RF_CLAIM_MODEL,"claim rejected: not ordinary workspace/dock/folder icon");
     }
     pthread_mutex_lock(&g_ld_rf_lock);
     ld_rf_drop_locked(); g_rf_claim=cl;
@@ -103,8 +109,8 @@ static void ld_rf_started_cb(const struct ld_dart_context*c) {
     int match=cl.item>0 && cl.live_epoch==atomic_load(&g_ld_rf_live_epoch) && cl.owner==owner && cl.screen==screen && cl.ns && t>=cl.ns &&
               t-cl.ns<=UINT64_C(2000000000);
     if(match) g_rf_claim=(struct ld_rf_claim){0};
-    if(match) ld_rf_begin_locked(session,2,(struct ld_rf_rect){value[0][0],value[1][0],value[2][0],value[3][0]},
-                          (struct ld_rf_rect){value[0][1],value[1][1],value[2][1],value[3][1]},screen,t);
+    if(match) ld_rf_begin_item_locked(session,2,(struct ld_rf_rect){value[0][0],value[1][0],value[2][0],value[3][0]},
+                          (struct ld_rf_rect){value[0][1],value[1][1],value[2][1],value[3][1]},screen,t,cl.container,cl.item);
     int accepted=match&&ld_rf_tracking();
     pthread_mutex_unlock(&g_ld_rf_lock);
     if(!match) ld_rf_note(LD_RF_START_CLAIM,"start rejected: claim owner, age, or display");
@@ -125,25 +131,198 @@ static void ld_rf_sample_cb(const struct ld_dart_context*c) {
     int event=ld_rf_update(id,(struct ld_rf_rect){raw[0],raw[2],raw[4],raw[6]},ld_rf_clock());
     if(event==1) ld_rf_note(LD_RF_RECT_FIRST,"rect accepted: first actual sample");
     else if(event==-1) ld_rf_note(LD_RF_RECT_INVALID,"end: invalid or expired sample");
+#ifdef LD_ICON_SF_RENDERER_H
+    if(event>=0) {
+        void (*kick)(void)=__atomic_load_n(&g_rf_ui_kick_fn,__ATOMIC_ACQUIRE);
+        if(kick) kick();
+    }
+#endif
+}
+static inline void ld_rf_notify_rf_ramp(uint64_t epoch) {
+#ifdef LD_ICON_SF_RENDERER_H
+    void (*fn)(uint64_t) = __atomic_load_n(&g_scroll_ramp_from_rf_fn, __ATOMIC_ACQUIRE);
+    if (fn && epoch) fn(epoch);
+#else
+    (void)epoch;
+#endif
 }
 static void ld_rf_clear_cb(const struct ld_dart_context*c) {
     (void)c;
-    if(ld_rf_tracking() && ld_rf_end(-1)) ld_rf_note(LD_RF_END_RESET,"end: reset");
+    uint64_t fly_epoch = ld_rf_flying_epoch();
+    if(ld_rf_tracking() && ld_rf_end_flying()) {
+        ld_rf_notify_rf_ramp(fly_epoch);
+        ld_rf_note(LD_RF_END_RESET,"end: reset");
+    }
 }
 #ifndef LD_RF_SOURCE_TEST
 static void ld_rf_cancel_cb(const struct ld_dart_context*c) {
-    (void)c; if(ld_rf_tracking() && ld_rf_end(-1)) ld_rf_note(LD_RF_END_CANCEL,"end: cancel");
+    (void)c;
+    uint64_t fly_epoch = ld_rf_flying_epoch();
+    if(ld_rf_tracking() && ld_rf_end(-1)) {
+        if (fly_epoch) ld_rf_notify_rf_ramp(fly_epoch);
+        ld_rf_note(LD_RF_END_CANCEL,"end: cancel");
+    }
 }
 static void ld_rf_offset_cb(const struct ld_dart_context*c) {
-    (void)c; if(ld_rf_tracking() && ld_rf_end(-1)) ld_rf_note(LD_RF_END_OFFSET,"end: target adjustment");
+    (void)c;
+    uint64_t fly_epoch = ld_rf_flying_epoch();
+    if(ld_rf_tracking() && ld_rf_end(-1)) {
+        if (fly_epoch) ld_rf_notify_rf_ramp(fly_epoch);
+        ld_rf_note(LD_RF_END_OFFSET,"end: target adjustment");
+    }
 }
 #endif
 static void ld_rf_status_cb(const struct ld_dart_context*c) {
     if(!ld_rf_tracking() || !ld_rf_obj(c,c->x[1])) return;
     int64_t id;
     if(ld_read_heap(c->x[1]+0xf,&id,8) && id>=0 && id==(int64_t)c->x[3] &&
-       !ld_rf_pp_equal(c,c->x[2],0x2b658) && !ld_rf_pp_equal(c,c->x[2],0x2b660))
-        if(ld_rf_end(id)) ld_rf_note(LD_RF_END_STATUS,"end: matching terminal state");
+       !ld_rf_pp_equal(c,c->x[2],0x2b658) && !ld_rf_pp_equal(c,c->x[2],0x2b660)) {
+        uint64_t fly_epoch = ld_rf_flying_epoch();
+        int armed = ld_rf_land(id,ld_rf_clock());
+        if (fly_epoch && !ld_rf_is_flying()) ld_rf_notify_rf_ramp(fly_epoch);
+        if(armed) {
+            ld_rf_note(LD_RF_END_STATUS,"landing: armed post-SF fade");
+#ifdef LD_ICON_SF_RENDERER_H
+            void (*kick)(void)=__atomic_load_n(&g_rf_ui_kick_fn,__ATOMIC_ACQUIRE);
+            if(kick) kick();
+#endif
+        }
+    }
+}
+static inline int64_t ld_rf_local_id(uint32_t driver_hash) {
+    return driver_hash ? (((int64_t)1 << 40) | (int64_t)driver_hash) : -1;
+}
+static int ld_rf_read_dp_rect(const struct ld_dart_context *c, uintptr_t rect_obj,
+                              double dpr, struct ld_rf_rect *out) {
+    double ltrb[4];
+    if (!ld_rf_obj(c, rect_obj) || !(dpr >= 0.5 && dpr <= 10.0) ||
+        !ld_read_heap(rect_obj + 7, ltrb, sizeof ltrb)) return 0;
+    double l = ltrb[0], t = ltrb[1], r = ltrb[2], b = ltrb[3];
+    if (!(isfinite(l) && isfinite(t) && isfinite(r) && isfinite(b) && r > l && b > t)) return 0;
+    *out = (struct ld_rf_rect){
+        .cx = 0.5 * (l + r) * dpr,
+        .cy = 0.5 * (t + b) * dpr,
+        .w  = (r - l) * dpr,
+        .h  = (b - t) * dpr
+    };
+    return ld_rf_finite(*out);
+}
+static void ld_rf_local_start_cb(const struct ld_dart_context *c) {
+    if (c->x[30] != g_rf_dart_base + 0x1f890d4) return;
+    uintptr_t driver = c->x[1];
+    if (!ld_rf_obj(c, driver)) return;
+    if (!ld_rf_pp_equal(c, ld_heap_u32(driver, 0x97), 0x2b608)) return;
+    uintptr_t strat = ld_heap_pointer(c, driver, 0xab);
+    uint64_t hdr = 0;
+    if (!ld_rf_obj(c, strat) || !ld_read_heap(strat - 1, &hdr, sizeof hdr)) return;
+    uint32_t cid = (uint32_t)((hdr >> 12) & 0xfffffu);
+    if (cid != 0xd2fu && cid != 0xd2eu) return; /* Local flight (0xd2f) or SF pre-flight hide (0xd2e) */
+    int is_local = (cid == 0xd2fu);
+    uintptr_t item = 0, end_rect = 0;
+    unsigned char fields[72];
+    if (!ld_rf_slot(c->x[29], 0x1a0, &item) || !ld_rf_obj(c, item) ||
+        !ld_read_heap(item + 7, fields, sizeof fields)) {
+        if (is_local) ld_rf_note(LD_RF_LOCAL_START_REJECT, "local start rejected: item read failed");
+        return;
+    }
+    int64_t id, kind, x, y, container;
+    memcpy(&id, fields, 8);
+    memcpy(&kind, fields + 8, 8);
+    memcpy(&x, fields + 24, 8);
+    memcpy(&y, fields + 32, 8);
+    memcpy(&container, fields + 64, 8);
+    int is_ordinary = (container == -100 || container == -101);
+    int is_lf_exposed = 0;
+#ifdef LD_PREVIEW_LATTICE_H
+    if (!is_ordinary && container > 0)
+        is_lf_exposed = ld_preview_is_exposed_child(container, id);
+#endif
+    if (!(id > 0 && kind == 0 && x == 1 && y == 1 && (is_ordinary || is_lf_exposed))) {
+        if (is_local) ld_rf_note(LD_RF_LOCAL_START_REJECT, "local start rejected: ineligible icon model");
+        return;
+    }
+    if (!ld_rf_slot(c->x[29], 0x1c8, &end_rect)) {
+        if (is_local) ld_rf_note(LD_RF_LOCAL_START_REJECT, "local start rejected: end rect slot");
+        return;
+    }
+    double dpr = (double)ld_rf_get_dpr();
+    struct ld_rf_rect start_px, end_px;
+    if (!ld_rf_read_dp_rect(c, c->x[3], dpr, &start_px) ||
+        !ld_rf_read_dp_rect(c, end_rect, dpr, &end_px)) {
+        if (is_local) ld_rf_note(LD_RF_LOCAL_START_REJECT, "local start rejected: invalid dp rect or dpr");
+        return;
+    }
+    uint64_t screen = atomic_load(&g_ld_screen_state), t = ld_rf_clock();
+    pthread_mutex_lock(&g_ld_rf_lock);
+    if (is_local) {
+        g_rf_claim = (struct ld_rf_claim){0};
+        ld_rf_begin_local_locked(start_px, end_px, screen, t,
+                                 is_lf_exposed ? container : 0, id);
+    } else {
+        /* Preserve g_rf_claim so ld_rf_started_cb promotes this SF pre-flight hide. */
+        ld_rf_begin_preflight_sf_locked(start_px, end_px, screen, t,
+                                        is_lf_exposed ? container : 0, id);
+    }
+    int accepted = ld_rf_tracking();
+    pthread_mutex_unlock(&g_ld_rf_lock);
+    if (!accepted) {
+#ifndef LD_RF_SOURCE_TEST
+        if (g_home_options.debug_logging) {
+            ld_blog("icon SF return start rejected: cid=0x%x dpr=%.4f screen=0x%llx folder=%lld item=%lld start=(%.1f,%.1f %.1fx%.1f) end=(%.1f,%.1f %.1fx%.1f)",
+                    (unsigned)cid, dpr, (unsigned long long)screen,
+                    (long long)(is_lf_exposed ? container : 0), (long long)id,
+                    start_px.cx, start_px.cy, start_px.w, start_px.h,
+                    end_px.cx, end_px.cy, end_px.w, end_px.h);
+        }
+#endif
+    }
+    if (is_local) {
+        if (accepted)
+            ld_rf_note(LD_RF_LOCAL_START_OK, is_lf_exposed ?
+                       "local start accepted: large-folder dynamic icon" :
+                       "local start accepted: ordinary dynamic icon");
+        else
+            ld_rf_note(LD_RF_LOCAL_START_REJECT, "local start rejected: geometry or rotation");
+    }
+}
+static void ld_rf_local_frame_cb(const struct ld_dart_context *c) {
+    if (!ld_rf_tracking()) return;
+    if (c->x[30] != g_rf_dart_base + 0x1b92f74) return;
+    uintptr_t driver = c->x[1];
+    if (!ld_rf_obj(c, driver)) return;
+    if (!ld_rf_pp_equal(c, ld_heap_u32(driver, 0x97), 0x2b608)) {
+        ld_rf_end_local();
+        return;
+    }
+    uintptr_t strat = ld_heap_pointer(c, driver, 0xab);
+    uint64_t hdr = 0;
+    if (!ld_rf_obj(c, strat) || !ld_read_heap(strat - 1, &hdr, sizeof hdr)) return;
+    if (((hdr >> 12) & 0xfffffu) != 0xd2fu) return;
+    uintptr_t rect_obj = 0;
+    if (!ld_rf_slot(c->x[29], 0x78, &rect_obj)) return;
+    struct ld_rf_rect pose_px;
+    if (!ld_rf_read_dp_rect(c, rect_obj, (double)ld_rf_get_dpr(), &pose_px)) return;
+    int event = ld_rf_update_local(pose_px, ld_rf_clock());
+    if (event == 1) ld_rf_note(LD_RF_LOCAL_RECT_FIRST, "local rect accepted: first dynamic sample");
+    else if (event == -1) ld_rf_note(LD_RF_RECT_INVALID, "end: invalid or expired sample");
+}
+static void ld_rf_local_complete_cb(const struct ld_dart_context *c) {
+    if (!ld_rf_tracking()) return;
+    if (c->x[30] != g_rf_dart_base + 0x1bbaf58) return;
+    uintptr_t driver = c->x[1];
+    if (!ld_rf_obj(c, driver)) return;
+    uint64_t fly_epoch = ld_rf_flying_epoch();
+    int armed = ld_rf_land_local(ld_rf_clock());
+    if (fly_epoch && !ld_rf_is_flying()) ld_rf_notify_rf_ramp(fly_epoch);
+    if (armed) {
+        ld_rf_note(LD_RF_LOCAL_COMPLETE, "local complete: armed handoff/landing");
+#ifdef LD_ICON_SF_RENDERER_H
+        if (ld_rf_landing_needs_frame(ld_rf_clock(), atomic_load(&g_ld_screen_state))) {
+            void (*kick)(void) = __atomic_load_n(&g_rf_ui_kick_fn, __ATOMIC_ACQUIRE);
+            if (kick) kick();
+        }
+#endif
+    }
 }
 #ifndef LD_RF_SOURCE_TEST
 /* The generic observer preserves integer NZCV and SIMD registers. Preserve
@@ -171,6 +350,9 @@ LD_RF_OBS(status,ld_rf_status_cb)
 LD_RF_OBS(reset,ld_rf_clear_cb)
 LD_RF_OBS(cancel,ld_rf_cancel_cb)
 LD_RF_OBS(offset,ld_rf_offset_cb)
+LD_RF_OBS(local_start,ld_rf_local_start_cb)
+LD_RF_OBS(local_frame,ld_rf_local_frame_cb)
+LD_RF_OBS(local_complete,ld_rf_local_complete_cb)
 #undef LD_RF_OBS
 
 static int ld_rf_digest_equal(const unsigned char d[32],const char *hex) {
@@ -210,7 +392,12 @@ static void ld_rf_install_source(const struct native_api *api,const ld_lib_info*
         {0x19679a8,0x19e0,"7246a0c536d7323e858b1bba1e88cd883b843f5a4357dd5310f24918304281c1",NULL,NULL},
         {0x1969650,0x1f0,"d6000686edc33312cc2762b3a04de0ca45f6feb06f6f133a02a48fb8a2e51659",NULL,NULL},
         {0x1b935bc,0x168,"557d01b69fdf9efec742446467aff48cc217a2f2d77ac9fa7aeb5f7f5e115cb7",NULL,NULL},
-        {0x1ba5608,0x120,"3f5f13b098680f4384f76203749204cd45d530c7245dde0ba85a2988844d0014",NULL,NULL},
+        RF_SITE(local_complete,0x1ba5608,0x120,"3f5f13b098680f4384f76203749204cd45d530c7245dde0ba85a2988844d0014"),
+        RF_SITE(local_start,0x1ba58cc,0x33c,"e3ebe6b084bba00d2b10673e7ade85beaa955dd9e49ffa7f85ca97237fdff921"),
+        RF_SITE(local_frame,0x1b955ac,0x2c4,"5059557bab857e87697907ff875b466c5220f453fa50dfb08581bdee1bb5bad3"),
+        {0x1b922b0,0x1040,"fd452dddb123df85883340e21cd8ee795c8c0b79f4a4921b7c0f88dfc49d48c9",NULL,NULL},
+        {0x1bbab24,0x1020,"c62e45679fa59a23037f46ae4152fbf1059e97e1232188d67a5110f30dffb9ad",NULL,NULL},
+        {0x1cc10e8,0xbc,"13298bdab9625642ff5d33fe758d35f0492e3dd6e4bcc774b67b61a053f2a202",NULL,NULL},
     };
 #undef RF_SITE
     uintptr_t addr[sizeof sites/sizeof sites[0]];

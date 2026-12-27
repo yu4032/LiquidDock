@@ -31,6 +31,42 @@
 #define LD_SCROLL_POLICY_ENABLED (UINT64_C(1) << 32)
 #define LD_SCROLL_DEFAULT_SCALE_BITS UINT64_C(0x3f000000) /* 0.50f */
 
+enum {
+    LD_SCROLL_MODE_OFF = 0,
+    LD_SCROLL_MODE_SCROLL = 1,
+    LD_SCROLL_MODE_RAMP = 2,
+    LD_SCROLL_MODE_FINISHING = 3,
+};
+
+#define LD_SCROLL_RAMP_MIN_GAP 0.08f
+#define LD_SCROLL_RAMP_BASE_NS UINT64_C(200000000)     /* 200ms base recovery */
+#define LD_SCROLL_RAMP_EXTRA_NS UINT64_C(220000000)    /* +220ms for full 0.25->1.00 gap (420ms) */
+#define LD_SCROLL_RAMP_HARD_CAP_NS UINT64_C(900000000) /* 900ms hard safety expiry */
+
+enum {
+    LD_SCROLL_UI_IDLE = 0,
+    LD_SCROLL_UI_ACTIVE = 1,
+    LD_SCROLL_UI_START_RAMP = 2,
+    LD_SCROLL_UI_RAMPING = 3,
+};
+
+struct ld_scroll_ui_tracker {
+    int in_scroll;
+    int early_ramped;
+    double peak_dist;
+    double prev_dist;
+};
+
+struct ld_scroll_ramp {
+    int active;
+    int awaiting_final;
+    uint64_t start_ns, dur_ns;
+    uint64_t rf_armed_epoch;
+    float from_scale, to_scale;
+    unsigned steps;
+    unsigned admitted_limit;
+};
+
 struct ld_scroll_scene_entry {
     uintptr_t tree, root;
     uint64_t generation;
@@ -57,13 +93,24 @@ static int g_ld_scroll_motion_native_ready __attribute__((unused));
 static int g_ld_scroll_motion_ui_ready __attribute__((unused));
 static uint64_t g_ld_scroll_scene_serial;
 static struct ld_scroll_scene_entry g_ld_scroll_scenes[LD_SCROLL_MOTION_SCENES];
+static struct ld_scroll_ramp g_ld_scroll_ramp;
 static pthread_mutex_t g_ld_scroll_scene_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct ld_scroll_ui_tracker g_ld_scroll_ui_tracker __attribute__((unused));
+static float g_ld_scroll_ui_last_scale __attribute__((unused));
 
 static __thread int g_tls_scroll_pending_valid __attribute__((unused));
 static __thread uint8_t g_tls_scroll_pending_state __attribute__((unused));
 static __thread int g_tls_scroll_pending_raster_valid __attribute__((unused));
 static __thread int g_tls_scroll_pending_raster_active __attribute__((unused));
 static __thread int g_tls_scroll_motion_active;
+static __thread float g_tls_scroll_motion_cap;
+static __thread int g_tls_scroll_ramp_from_shared;
+static __thread unsigned g_tls_scroll_ramp_admit_limit;
+static __thread unsigned g_tls_scroll_ramp_draw_idx;
+static __thread const void *g_tls_scroll_ramp_last_filter;
+static __thread int g_tls_scroll_ramp_last_shared;
+static __thread int g_tls_scroll_ramp_cur_deferred;
+static __thread int g_tls_scroll_ramp_prev_deferred;
 
 static __thread struct {
     struct ld_scroll_key_record records[LD_SCROLL_KEY_CAPACITY];
@@ -136,8 +183,271 @@ static inline int ld_scroll_sampling_use_shared_cache(uint64_t sampling_policy,
 }
 
 static inline int ld_scroll_motion_shared_eligible(uint64_t sampling_policy) {
-    if (!g_tls_scroll_motion_active) return 0;
+    if (g_tls_scroll_motion_active != LD_SCROLL_MODE_SCROLL) return 0;
     return ld_scroll_sampling_use_shared_cache(sampling_policy, ld_scroll_sampling_snapshot());
+}
+
+static inline int ld_scroll_motion_shared_eligible_for(uint64_t sampling_policy, const void *filter) {
+    if (g_tls_scroll_motion_active == LD_SCROLL_MODE_SCROLL) {
+        return ld_scroll_sampling_use_shared_cache(sampling_policy, ld_scroll_sampling_snapshot());
+    }
+    if ((g_tls_scroll_motion_active == LD_SCROLL_MODE_RAMP ||
+         g_tls_scroll_motion_active == LD_SCROLL_MODE_FINISHING) &&
+        g_tls_scroll_ramp_from_shared && g_tls_scroll_ramp_admit_limit > 0u) {
+        if (!(sampling_policy & LD_SAMPLING_OVERRIDE_ENABLED)) return 0;
+        if (filter && filter == g_tls_scroll_ramp_last_filter) {
+            return g_tls_scroll_ramp_last_shared;
+        }
+        unsigned idx = g_tls_scroll_ramp_draw_idx++;
+        int use_shared = (idx >= g_tls_scroll_ramp_admit_limit) ? 1 : 0;
+        if (use_shared) g_tls_scroll_ramp_cur_deferred = 1;
+        if (filter) {
+            g_tls_scroll_ramp_last_filter = filter;
+            g_tls_scroll_ramp_last_shared = use_shared;
+        }
+        return use_shared;
+    }
+    return 0;
+}
+
+/* ---- Pure-C perceptual geometric recovery ramp (no libm) ---- */
+
+static inline double ld_scroll_ln(double x) {
+    static const double ln2 = 0.69314718055994530942;
+    if (!(x > 0.0) || !isfinite(x)) return 0.0;
+    double k = 0.0;
+    while (x > 1.4142135623730951) { x *= 0.5; k += 1.0; }
+    while (x < 0.7071067811865476) { x *= 2.0; k -= 1.0; }
+    double t = (x - 1.0) / (x + 1.0), t2 = t * t;
+    double poly = t * (1.0 + t2 * (1.0 / 3.0 + t2 * (1.0 / 5.0 + t2 * (1.0 / 7.0 + t2 * (1.0 / 9.0)))));
+    return k * ln2 + 2.0 * poly;
+}
+
+static inline double ld_scroll_exp(double x) {
+    if (!isfinite(x)) return 1.0;
+    if (x < -4.0) x = -4.0;
+    if (x > 4.0) x = 4.0;
+    double s = x * 0.5;
+    double r = 1.0 + s * (1.0 + s * (0.5 + s * ((1.0 / 6.0) + s * ((1.0 / 24.0) + s * (1.0 / 120.0)))));
+    return r * r;
+}
+
+static inline float ld_scroll_ramp_step_scale(float from, float to, unsigned steps,
+                                              uint64_t elapsed_ns, uint64_t dur_ns) {
+    if (!dur_ns || elapsed_ns >= dur_ns || steps == 0u || !(to > from) || !(from > 0.0f)) return to;
+    unsigned k = (unsigned)((elapsed_ns * (uint64_t)steps) / dur_ns);
+    if (k >= steps) k = steps - 1u;
+    double q = (double)(k + 1u) / (double)(steps + 1u);
+    double s = (double)from * ld_scroll_exp(q * ld_scroll_ln((double)to / (double)from));
+    float rounded = floorf((float)s * 100.0f + 0.5f) * 0.01f;
+    float lo = from + 0.02f;
+    if (lo < 0.27f) lo = 0.27f;
+    float hi = to - 0.02f;
+    if (hi < lo) return to;
+    if (rounded < lo) rounded = lo;
+    if (rounded > hi) rounded = hi;
+    return rounded;
+}
+
+static inline int ld_scroll_ui_classify_motion(int scrolling_moving, int overscrolled,
+                                               double dist_frac,
+                                               struct ld_scroll_ui_tracker *st) {
+    if (!scrolling_moving) {
+        int fallback = (st->in_scroll && !st->early_ramped);
+        *st = (struct ld_scroll_ui_tracker){0};
+        return fallback ? LD_SCROLL_UI_START_RAMP : LD_SCROLL_UI_IDLE;
+    }
+    if (overscrolled) {
+        st->in_scroll = 1;
+        st->early_ramped = 0;
+        st->peak_dist = 0.5;
+        st->prev_dist = dist_frac;
+        return LD_SCROLL_UI_ACTIVE;
+    }
+    if (st->early_ramped) {
+        if (dist_frac > 0.10 || dist_frac > st->prev_dist + 0.006) {
+            st->early_ramped = 0;
+            st->in_scroll = 1;
+            st->peak_dist = dist_frac;
+            st->prev_dist = dist_frac;
+            return LD_SCROLL_UI_ACTIVE;
+        }
+        st->prev_dist = dist_frac;
+        return LD_SCROLL_UI_RAMPING;
+    }
+    if (dist_frac > st->peak_dist) st->peak_dist = dist_frac;
+    if (st->in_scroll && st->peak_dist >= 0.18 &&
+        dist_frac <= 0.06 && dist_frac <= st->prev_dist + 0.001 &&
+        (st->prev_dist - dist_frac) <= 0.008) {
+        st->early_ramped = 1;
+        st->in_scroll = 0;
+        st->prev_dist = dist_frac;
+        return LD_SCROLL_UI_START_RAMP;
+    }
+    st->in_scroll = 1;
+    st->prev_dist = dist_frac;
+    return LD_SCROLL_UI_ACTIVE;
+}
+
+static inline void ld_scroll_ramp_cancel(void) {
+    pthread_mutex_lock(&g_ld_scroll_scene_lock);
+    g_ld_scroll_ramp.active = 0;
+    g_ld_scroll_ramp.awaiting_final = 0;
+    g_ld_scroll_ramp.rf_armed_epoch = 0;
+    g_ld_scroll_ramp.admitted_limit = 0;
+    pthread_mutex_unlock(&g_ld_scroll_scene_lock);
+}
+
+static inline int ld_scroll_ramp_arm_locked(float from_scale, float to_scale,
+                                            uint64_t now_ns, uint64_t rf_epoch) {
+    if (!now_ns || !isfinite(from_scale) || !isfinite(to_scale) ||
+        from_scale < 0.25f || to_scale > 1.0f) return 0;
+    float gap = to_scale - from_scale;
+    if (gap < LD_SCROLL_RAMP_MIN_GAP) return 0;
+    float frac = gap / 0.75f;
+    if (frac > 1.0f) frac = 1.0f;
+    uint64_t dur_ns = LD_SCROLL_RAMP_BASE_NS + (uint64_t)(frac * (float)LD_SCROLL_RAMP_EXTRA_NS);
+    int si = (int)roundf(gap * 10.0f);
+    if (si < 4) si = 4;
+    if (si > 7) si = 7;
+    unsigned steps = (unsigned)si;
+    g_ld_scroll_ramp = (struct ld_scroll_ramp){
+        .active = 1,
+        .awaiting_final = 0,
+        .start_ns = now_ns,
+        .dur_ns = dur_ns,
+        .rf_armed_epoch = rf_epoch,
+        .from_scale = from_scale,
+        .to_scale = to_scale,
+        .steps = steps,
+    };
+#ifndef LD_SCROLL_MOTION_CAP_HOST_TEST
+    if (__atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
+        ld_blog("scroll ramp armed: %.2f -> %.2f steps=%u dur_ms=%llu epoch=%llu",
+                (double)from_scale, (double)to_scale, steps,
+                (unsigned long long)(dur_ns / UINT64_C(1000000)),
+                (unsigned long long)rf_epoch);
+    }
+#endif
+    return 1;
+}
+
+static inline int ld_scroll_ramp_arm_at(float from_scale, float to_scale, uint64_t now_ns) {
+    pthread_mutex_lock(&g_ld_scroll_scene_lock);
+    int armed = ld_scroll_ramp_arm_locked(from_scale, to_scale, now_ns, 0u);
+    pthread_mutex_unlock(&g_ld_scroll_scene_lock);
+    return armed;
+}
+
+static inline int ld_scroll_ramp_arm_rf_epoch_at(uint64_t epoch, float to_scale, uint64_t now_ns) {
+    pthread_mutex_lock(&g_ld_scroll_scene_lock);
+    int armed = 0;
+    if (!(epoch && g_ld_scroll_ramp.rf_armed_epoch == epoch)) {
+        armed = ld_scroll_ramp_arm_locked(0.25f, to_scale, now_ns, epoch);
+    }
+    pthread_mutex_unlock(&g_ld_scroll_scene_lock);
+    return armed;
+}
+
+static inline int ld_scroll_ramp_needs_frame_at(uint64_t now_ns) {
+    int need = 0;
+    pthread_mutex_lock(&g_ld_scroll_scene_lock);
+    if (g_ld_scroll_ramp.active) {
+        if (now_ns < g_ld_scroll_ramp.start_ns) {
+            need = 1;
+        } else if (now_ns - g_ld_scroll_ramp.start_ns > LD_SCROLL_RAMP_HARD_CAP_NS) {
+            g_ld_scroll_ramp.active = 0;
+            g_ld_scroll_ramp.awaiting_final = 0;
+            g_ld_scroll_ramp.admitted_limit = 0;
+            need = 0;
+        } else {
+            need = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_ld_scroll_scene_lock);
+    return need;
+}
+
+static inline unsigned ld_scroll_ramp_advance_admit(unsigned max_limit) {
+    unsigned lim = 0u;
+    pthread_mutex_lock(&g_ld_scroll_scene_lock);
+    if (g_ld_scroll_ramp.active && g_ld_scroll_ramp.admitted_limit < max_limit) {
+        g_ld_scroll_ramp.admitted_limit++;
+    }
+    lim = g_ld_scroll_ramp.admitted_limit;
+    pthread_mutex_unlock(&g_ld_scroll_scene_lock);
+    return lim;
+}
+
+static inline void ld_scroll_ramp_finish_complete(void) {
+    pthread_mutex_lock(&g_ld_scroll_scene_lock);
+    if (g_ld_scroll_ramp.active && g_ld_scroll_ramp.awaiting_final) {
+        g_ld_scroll_ramp.active = 0;
+        g_ld_scroll_ramp.awaiting_final = 0;
+        g_ld_scroll_ramp.admitted_limit = 0;
+    }
+    pthread_mutex_unlock(&g_ld_scroll_scene_lock);
+}
+
+static inline int ld_scroll_ramp_eval_raster_ex_at(uint64_t now_ns, uint64_t gp,
+                                                   float *out_cap,
+                                                   int *out_from_shared,
+                                                   unsigned *out_admit_limit) {
+    int mode = LD_SCROLL_MODE_OFF;
+    float s = 1.0f;
+    int from_shared = 0;
+    unsigned admit_limit = 0u;
+    pthread_mutex_lock(&g_ld_scroll_scene_lock);
+    if (g_ld_scroll_ramp.active) {
+        if (!(gp & LD_SAMPLING_OVERRIDE_ENABLED)) {
+            g_ld_scroll_ramp.active = 0;
+            g_ld_scroll_ramp.awaiting_final = 0;
+            g_ld_scroll_ramp.admitted_limit = 0;
+        } else {
+            float normal = ld_glass_sampling_target(gp);
+            if (!(normal >= 0.25f && normal <= 1.0f)) normal = 1.0f;
+            if (normal < g_ld_scroll_ramp.from_scale + 0.04f) {
+                g_ld_scroll_ramp.active = 0;
+                g_ld_scroll_ramp.awaiting_final = 0;
+                g_ld_scroll_ramp.admitted_limit = 0;
+            } else if (g_ld_scroll_ramp.awaiting_final) {
+                mode = LD_SCROLL_MODE_FINISHING;
+                from_shared = (g_ld_scroll_ramp.from_scale <= 0.251f) ? 1 : 0;
+                admit_limit = g_ld_scroll_ramp.admitted_limit;
+            } else {
+                uint64_t elapsed = (now_ns > g_ld_scroll_ramp.start_ns)
+                    ? (now_ns - g_ld_scroll_ramp.start_ns) : 0u;
+                if (elapsed >= g_ld_scroll_ramp.dur_ns) {
+                    /* Ramp steps complete: stagger-retire remaining private keys before OFF. */
+                    g_ld_scroll_ramp.awaiting_final = 1;
+                    mode = LD_SCROLL_MODE_FINISHING;
+                    from_shared = (g_ld_scroll_ramp.from_scale <= 0.251f) ? 1 : 0;
+                    admit_limit = g_ld_scroll_ramp.admitted_limit;
+                } else {
+                    s = ld_scroll_ramp_step_scale(g_ld_scroll_ramp.from_scale, normal,
+                                                  g_ld_scroll_ramp.steps, elapsed,
+                                                  g_ld_scroll_ramp.dur_ns);
+                    if (s >= normal - 0.01f) {
+                        g_ld_scroll_ramp.awaiting_final = 1;
+                        mode = LD_SCROLL_MODE_FINISHING;
+                    } else {
+                        mode = LD_SCROLL_MODE_RAMP;
+                    }
+                    from_shared = (g_ld_scroll_ramp.from_scale <= 0.251f) ? 1 : 0;
+                    admit_limit = g_ld_scroll_ramp.admitted_limit;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_ld_scroll_scene_lock);
+    if (mode == LD_SCROLL_MODE_RAMP && out_cap) *out_cap = s;
+    if (out_from_shared) *out_from_shared = from_shared;
+    if (out_admit_limit) *out_admit_limit = admit_limit;
+    return mode;
+}
+
+static inline int ld_scroll_ramp_eval_raster_at(uint64_t now_ns, uint64_t gp, float *out_cap) {
+    return ld_scroll_ramp_eval_raster_ex_at(now_ns, gp, out_cap, NULL, NULL);
 }
 
 /* ---- Bounded scene transport (UI thread -> Engine::Render -> ScopedFrame::Raster) ---- */
@@ -198,37 +508,44 @@ static inline int ld_scroll_key_equal(const struct ld_drawer_parent_key *a,
     return a->rate == b->rate && ld_scroll_key_fields_match(a, b);
 }
 
-static inline void ld_scroll_motion_retire_context(void *ctx,
-                                                   ld_drawer_parent_remove_fn orig_remove,
-                                                   int only_mismatched_scale,
-                                                   uint32_t expected_scale_bits) {
-    if (!ctx || !orig_remove || g_tls_scroll_keys.tx || !g_tls_scroll_keys.count) return;
-    unsigned keep = 0, removed = 0;
+static inline unsigned ld_scroll_motion_retire_context(void *ctx,
+                                                       ld_drawer_parent_remove_fn orig_remove,
+                                                       int only_mismatched_scale,
+                                                       uint32_t expected_scale_bits,
+                                                       unsigned max_retire,
+                                                       unsigned *out_removed) {
+    if (out_removed) *out_removed = 0u;
+    if (!ctx || !orig_remove || !g_tls_scroll_keys.count) return 0u;
+    if (g_tls_scroll_keys.tx) return g_tls_scroll_keys.count;
+    unsigned keep = 0, removed = 0, remaining_for_ctx = 0;
     for (unsigned i = 0; i < g_tls_scroll_keys.count; i++) {
         struct ld_scroll_key_record *r = &g_tls_scroll_keys.records[i];
         int match_ctx = (r->ctx == ctx);
-        int retire = match_ctx && (!only_mismatched_scale || r->scale_bits != expected_scale_bits);
+        int retire = match_ctx &&
+                     (!only_mismatched_scale || r->scale_bits != expected_scale_bits) &&
+                     (!max_retire || removed < max_retire);
         if (retire) {
             orig_remove((uint8_t *)ctx + 872u, &r->key);
             removed++;
         } else {
             if (keep != i) g_tls_scroll_keys.records[keep] = *r;
             keep++;
+            if (match_ctx) remaining_for_ctx++;
         }
     }
     g_tls_scroll_keys.count = keep;
+    if (out_removed) *out_removed = removed;
 #ifndef LD_SCROLL_MOTION_CAP_HOST_TEST
     if (removed && __atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
         static unsigned retire_logs;
         if (retire_logs < 32u) {
             retire_logs++;
-            ld_blog("scroll cap retired %u private keys (remaining=%u scale_mismatch=%d)",
-                    removed, keep, only_mismatched_scale);
+            ld_blog("scroll cap retired %u private keys (remaining=%u ctx_rem=%u scale_mismatch=%d max=%u)",
+                    removed, keep, remaining_for_ctx, only_mismatched_scale, max_retire);
         }
     }
-#else
-    (void)removed;
 #endif
+    return remaining_for_ctx;
 }
 
 /* Mirror stock SaveLayer/Query rate==-1 invalidations to matching private entries.
@@ -266,10 +583,11 @@ static inline void ld_scroll_motion_mirror_remove(void *cache,
 #endif
 }
 
-static inline int ld_scroll_motion_key_before(void *canvas, void *filter,
-                                              uintptr_t id, uintptr_t optional_engaged,
-                                              float cap_scale,
-                                              struct ld_scroll_motion_tx *tx) {
+static inline int ld_scroll_motion_key_before_mode(void *canvas, void *filter,
+                                                   uintptr_t id, uintptr_t optional_engaged,
+                                                   float cap_scale,
+                                                   struct ld_scroll_motion_tx *tx,
+                                                   int mode) {
     if (!tx || tx->active || g_tls_scroll_keys.tx || g_tls_scroll_keys.disabled ||
         !canvas || !filter || !(cap_scale >= 0.25f && cap_scale < 1.0f)) return 0;
     void *ctx = NULL;
@@ -312,6 +630,7 @@ static inline int ld_scroll_motion_key_before(void *canvas, void *filter,
     }
     unsigned fresh = (idx == g_tls_scroll_keys.count);
     if (fresh) {
+        if (mode == LD_SCROLL_MODE_FINISHING) return 0;
         if (idx >= LD_SCROLL_KEY_CAPACITY) {
 #ifndef LD_SCROLL_MOTION_CAP_HOST_TEST
             if (__atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
@@ -329,8 +648,16 @@ static inline int ld_scroll_motion_key_before(void *canvas, void *filter,
         };
         g_tls_scroll_keys.count++;
     } else {
-        /* Refuse reusing an entry stamped with a different scale; wait for root-ingress retire. */
-        if (g_tls_scroll_keys.records[idx].scale_bits != scale_bits) {
+        uint32_t existing_bits = g_tls_scroll_keys.records[idx].scale_bits;
+        if (mode == LD_SCROLL_MODE_FINISHING ||
+            (mode == LD_SCROLL_MODE_RAMP && existing_bits != scale_bits)) {
+            /* Staggered retirement: reuse cached private entry instead of jumping to stationary. */
+            float existing_scale = ld_scroll_bits_float(existing_bits);
+            if (!(existing_scale >= 0.25f && existing_scale < 1.0f)) return 0;
+            scale_bits = existing_bits;
+            cap_scale = existing_scale;
+        } else if (existing_bits != scale_bits) {
+            /* Refuse reusing an entry stamped with a different scale; wait for root-ingress retire. */
 #ifndef LD_SCROLL_MOTION_CAP_HOST_TEST
             if (__atomic_load_n(&g_diag_logging, __ATOMIC_RELAXED)) {
                 static unsigned mlogs;
@@ -369,6 +696,14 @@ static inline int ld_scroll_motion_key_before(void *canvas, void *filter,
     }
 #endif
     return 1;
+}
+
+static inline int ld_scroll_motion_key_before(void *canvas, void *filter,
+                                              uintptr_t id, uintptr_t optional_engaged,
+                                              float cap_scale,
+                                              struct ld_scroll_motion_tx *tx) {
+    return ld_scroll_motion_key_before_mode(canvas, filter, id, optional_engaged,
+                                            cap_scale, tx, LD_SCROLL_MODE_SCROLL);
 }
 
 /* Always restores original_rate on filter+0x34u. Returns:
@@ -437,33 +772,122 @@ static inline void ld_scroll_cache_remove_hook(void *cache, const struct ld_draw
 }
 
 static inline void ld_scroll_motion_root_ingress(void *ctx) {
+    if (g_tls_scroll_motion_active == LD_SCROLL_MODE_FINISHING) {
+        unsigned rem = 0u, removed = 0u;
+        if (ctx && g_orig_scroll_cache_remove && g_tls_scroll_keys.count) {
+            rem = ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 0, 0, 1u, &removed);
+        }
+        if (rem == 0u) {
+            if (g_tls_scroll_ramp_from_shared && removed == 0u &&
+                g_tls_scroll_ramp_prev_deferred && g_tls_scroll_ramp_admit_limit < 64u) {
+                g_tls_scroll_ramp_admit_limit = ld_scroll_ramp_advance_admit(64u);
+            } else {
+                ld_scroll_ramp_finish_complete();
+            }
+        }
+        return;
+    }
+    if (g_tls_scroll_motion_active == LD_SCROLL_MODE_RAMP) {
+        unsigned removed = 0u;
+        if (ctx && g_orig_scroll_cache_remove && g_tls_scroll_keys.count) {
+            float cap = g_tls_scroll_motion_cap;
+            if (cap > 0.251f && cap < 1.0f) {
+                (void)ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 1,
+                                                      ld_scroll_float_bits(cap), 1u, &removed);
+            } else {
+                (void)ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 0, 0, 0u, &removed);
+            }
+        }
+        if (g_tls_scroll_ramp_from_shared && removed == 0u && g_tls_scroll_ramp_admit_limit < 64u) {
+            g_tls_scroll_ramp_admit_limit = ld_scroll_ramp_advance_admit(64u);
+        }
+        return;
+    }
     if (!ctx || !g_orig_scroll_cache_remove || !g_tls_scroll_keys.count) return;
-    if (!g_tls_scroll_motion_active) {
-        ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 0, 0);
+    if (g_tls_scroll_motion_active == LD_SCROLL_MODE_OFF) {
+        (void)ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 0, 0, 0u, NULL);
         return;
     }
     uint64_t sp = ld_scroll_sampling_snapshot();
     uint64_t gp = ld_glass_sampling_snapshot();
     float cap = 1.0f;
     if (!ld_scroll_sampling_effective_cap(gp, sp, &cap)) {
-        ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 0, 0);
+        (void)ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 0, 0, 0u, NULL);
     } else {
-        ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 1, ld_scroll_float_bits(cap));
+        (void)ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 1,
+                                              ld_scroll_float_bits(cap), 0u, NULL);
     }
 }
 
-static inline int ld_scroll_motion_root_enter(void *ctx) {
+static inline int ld_scroll_motion_root_enter_at(void *ctx, uint64_t now_ns, int rf_flying) {
     int prev = g_tls_scroll_motion_active;
     int active = g_tls_scroll_pending_raster_valid ? g_tls_scroll_pending_raster_active : 0;
     g_tls_scroll_pending_raster_valid = 0;
     g_tls_scroll_pending_raster_active = 0;
-    g_tls_scroll_motion_active = active;
+    g_tls_scroll_ramp_draw_idx = 0u;
+    g_tls_scroll_ramp_last_filter = NULL;
+    g_tls_scroll_ramp_last_shared = 0;
+    g_tls_scroll_ramp_cur_deferred = 0;
+    if (active) {
+        ld_scroll_ramp_cancel();
+        g_tls_scroll_motion_active = LD_SCROLL_MODE_SCROLL;
+        g_tls_scroll_motion_cap = 0.0f;
+        g_tls_scroll_ramp_from_shared = 0;
+        g_tls_scroll_ramp_admit_limit = 0u;
+        g_tls_scroll_ramp_prev_deferred = 0;
+    } else if (rf_flying) {
+        ld_scroll_ramp_cancel();
+        g_tls_scroll_motion_active = LD_SCROLL_MODE_OFF;
+        g_tls_scroll_motion_cap = 0.0f;
+        g_tls_scroll_ramp_from_shared = 0;
+        g_tls_scroll_ramp_admit_limit = 0u;
+        g_tls_scroll_ramp_prev_deferred = 0;
+    } else {
+        float rcap = 1.0f;
+        int from_shared = 0;
+        unsigned admit_limit = 0u;
+        int rmode = now_ns
+            ? ld_scroll_ramp_eval_raster_ex_at(now_ns, ld_glass_sampling_snapshot(),
+                                               &rcap, &from_shared, &admit_limit)
+            : LD_SCROLL_MODE_OFF;
+        if (rmode == LD_SCROLL_MODE_RAMP) {
+            g_tls_scroll_motion_active = LD_SCROLL_MODE_RAMP;
+            g_tls_scroll_motion_cap = rcap;
+            g_tls_scroll_ramp_from_shared = from_shared;
+            g_tls_scroll_ramp_admit_limit = admit_limit;
+        } else if (rmode == LD_SCROLL_MODE_FINISHING) {
+            g_tls_scroll_motion_active = LD_SCROLL_MODE_FINISHING;
+            g_tls_scroll_motion_cap = 0.0f;
+            g_tls_scroll_ramp_from_shared = from_shared;
+            g_tls_scroll_ramp_admit_limit = admit_limit;
+        } else {
+            g_tls_scroll_motion_active = LD_SCROLL_MODE_OFF;
+            g_tls_scroll_motion_cap = 0.0f;
+            g_tls_scroll_ramp_from_shared = 0;
+            g_tls_scroll_ramp_admit_limit = 0u;
+            g_tls_scroll_ramp_prev_deferred = 0;
+        }
+    }
     ld_scroll_motion_root_ingress(ctx);
     return prev;
 }
 
+static inline int ld_scroll_motion_root_enter(void *ctx) {
+    return ld_scroll_motion_root_enter_at(ctx, 0u, 0);
+}
+
 static inline void ld_scroll_motion_root_exit(int prev) {
+    if (prev == LD_SCROLL_MODE_OFF &&
+        (g_tls_scroll_motion_active == LD_SCROLL_MODE_RAMP ||
+         g_tls_scroll_motion_active == LD_SCROLL_MODE_FINISHING)) {
+        g_tls_scroll_ramp_prev_deferred = g_tls_scroll_ramp_cur_deferred;
+    }
     g_tls_scroll_motion_active = prev;
+    if (prev != LD_SCROLL_MODE_RAMP) g_tls_scroll_motion_cap = 0.0f;
+    if (prev != LD_SCROLL_MODE_RAMP && prev != LD_SCROLL_MODE_FINISHING) {
+        g_tls_scroll_ramp_from_shared = 0;
+        g_tls_scroll_ramp_admit_limit = 0u;
+    }
 }
 
 #ifndef LD_SCROLL_MOTION_CAP_HOST_TEST
@@ -517,7 +941,7 @@ static inline int ld_scroll_motion_read_ui(const struct ld_dart_context *c) {
                     ld_ws_motion_bool(&h, noti, 0x27u, &scrolling)) {
                     stage = 4;
                     if (!scrolling) {
-                        state = 0;
+                        state = ld_scroll_ui_classify_motion(0, 0, 0.0, &g_ld_scroll_ui_tracker);
                     } else {
                         double px = 0.0, vp = 0.0, fr = 0.0;
                         int have_fr = h.read(pos + 0x87u, &fr, 8) && isfinite(fr) && fr > 0.0;
@@ -530,16 +954,23 @@ static inline int ld_scroll_motion_read_ui(const struct ld_dart_context *c) {
                             ld_ws_motion_double(&h, ld_preview_source_ref(&h, pos, 0x43u), &vp) &&
                             have_fr && vp > 0.0) {
                             double mn = 0.0, mx = 0.0;
+                            int overscrolled = 0;
                             if (ld_ws_motion_double(&h, ld_preview_source_ref(&h, pos, 0x2fu), &mn) &&
                                 ld_ws_motion_double(&h, ld_preview_source_ref(&h, pos, 0x33u), &mx) &&
                                 (px < mn - 0.05 || px > mx + 0.05)) {
-                                state = 1;
-                            } else {
-                                state = ld_ws_glass_page_moving(px, vp, fr) ? 1 : 0;
+                                overscrolled = 1;
                             }
+                            double step = vp * fr;
+                            double offset = px - fmax(0.0, vp * (fr - 1.0) * 0.5);
+                            double dist_px = (step > 0.0 && isfinite(step) && isfinite(offset))
+                                ? fabs(offset - nearbyint(offset / step) * step) : 0.0;
+                            double dist_frac = (step > 0.0 && isfinite(dist_px)) ? (dist_px / step) : 0.0;
+                            int moving = overscrolled || (dist_px > 0.05);
+                            state = ld_scroll_ui_classify_motion(moving, overscrolled, dist_frac,
+                                                                 &g_ld_scroll_ui_tracker);
                         } else {
                             /* Could not prove physical alignment; fail closed to stationary. */
-                            state = 0;
+                            state = ld_scroll_ui_classify_motion(0, 0, 0.0, &g_ld_scroll_ui_tracker);
                         }
                     }
                 }
@@ -586,7 +1017,7 @@ static inline void ld_scroll_motion_ui_pre(struct ld_ws_ctx *w) {
 #else
     (void)fpsr;
 #endif
-    g_tls_scroll_pending_state = s ? 1u : 0u;
+    g_tls_scroll_pending_state = (uint8_t)s;
     g_tls_scroll_pending_valid = 1;
 }
 
