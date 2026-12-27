@@ -778,7 +778,9 @@ static bool phone_native_acquire(void *canvas, void *filter, void *a2, void *a3,
                                  void *a4, void *a5, int w6, float scale) {
     (void)canvas; (void)filter; (void)a2; (void)a3; (void)a4; (void)a5; (void)w6;
     phone_acquire_scale = scale;
-    assert(!(ld_glass_sampling_current() & (LD_SAMPLING_OVERRIDE_ENABLED | LD_SAMPLING_ICON_ENABLED)));
+    uint64_t policy = ld_glass_sampling_current();
+    assert(!(policy & LD_SAMPLING_ICON_ENABLED));
+    assert(!!(policy & LD_SAMPLING_OVERRIDE_ENABLED) == ld_glass_phone_compose_only());
     return true;
 }
 static void test_phone_unsupported_engine_acquire(void) {
@@ -792,7 +794,9 @@ static void test_phone_unsupported_engine_acquire(void) {
     ld_glass_sampling_publish(1, 1, 0.5);
     /* Actual device log witnesses a continuously increasing Acquire input. */
     const float native_scales[] = {0.012f, 0.035f, 0.122f, 0.486f, 0.953f, 1.f};
-    const int capability[] = {LD_SAMPLING_NOT_CHECKED, LD_SAMPLING_UNSUPPORTED, LD_SAMPLING_MATCHED_NOT_READY};
+    const int capability[] = {LD_SAMPLING_NOT_CHECKED, LD_SAMPLING_UNSUPPORTED, LD_SAMPLING_MATCHED_NOT_READY,
+                              LD_SAMPLING_PHONE_COMPOSE_ONLY};
+    g_ld_phone_sampling_boot_policy = ld_glass_sampling_snapshot();
     for (unsigned c = 0; c < sizeof capability / sizeof capability[0]; ++c) {
         g_ld_compose_sampling_capability = capability[c];
         for (unsigned i = 0; i < sizeof native_scales / sizeof native_scales[0]; ++i) {

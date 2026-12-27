@@ -205,12 +205,35 @@ static void test_unverified_sampling_keeps_native_scale(void) {
     /* Compose must not reinterpret unknown ABI scale as full resolution. */
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_NATIVE;
     g_tls_glass_sampling_policy = ld_glass_sampling_snapshot();
-    assert(ld_compose_sampling_scale(0.25f) == 0.25f);
-    assert(ld_compose_sampling_scale(0.75f) == 0.75f);
+    assert(ld_compose_sampling_scale(0.25f, 0) == 0.25f);
+    assert(ld_compose_sampling_scale(0.75f, 0) == 0.75f);
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
     ld_glass_sampling_publish(0, 1, 1.0);
 }
 
+static void test_phone_compose_only_sampling(void) {
+    g_prismal_glass_active = 1;
+    g_ld_prismal_sampling_required = 1;
+    g_ld_compose_scale_verified = 1;
+    g_ld_compose_sampling_capability = LD_SAMPLING_PHONE_COMPOSE_ONLY;
+    ld_glass_sampling_publish(1, 1, 0.5);
+    g_ld_phone_sampling_boot_policy = ld_glass_sampling_snapshot();
+    g_ld_phone_compose_return_pc = 0x10000000u + LD_PHONE_COMPOSE_ACQUIRE_RETURN_VA;
+    assert(ld_glass_sampling_override_supported());
+    assert(!ld_glass_legacy_sampling_supported());
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_NATIVE;
+    g_tls_glass_sampling_policy = g_ld_phone_sampling_boot_policy & ~LD_SAMPLING_ICON_ENABLED;
+    assert(ld_compose_sampling_scale(0.25f, g_ld_phone_compose_return_pc) == 0.5f);
+    assert(ld_compose_sampling_scale(0.25f, g_ld_phone_compose_return_pc + 4) == 0.25f);
+    assert(ld_compose_sampling_scale(0.75f, g_ld_phone_compose_return_pc) == 0.75f);
+    repl_make_base_blur(NULL, NULL, NULL, NULL, NULL, 4.f, 0.25f);
+    assert(blur_scale == 0.25f);
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
+    ld_glass_sampling_publish(1, 1, 0.75);
+    assert(ld_glass_sampling_target(ld_glass_sampling_effective_snapshot()) == 0.5f);
+    assert(!(ld_glass_sampling_effective_snapshot() & LD_SAMPLING_ICON_ENABLED));
+    ld_glass_sampling_publish(0, 1, 1.0);
+}
 static void test_icon_sampling_quality(void) {
     g_orig_make_base_blur = record_blur_scale;
     g_orig_make_reflect_blur = record_blur_scale;
@@ -227,7 +250,7 @@ static void test_icon_sampling_quality(void) {
                 int exempt = mode == LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON;
                 int compose_override = enabled && mode != LD_GLASS_ACQUIRE_OUTSIDE && !exempt;
                 assert(ld_compose_should_upscale() == compose_override);
-                assert(ld_compose_sampling_scale(0.25f) == (compose_override ? targets[t] : 0.25f));
+                assert(ld_compose_sampling_scale(0.25f, 0) == (compose_override ? targets[t] : 0.25f));
                 repl_make_base_blur(NULL, NULL, NULL, NULL, NULL, 4.f, 0.25f);
                 assert(blur_scale == (enabled && !exempt ? 1.f : 0.25f));
                 repl_make_reflect_blur(NULL, NULL, NULL, NULL, NULL, 4.f, 2.f);
@@ -239,15 +262,15 @@ static void test_icon_sampling_quality(void) {
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_NATIVE;
     g_tls_glass_sampling_policy = ld_glass_sampling_snapshot();
     g_ld_compose_scale_verified = 0;
-    assert(ld_compose_sampling_scale(0.25f) == 0.25f); /* unknown engine preserves native scale */
+    assert(ld_compose_sampling_scale(0.25f, 0) == 0.25f); /* unknown engine preserves native scale */
     g_ld_compose_scale_verified = 1;
     ld_glass_sampling_publish(1, 1, 0.75);
     ld_glass_sampling_initialize(1, 0, 1.0); /* late install must not reset live selection */
     assert(ld_glass_sampling_target(ld_glass_sampling_snapshot()) == 0.75f);
-    assert(ld_compose_sampling_scale(0.25f) == 0.5f); /* snapshot wins until Acquire returns */
-    assert(ld_compose_sampling_scale(0.625f) == 1.f); /* unverified vendor path keeps prior override */
+    assert(ld_compose_sampling_scale(0.25f, 0) == 0.5f); /* snapshot wins until Acquire returns */
+    assert(ld_compose_sampling_scale(0.625f, 0) == 1.f); /* unverified vendor path keeps prior override */
     g_prismal_glass_active = 0;
-    assert(ld_compose_sampling_scale(0.25f) == 0.25f); /* partial renderer install preserves native scale */
+    assert(ld_compose_sampling_scale(0.25f, 0) == 0.25f); /* partial renderer install preserves native scale */
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
     ld_glass_sampling_publish(0, 1, 1.0);
 }
@@ -459,6 +482,7 @@ int main(void) {
     test_reused_pass_and_app_open();
     test_popup_compose_isolation();
     test_unverified_sampling_keeps_native_scale();
+    test_phone_compose_only_sampling();
     test_icon_sampling_quality();
     assert(ld_sampling_capability(0, 0, 0) == LD_SAMPLING_NOT_CHECKED);
     assert(ld_sampling_capability(1, 0, 0) == LD_SAMPLING_UNSUPPORTED);

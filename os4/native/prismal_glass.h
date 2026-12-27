@@ -32,6 +32,7 @@
 #include "icon_shadow_diag.h"
 static struct ld_icon_shadow_diag g_icon_shadow_diag;
 #include "hyper_engine_resolver.h"
+#include "phone_engine_sampling.h"
 #include "native_api.h"
 #include "prismal_os4_spv.h"
 #include "soft_glass_se_spv.h"
@@ -1288,6 +1289,7 @@ static __thread ld_sp_t g_tls_cached_wp_tex;
 static __thread void *g_tls_cached_wp_ctx;
 
 static int g_ld_compose_scale_verified;
+static uintptr_t g_ld_phone_compose_return_pc;
 
 static int ld_compose_should_upscale(void)
 {
@@ -1305,7 +1307,7 @@ static int ld_compose_should_upscale(void)
 /* Target 1383 ComposeTextures: s0 is stored at +0x54 and used to
  * scale the 2D output texture dimensions at +0x320. Other arguments
  * (Acquire s0, MakeBlur s1) are not this spatial multiplier. */
-__attribute__((used)) static float ld_compose_sampling_scale(float vendor)
+__attribute__((used)) static float ld_compose_sampling_scale(float vendor, uintptr_t caller)
 {
     if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->compose;
     if (!ld_compose_should_upscale()) return vendor;
@@ -1314,6 +1316,13 @@ __attribute__((used)) static float ld_compose_sampling_scale(float vendor)
     if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
         !ld_glass_sampling_override_supported()) return vendor;
+    if (ld_glass_phone_compose_only()) {
+        /* Only the attested Acquire call; never touch ExecuteBlur or
+         * dynamic motion keys on this profile. The boot snapshot is fixed. */
+        uintptr_t expected = __atomic_load_n(&g_ld_phone_compose_return_pc, __ATOMIC_ACQUIRE);
+        return expected && caller == expected && vendor == 0.25f
+            ? ld_glass_sampling_target(ld_glass_sampling_current()) : vendor;
+    }
     if (vendor != 0.25f) return 1.0f; /* retain legacy behavior on the verified ABI */
     float s = ld_glass_sampling_target(ld_glass_sampling_current());
     float (*cap_fn)(float) = __atomic_load_n(&g_scroll_motion_compose_cap_fn, __ATOMIC_ACQUIRE);
@@ -1406,6 +1415,7 @@ __attribute__((naked)) static void repl_compose_textures(void)
         "mov x9, x0\n"
         "str x9, [sp, #0x60]\n"
         "ldr s0, [sp, #0x58]\n"
+        "ldr x0, [sp, #8]\n" /* saved original LR; original stack arguments untouched */
         "bl ld_compose_sampling_scale\n"
         "str s0, [sp, #0x58]\n"
         "ldr x9, [sp, #0x60]\n"
@@ -1446,6 +1456,7 @@ static void repl_make_base_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_tex
     if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
         g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
         (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
+        ld_glass_legacy_sampling_supported() &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
     }
@@ -1462,6 +1473,7 @@ static void repl_make_reflect_blur(ld_sp_t *sret, void *ctx, const ld_sp_t *src_
     if (g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_DOWNSAMPLED_ICON &&
         g_tls_in_glass_acquire != LD_GLASS_ACQUIRE_SCROLL_SHARED &&
         (ld_glass_sampling_current() & LD_SAMPLING_OVERRIDE_ENABLED) &&
+        ld_glass_legacy_sampling_supported() &&
         scale > 0.0f && scale < 1.0f) {
         scale = 1.0f;
     }
@@ -2456,6 +2468,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     uintptr_t ct_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller21MiHyperMaterialEngine15ComposeTexturesE",
                                                     LD_HINT_COMPOSE_TEXTURES,
                                                     ld_pg_pat_compose_textures, NULL, 8);
+    int phone_compose_verified = ld_phone_compose_verified(&eng, ct_addr);
     uintptr_t sl_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller6Canvas9SaveLayerE",
                                                     LD_HINT_CANVAS_SAVE_LAYER,
                                                     ld_pg_pat_canvas_savelayer, NULL, 8);
@@ -2556,6 +2569,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
                 eng.text_end - ct_addr >= 0x330u &&
                 ld_he_match_masked(ct_addr + 0x54u, &compose_scale_store, NULL, 1) &&
                 ld_he_match_masked(ct_addr + 0x318u, compose_scale_words, NULL, 6);
+            verified = verified || phone_compose_verified;
             if (!g_orig_compose_textures) {
                 __atomic_store_n(&g_ld_compose_scale_verified, verified, __ATOMIC_RELEASE);
                 ld_blog("prismal Compose sampling multiplier verified=%d", verified);
@@ -2584,12 +2598,17 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     }
     /* Only publish after this engine was actually located and examined. */
 #if defined(__aarch64__)
-    __atomic_store_n(&g_ld_compose_sampling_capability,
-        ld_sampling_capability(api && api->hook,
-            __atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE),
-            c1 == 0 && g_orig_compose_textures != NULL &&
-            __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE)),
-        __ATOMIC_RELEASE);
+    int capability = ld_sampling_capability(api && api->hook,
+        __atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE),
+        c1 == 0 && g_orig_compose_textures != NULL &&
+        __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE));
+    if (phone_compose_verified && capability == LD_SAMPLING_SUPPORTED) {
+        __atomic_store_n(&g_ld_phone_sampling_boot_policy, ld_glass_sampling_snapshot(), __ATOMIC_RELEASE);
+        __atomic_store_n(&g_ld_phone_compose_return_pc, base + LD_PHONE_COMPOSE_ACQUIRE_RETURN_VA, __ATOMIC_RELEASE);
+        capability = LD_SAMPLING_PHONE_COMPOSE_ONLY;
+        ld_blog("phone Compose sampling ready: boot-fixed quality, native rates and animation; motion cache disabled");
+    }
+    __atomic_store_n(&g_ld_compose_sampling_capability, capability, __ATOMIC_RELEASE);
 #endif
 #ifdef LD_ICON_SF_RENDERER_H
     __atomic_store_n(&g_ld_ws_icon_fade_sampling_ready,

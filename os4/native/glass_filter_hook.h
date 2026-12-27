@@ -167,7 +167,8 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
         (sampling & LD_SAMPLING_ICON_ENABLED) &&
         (ld_glass_filter_is_icon((uintptr_t)obj, raw_scope) || exact_shared_icon);
     int (*sm_shared)(uint64_t) = __atomic_load_n(&g_scroll_motion_shared_eligible_fn, __ATOMIC_ACQUIRE);
-    int scroll_shared = prismal_active && !drawer_live && !downsample_icon &&
+    int scroll_shared = prismal_active && ld_glass_legacy_sampling_supported() &&
+        !drawer_live && !downsample_icon &&
         window_blur == 1 &&
         raw_scope != LD_GLASS_SCOPE_POPUP &&
         scope != LD_GLASS_SCOPE_POPUP && scope != LD_GLASS_SCOPE_RECENTS &&
@@ -185,7 +186,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
                     !!(sampling&LD_SAMPLING_ICON_ENABLED),downsample_icon,rate);
         }
     }
-    if ((sampling & LD_SAMPLING_OVERRIDE_ENABLED)||drawer_live) {
+    if (((sampling & LD_SAMPLING_OVERRIDE_ENABLED) && ld_glass_legacy_sampling_supported()) || drawer_live) {
         /* Set pass_blur_rate = -1 in BOTH UnwrapGlassFilter and AcquireGlassBlurTextures
          * (matching abae314f) so DrawHyperMaterial sees rate = -1 before choosing
          * the shared pass_blur cache path. Only use shared cache (rate = 0) for 1x1
@@ -333,6 +334,7 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
             !ld_prismal_drawer_live_draw() &&
 #endif
             (sampling & LD_SAMPLING_OVERRIDE_ENABLED) &&
+            ld_glass_legacy_sampling_supported() &&
             s0 > 0.0f && s0 < 1.0f) {
             s0 = 1.0f;
         }

@@ -155,15 +155,24 @@ internal fun DeclaredSettingsPage(
                         }
                     }) {
                         SettingsCard {
-                            val enabled = active && matches(block.requires)
+                            val phoneMotionUnavailable = samplingSupport == PrismalSamplingEngineSupport.PHONE_COMPOSE_ONLY &&
+                                (block.key == ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_CAP.name() ||
+                                 block.key == ConfigSchema.Glass.SCROLL_MOTION_SAMPLING_SCALE.name())
+                            val enabled = active && matches(block.requires) && !phoneMotionUnavailable
                             if (block.scope == null) {
                                 block.number?.let { spec ->
                                     val withCapability = if (spec.key == ConfigSchema.Glass.STATIONARY_SAMPLING_SCALE.name()) {
                                         spec.copy(summary = spec.summary + "\n" + samplingSupport.description)
+                                    } else if (phoneMotionUnavailable) {
+                                        spec.copy(summary = spec.summary + "\n手机版引擎暂不支持动态滑动倍率。")
                                     } else spec
                                     IntSetting(prefs, withCapability, enabled)
                                 }
-                                block.toggle?.let { BooleanSetting(prefs, it, block.title, block.summary, enabled) }
+                                block.toggle?.let {
+                                    BooleanSetting(prefs, it, block.title,
+                                        if (phoneMotionUnavailable) block.summary + "\n手机版引擎暂不支持动态滑动倍率。" else block.summary,
+                                        enabled)
+                                }
                             } else {
                                 block.number?.let { spec ->
                                     ScopedGlassSlider(prefs = prefs, key = block.key,

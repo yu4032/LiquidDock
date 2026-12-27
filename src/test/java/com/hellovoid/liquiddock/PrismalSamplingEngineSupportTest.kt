@@ -15,6 +15,7 @@ class PrismalSamplingEngineSupportTest {
         assertEquals(PrismalSamplingEngineSupport.UNSUPPORTED, prismalSamplingEngineSupportFromStatus(status("1"), 123, 100, 0))
         assertEquals(PrismalSamplingEngineSupport.MATCHED_NOT_READY, prismalSamplingEngineSupportFromStatus(status("2"), 123, 100, 0))
         assertEquals(PrismalSamplingEngineSupport.SUPPORTED, prismalSamplingEngineSupportFromStatus(status("3"), 123, 100, 0))
+        assertEquals(PrismalSamplingEngineSupport.PHONE_COMPOSE_ONLY, prismalSamplingEngineSupportFromStatus(status("4"), 123, 100, 0))
     }
 
     @Test fun ignoresStaleOrMalformedSnapshots() {

@@ -558,7 +558,7 @@ static void ld_install_os4_glass(const struct native_api *api,const ld_lib_info 
     }
     if (g_home_options.use_drag_material ||
         (g_home_options.prismal.disable_stationary_downsample &&
-         ld_glass_sampling_override_supported())) {
+         ld_glass_legacy_sampling_supported())) {
         static bool g_blur_degrade_hook_installed = false;
         if (!g_blur_degrade_hook_installed) {
             uintptr_t deg_rt = 0, bet_rt = 0;
