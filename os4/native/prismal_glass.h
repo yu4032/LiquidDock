@@ -1316,12 +1316,18 @@ __attribute__((used)) static float ld_compose_sampling_scale(float vendor, uintp
     if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
         !ld_glass_sampling_override_supported()) return vendor;
-    if (ld_glass_phone_compose_only()) {
-        /* Only the attested Acquire call; never touch ExecuteBlur or
-         * dynamic motion keys on this profile. The boot snapshot is fixed. */
+    if (ld_glass_phone_sampling_profile()) {
+        /* Only the attested Acquire call; ExecuteBlur retains native scale.
+         * The motion callback lowers scale only inside a private key transaction. */
         uintptr_t expected = __atomic_load_n(&g_ld_phone_compose_return_pc, __ATOMIC_ACQUIRE);
-        return expected && caller == expected && vendor == 0.25f
-            ? ld_glass_sampling_target(ld_glass_sampling_current()) : vendor;
+        if (!expected || caller!=expected || vendor!=0.25f) return vendor;
+        float target=ld_glass_sampling_target(ld_glass_sampling_current());
+        float (*cap)(float)=__atomic_load_n(&g_scroll_motion_compose_cap_fn,__ATOMIC_ACQUIRE);
+        if(ld_glass_phone_motion_ready()&&cap) target=cap(target);
+        static unsigned reports;
+        if(__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<8u)
+            ld_blog("phone Compose sampling %.2f->%.2f",(double)vendor,(double)target);
+        return target;
     }
     if (vendor != 0.25f) return 1.0f; /* retain legacy behavior on the verified ABI */
     float s = ld_glass_sampling_target(ld_glass_sampling_current());
@@ -2469,6 +2475,10 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
                                                     LD_HINT_COMPOSE_TEXTURES,
                                                     ld_pg_pat_compose_textures, NULL, 8);
     int phone_compose_verified = ld_phone_compose_verified(&eng, ct_addr);
+    if(phone_compose_verified && ld_phone_motion_regions_verified(&eng)) {
+        __atomic_store_n(&g_ld_phone_motion_attested_base,base,__ATOMIC_RELEASE);
+        ld_blog("phone scroll engine regions verified");
+    }
     uintptr_t sl_addr = ld_he_resolve_sym_or_unique(&eng, "_ZN8impeller6Canvas9SaveLayerE",
                                                     LD_HINT_CANVAS_SAVE_LAYER,
                                                     ld_pg_pat_canvas_savelayer, NULL, 8);
@@ -2606,7 +2616,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
         __atomic_store_n(&g_ld_phone_sampling_boot_policy, ld_glass_sampling_snapshot(), __ATOMIC_RELEASE);
         __atomic_store_n(&g_ld_phone_compose_return_pc, base + LD_PHONE_COMPOSE_ACQUIRE_RETURN_VA, __ATOMIC_RELEASE);
         capability = LD_SAMPLING_PHONE_COMPOSE_ONLY;
-        ld_blog("phone Compose sampling ready: boot-fixed quality, native rates and animation; motion cache disabled");
+        ld_blog("phone Compose sampling ready: boot-fixed quality, native animation; scroll transport pending");
     }
     __atomic_store_n(&g_ld_compose_sampling_capability, capability, __ATOMIC_RELEASE);
 #endif

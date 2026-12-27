@@ -780,7 +780,7 @@ static bool phone_native_acquire(void *canvas, void *filter, void *a2, void *a3,
     phone_acquire_scale = scale;
     uint64_t policy = ld_glass_sampling_current();
     assert(!(policy & LD_SAMPLING_ICON_ENABLED));
-    assert(!!(policy & LD_SAMPLING_OVERRIDE_ENABLED) == ld_glass_phone_compose_only());
+    assert(!!(policy & LD_SAMPLING_OVERRIDE_ENABLED) == ld_glass_phone_sampling_profile());
     return true;
 }
 static void test_phone_unsupported_engine_acquire(void) {
@@ -800,14 +800,20 @@ static void test_phone_unsupported_engine_acquire(void) {
     for (unsigned c = 0; c < sizeof capability / sizeof capability[0]; ++c) {
         g_ld_compose_sampling_capability = capability[c];
         for (unsigned i = 0; i < sizeof native_scales / sizeof native_scales[0]; ++i) {
+            sampling_other[0x38] = 1;
             set_sampling_rate(sampling_other, 0);
             assert(ld_glass_apply_obj(sampling_other, 1) == LD_GLASS_ACQUIRE_NATIVE);
-            assert(get_sampling_rate(sampling_other) == 0);
+            int want_rate = capability[c] == LD_SAMPLING_PHONE_COMPOSE_ONLY ? -1 : 0;
+            assert(get_sampling_rate(sampling_other) == want_rate);
             assert(ld_acquire_blur_hook(NULL, sampling_other, NULL, NULL, NULL, NULL, 0, native_scales[i]));
             assert(phone_acquire_scale == native_scales[i]);
-            assert(get_sampling_rate(sampling_other) == 0);
+            assert(get_sampling_rate(sampling_other) == want_rate);
         }
     }
+    g_ld_phone_sampling_boot_policy = ld_glass_sampling_pack(1, 1, 0.25);
+    set_sampling_rate(sampling_other, 0);
+    ld_glass_apply_obj(sampling_other, 1);
+    assert(get_sampling_rate(sampling_other) == 0);
     g_ld_prismal_sampling_required = 0;
     g_ld_compose_sampling_capability = LD_SAMPLING_NOT_CHECKED;
     g_prismal_glass_active = 0;

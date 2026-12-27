@@ -201,7 +201,10 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 
 static void ld_scroll_motion_engine_render_bridge(uintptr_t tree, uintptr_t root, uintptr_t lr) {
     if (!tree || (tree & 7u)) return;
-    if (lr == g_preview_motion_engine_base + 0xf338c4u && g_tls_scroll_pending_valid) {
+    uintptr_t base=ld_glass_phone_motion_ready()
+        ? __atomic_load_n(&g_ld_phone_motion_attested_base,__ATOMIC_ACQUIRE) : g_preview_motion_engine_base;
+    uintptr_t ret=ld_glass_phone_motion_ready()?LD_PHONE_ENGINE_RENDER_RETURN_VA:0xf338c4u;
+    if (base && lr == base + ret && g_tls_scroll_pending_valid) {
         uint8_t s = g_tls_scroll_pending_state;
         g_tls_scroll_pending_valid = 0;
         g_tls_scroll_pending_state = 0;
@@ -231,7 +234,12 @@ static int ld_scroll_motion_raster_enter_bridge(uintptr_t tree, uintptr_t root, 
     int lookup = 0;
     int pending = 0;
     g_tls_scroll_motion_active = 0;
-    if (lr == g_preview_motion_engine_base + 0xe381ecu && tree && root) {
+    uintptr_t base=ld_glass_phone_motion_ready()
+        ? __atomic_load_n(&g_ld_phone_motion_attested_base,__ATOMIC_ACQUIRE) : g_preview_motion_engine_base;
+    uintptr_t ret=ld_glass_phone_motion_ready()?LD_PHONE_SCOPED_RASTER_RETURN_VA:0xe381ecu;
+    g_tls_scroll_pending_raster_valid=0;
+    g_tls_scroll_pending_raster_active=0;
+    if (base && lr == base + ret && tree && root) {
         uint8_t scrolling = 0;
         lookup = ld_scroll_scene_lookup(tree, root, &scrolling);
         pending = (lookup && scrolling) ? 1 : 0;
@@ -259,6 +267,8 @@ static int ld_scroll_motion_raster_enter_bridge(uintptr_t tree, uintptr_t root, 
     return prev;
 }
 static void ld_scroll_motion_raster_exit_bridge(int prev) {
+    g_tls_scroll_pending_raster_valid=0;
+    g_tls_scroll_pending_raster_active=0;
     g_tls_scroll_motion_active = prev;
 }
 static int ld_scroll_motion_acq_before_bridge(void *canvas, void *filter, uintptr_t id,
@@ -310,9 +320,100 @@ static void ld_scroll_motion_wire_callbacks(void) {
     __atomic_store_n(&g_scroll_motion_root_enter_hook, ld_scroll_motion_root_enter, __ATOMIC_RELEASE);
     __atomic_store_n(&g_scroll_motion_root_exit_hook, ld_scroll_motion_root_exit, __ATOMIC_RELEASE);
 }
+/* Phone motion transport is independent of the tablet folder-preview and
+ * SF-return rendering hooks. The attested signatures match, but their
+ * function addresses and verified caller return PCs are different. */
+static void (*g_phone_scroll_engine_render_orig)(void*,int64_t,uintptr_t*,float);
+static int (*g_phone_scroll_raster_orig)(void*,const void*,bool,void*,int64_t);
+static ld_rf_render_target_fn g_phone_scroll_target_orig;
+static __thread unsigned g_phone_scroll_root_depth;
+
+static void ld_phone_scroll_engine_render(void *engine,int64_t view,uintptr_t *unique_tree,float dpr) {
+    uintptr_t lr=(uintptr_t)__builtin_return_address(0);
+    if(ld_glass_phone_motion_ready()&&unique_tree) {
+        uintptr_t tree=*unique_tree,root=0;
+        if(tree&&!(tree&7u)) memcpy(&root,(const void*)tree,sizeof root);
+        ld_scroll_motion_engine_render_bridge(tree,root,lr);
+    }
+    g_phone_scroll_engine_render_orig(engine,view,unique_tree,dpr);
+}
+static int ld_phone_scroll_raster(void *frame,const void *tree,bool ignore,void *damage,int64_t view) {
+    if(!ld_glass_phone_motion_ready())
+        return g_phone_scroll_raster_orig(frame,tree,ignore,damage,view);
+    uintptr_t root=0,lr=(uintptr_t)__builtin_return_address(0);
+    if(tree)memcpy(&root,tree,sizeof root);
+    int prev=ld_scroll_motion_raster_enter_bridge((uintptr_t)tree,root,lr);
+    int result=g_phone_scroll_raster_orig(frame,tree,ignore,damage,view);
+    ld_scroll_motion_raster_exit_bridge(prev);
+    return result;
+}
+static void ld_phone_scroll_target(void *ctx,void *target,void *list,
+                                  struct ld_rf_hfa4 rect,unsigned flag,const float *matrix) {
+    if(!ld_glass_phone_motion_ready()) {
+        g_phone_scroll_target_orig(ctx,target,list,rect,flag,matrix);return;
+    }
+    uintptr_t lr=(uintptr_t)__builtin_return_address(0);
+    uintptr_t base=__atomic_load_n(&g_ld_phone_motion_attested_base,__ATOMIC_ACQUIRE);
+    int prev=g_tls_scroll_motion_active;
+    int root=g_phone_scroll_root_depth++==0 && ld_phone_root_return(base,lr);
+    if(root) {
+        (void)ld_scroll_motion_root_enter(ctx);
+    } else {
+        /* Offscreen/nested render must not inherit an on-screen frame. */
+        g_tls_scroll_motion_active=0;
+    }
+    g_phone_scroll_target_orig(ctx,target,list,rect,flag,matrix);
+    --g_phone_scroll_root_depth;
+    ld_scroll_motion_root_exit(prev);
+}
+static int ld_phone_scroll_ui_verified(const ld_lib_info *lib) {
+    static const struct {uintptr_t va;size_t size;const char *sha;} aot[]={
+        {0xa3a744u,0x70u,"75c9c5031ed3fba5d79da6326bc5fd9dd84a2fbe1ea82d5746997920f3d6bdf3"},
+        {0xa3a7b4u,0xa0u,"f2a0d9e53ab07aa34cf0a70a82f4c1118a575195318b18feca4aed65d1debf6a"},
+        {0x100fc60u,0x64u,"fe4cba9598fbf528fcf75e7b6c4ff11bfe39863a1de358b34cd8d7345cf9d1d7"},
+        {0x980150u,0x218u,"5e635ae0742554f6b0face8a54d35edae48d8fe1a3a7bcfb959b53e12b51e573"},
+        {0x9824b0u,0xecu,"2321a2b35079fdfc9fd917ada360b78295d055295af709093aa9388b6fb1b888"},
+        {0x985c0cu,0x134u,"237d1e90ade91fc7650a4ee5845ed0978976c5ba7dae96220cda97b2fe761d2d"},
+    };
+    for(size_t i=0;i<sizeof aot/sizeof aot[0];++i)
+        if(!ld_preview_diag_body(lib,aot[i].va,aot[i].size,aot[i].sha,NULL)) {
+            ld_blog("phone scroll UI disabled: ABI mismatch +0x%lx",(unsigned long)aot[i].va);return 0;
+        }
+    return 1;
+}
+static int ld_phone_scroll_motion_install(const struct native_api *api,const ld_lib_info *lib) {
+    static int attempted;
+    if(attempted||!api||!api->hook) return 0;
+    uintptr_t base=__atomic_load_n(&g_ld_phone_motion_attested_base,__ATOMIC_ACQUIRE);
+    if(!base||!__atomic_load_n(&g_ld_glass_sampling_path_ready,__ATOMIC_ACQUIRE))return 0;
+    attempted=1;
+    if(!ld_phone_scroll_ui_verified(lib)||!ld_shared_scene_render_install(api,lib))return 0;
+    struct {uintptr_t va;void *replacement;void **original;} hooks[]={
+        {LD_PHONE_ENGINE_RENDER_VA,(void*)ld_phone_scroll_engine_render,(void**)&g_phone_scroll_engine_render_orig},
+        {LD_PHONE_SCOPED_RASTER_VA,(void*)ld_phone_scroll_raster,(void**)&g_phone_scroll_raster_orig},
+        {LD_PHONE_ROOT_RENDER_VA,(void*)ld_phone_scroll_target,(void**)&g_phone_scroll_target_orig},
+        {LD_PHONE_REMOVE_VA,(void*)ld_scroll_cache_remove_hook,(void**)&g_orig_scroll_cache_remove},
+    };
+    for(size_t i=0;i<sizeof hooks/sizeof hooks[0];++i) {
+        if(api->hook((void*)(base+hooks[i].va),hooks[i].replacement,hooks[i].original)!=0||!*hooks[i].original) {
+            ld_blog("phone scroll install failed +0x%lx",(unsigned long)hooks[i].va);return 0;
+        }
+    }
+    __atomic_store_n(&g_scroll_motion_ui_pre_hook,ld_scroll_motion_ui_pre,__ATOMIC_RELEASE);
+    __atomic_store_n(&g_scroll_motion_ui_post_hook,ld_scroll_motion_ui_post,__ATOMIC_RELEASE);
+    __atomic_store_n(&g_ld_scroll_motion_ui_ready,1,__ATOMIC_RELEASE);
+    __atomic_store_n(&g_ld_scroll_motion_native_ready,1,__ATOMIC_RELEASE);
+    __atomic_store_n(&g_ld_compose_sampling_capability,LD_SAMPLING_PHONE_MOTION,__ATOMIC_RELEASE);
+    ld_blog("phone scroll sampling ready: isolated motion cache and attested UI/frame transport");
+    return 1;
+}
 static void ld_scroll_motion_install_transport(const struct native_api *api, const ld_lib_info *lib) {
     if (__atomic_load_n(&g_ld_scroll_motion_native_ready, __ATOMIC_ACQUIRE)) return;
-    if (!g_home_options.glass_enabled || !g_home_options.glass_icons) return;
+    if (!g_home_options.glass_enabled) return;
+    if(ld_glass_phone_sampling_profile()) {
+        (void)ld_phone_scroll_motion_install(api,lib);return;
+    }
+    if (!g_home_options.glass_icons) return;
     int shared_ready = __atomic_load_n(&g_glass_shared_scope_ready, __ATOMIC_ACQUIRE);
     if (!shared_ready) return;
     if (!g_orig_scroll_cache_remove && g_ld_drawer_parent_engine_base) {

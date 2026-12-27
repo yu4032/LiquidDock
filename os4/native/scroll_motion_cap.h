@@ -443,7 +443,7 @@ static inline void ld_scroll_motion_root_ingress(void *ctx) {
         return;
     }
     uint64_t sp = ld_scroll_sampling_snapshot();
-    uint64_t gp = ld_glass_sampling_snapshot();
+    uint64_t gp = ld_glass_sampling_effective_snapshot();
     float cap = 1.0f;
     if (!ld_scroll_sampling_effective_cap(gp, sp, &cap)) {
         ld_scroll_motion_retire_context(ctx, g_orig_scroll_cache_remove, 0, 0);
@@ -473,7 +473,7 @@ static inline int ld_scroll_motion_read_ui(const struct ld_dart_context *c) {
     if (!c || !__atomic_load_n(&g_ld_scroll_motion_native_ready, __ATOMIC_ACQUIRE)) return 0;
     uint64_t sp = ld_scroll_sampling_snapshot();
     if (!(sp & LD_SCROLL_POLICY_ENABLED)) return 0;
-    uint64_t gp = ld_glass_sampling_snapshot();
+    uint64_t gp = ld_glass_sampling_effective_snapshot();
     if (!ld_scroll_sampling_effective_cap(gp, sp, NULL)) return 0;
 
     const struct ld_preview_heap h = {
@@ -500,6 +500,7 @@ static inline int ld_scroll_motion_read_ui(const struct ld_dart_context *c) {
             int vis_val = 0;
             int have_vis = ld_ws_motion_bool(&h, ld_preview_source_ref(&h, mode_ctrl, 0x2bu), 0x13u, &vis_val);
             if (have_vis) vis = vis_val;
+            if (!have_vis && ld_glass_phone_sampling_profile()) return 0;
             if (have_vis && vis_val) {
                 pctrl = ld_preview_source_ref(&h, ws, 0x2bu);
             } else {

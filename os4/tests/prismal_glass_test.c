@@ -211,6 +211,7 @@ static void test_unverified_sampling_keeps_native_scale(void) {
     ld_glass_sampling_publish(0, 1, 1.0);
 }
 
+static float test_phone_motion_cap(float s) { return s > 0.25f ? 0.25f : s; }
 static void test_phone_compose_only_sampling(void) {
     g_prismal_glass_active = 1;
     g_ld_prismal_sampling_required = 1;
@@ -226,6 +227,12 @@ static void test_phone_compose_only_sampling(void) {
     assert(ld_compose_sampling_scale(0.25f, g_ld_phone_compose_return_pc) == 0.5f);
     assert(ld_compose_sampling_scale(0.25f, g_ld_phone_compose_return_pc + 4) == 0.25f);
     assert(ld_compose_sampling_scale(0.75f, g_ld_phone_compose_return_pc) == 0.75f);
+    g_scroll_motion_compose_cap_fn = test_phone_motion_cap;
+    assert(ld_compose_sampling_scale(0.25f, g_ld_phone_compose_return_pc) == 0.5f);
+    g_ld_compose_sampling_capability = LD_SAMPLING_PHONE_MOTION;
+    assert(ld_glass_phone_sampling_profile());
+    assert(ld_compose_sampling_scale(0.25f, g_ld_phone_compose_return_pc) == 0.25f);
+    g_scroll_motion_compose_cap_fn = NULL;
     repl_make_base_blur(NULL, NULL, NULL, NULL, NULL, 4.f, 0.25f);
     assert(blur_scale == 0.25f);
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;

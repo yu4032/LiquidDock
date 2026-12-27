@@ -22,6 +22,7 @@ enum ld_prismal_sampling_capability {
     LD_SAMPLING_MATCHED_NOT_READY = 2,
     LD_SAMPLING_SUPPORTED = 3,
     LD_SAMPLING_PHONE_COMPOSE_ONLY = 4,
+    LD_SAMPLING_PHONE_MOTION = 5,
 };
 
 static inline int ld_sampling_capability(int checked, int verified, int ready)
@@ -43,19 +44,23 @@ static int g_ld_compose_sampling_capability __attribute__((used));
 /* A phone Compose cache has no scale dimension. Choose a fixed quality
  * at desktop process startup; never switch live or repurpose cache keys. */
 static uint64_t g_ld_phone_sampling_boot_policy;
-static inline int ld_glass_phone_compose_only(void) {
-    return __atomic_load_n(&g_ld_compose_sampling_capability, __ATOMIC_ACQUIRE) ==
-        LD_SAMPLING_PHONE_COMPOSE_ONLY;
+static inline int ld_glass_phone_sampling_profile(void) {
+    int c=__atomic_load_n(&g_ld_compose_sampling_capability, __ATOMIC_ACQUIRE);
+    return c==LD_SAMPLING_PHONE_COMPOSE_ONLY || c==LD_SAMPLING_PHONE_MOTION;
+}
+static inline int ld_glass_phone_motion_ready(void) {
+    return __atomic_load_n(&g_ld_compose_sampling_capability, __ATOMIC_ACQUIRE)==LD_SAMPLING_PHONE_MOTION;
 }
 static inline int ld_glass_sampling_override_supported(void) {
     int capability = __atomic_load_n(&g_ld_compose_sampling_capability, __ATOMIC_ACQUIRE);
     return !__atomic_load_n(&g_ld_prismal_sampling_required, __ATOMIC_ACQUIRE) ||
-        capability == LD_SAMPLING_SUPPORTED || capability == LD_SAMPLING_PHONE_COMPOSE_ONLY;
+        capability == LD_SAMPLING_SUPPORTED || capability == LD_SAMPLING_PHONE_COMPOSE_ONLY ||
+        capability == LD_SAMPLING_PHONE_MOTION;
 }
 /* Compose output dimensions are independent of native rate, animation and
  * blur radius. Do not reactivate legacy overrides on a Compose-only ABI. */
 static inline int ld_glass_legacy_sampling_supported(void) {
-    return ld_glass_sampling_override_supported() && !ld_glass_phone_compose_only();
+    return ld_glass_sampling_override_supported() && !ld_glass_phone_sampling_profile();
 }
 static uint64_t g_ld_glass_sampling_policy; /* zero until first config publication */
 static __thread int g_tls_in_glass_acquire;
@@ -100,7 +105,7 @@ static inline uint64_t ld_glass_sampling_snapshot(void)
 
 static inline uint64_t ld_glass_sampling_effective_snapshot(void)
 {
-    if (ld_glass_phone_compose_only())
+    if (ld_glass_phone_sampling_profile())
         return __atomic_load_n(&g_ld_phone_sampling_boot_policy, __ATOMIC_ACQUIRE) &
             ~LD_SAMPLING_ICON_ENABLED;
     uint64_t policy = ld_glass_sampling_snapshot();
@@ -120,5 +125,9 @@ static inline float ld_glass_sampling_target(uint64_t policy)
     float target;
     memcpy(&target, &bits, sizeof target);
     return target;
+}
+static inline int ld_glass_phone_high_quality_capture(uint64_t policy) {
+    return ld_glass_phone_sampling_profile() &&
+        (policy & LD_SAMPLING_OVERRIDE_ENABLED) && ld_glass_sampling_target(policy) > 0.25f;
 }
 #endif

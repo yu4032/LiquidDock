@@ -257,8 +257,27 @@ static void test_shared_cache_eligibility(void) {
     g_tls_scroll_motion_active = 0;
 }
 
+static void test_phone_boot_quality_is_motion_baseline(void) {
+    reset_state();
+    g_ld_prismal_sampling_required=1;
+    g_ld_compose_sampling_capability=LD_SAMPLING_PHONE_MOTION;
+    g_ld_phone_sampling_boot_policy=ld_glass_sampling_pack(1,0,1.0);
+    /* Live settings change cannot change the boot-fixed normal quality. */
+    ld_glass_sampling_publish(1,0,0.25);
+    ld_scroll_sampling_publish(1,0.5);
+    float cap=0;
+    assert(ld_scroll_sampling_effective_cap(ld_glass_sampling_effective_snapshot(),
+        ld_scroll_sampling_snapshot(),&cap) && cap==0.5f);
+    g_ld_phone_sampling_boot_policy=ld_glass_sampling_pack(1,0,0.25);
+    assert(!ld_scroll_sampling_effective_cap(ld_glass_sampling_effective_snapshot(),
+        ld_scroll_sampling_snapshot(),&cap));
+    g_ld_prismal_sampling_required=0;
+    g_ld_compose_sampling_capability=LD_SAMPLING_NOT_CHECKED;
+    ld_glass_sampling_publish(0,1,1.0);
+}
 int main(void) {
     test_effective_cap_gating();
+    test_phone_boot_quality_is_motion_baseline();
     test_shared_cache_eligibility();
     test_scene_ring();
     test_key_lifecycle_mirror_and_cleanup();

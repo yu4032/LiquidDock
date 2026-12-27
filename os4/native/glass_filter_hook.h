@@ -186,6 +186,21 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
                     !!(sampling&LD_SAMPLING_ICON_ENABLED),downsample_icon,rate);
         }
     }
+    if (ld_glass_phone_high_quality_capture(sampling) && window_blur<=1u) {
+        /* The phone's shared PassBlur path bypasses the attested Compose
+         * scale. For an explicit >25% setting enter the native live path
+         * before Draw's cache prelookup. Keep its original animation input. */
+        int32_t rate=0;
+        memcpy(&rate,(uint8_t*)obj+0x34u,4);
+        if(rate>=0) {
+            const int32_t live_rate=-1;
+            memcpy((uint8_t*)obj+0x34u,&live_rate,4);
+            static unsigned reports;
+            if(__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<6u)
+                ld_blog("phone stationary sampling live rate %d->-1 scale=%.2f",rate,
+                        (double)ld_glass_sampling_target(sampling));
+        }
+    }
     if (((sampling & LD_SAMPLING_OVERRIDE_ENABLED) && ld_glass_legacy_sampling_supported()) || drawer_live) {
         /* Set pass_blur_rate = -1 in BOTH UnwrapGlassFilter and AcquireGlassBlurTextures
          * (matching abae314f) so DrawHyperMaterial sees rate = -1 before choosing
@@ -387,8 +402,10 @@ static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3,
         __atomic_load_n(&g_scroll_motion_acq_after_fn,__ATOMIC_ACQUIRE);
     int sm_pa=__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE);
     int sm_cv=__atomic_load_n(&g_ld_compose_scale_verified,__ATOMIC_ACQUIRE);
-    int scroll_callsite=(w6==0&&acq_lr==g_ld_drawer_parent_engine_base+0xc3f2a0u)||
-                        (w6==1&&acq_lr==g_ld_drawer_parent_engine_base+0xc35bb0u);
+    int scroll_callsite=ld_glass_phone_motion_ready()
+        ? ld_phone_acquire_return(__atomic_load_n(&g_ld_phone_motion_attested_base,__ATOMIC_ACQUIRE),acq_lr,w6)
+        : ((w6==0&&acq_lr==g_ld_drawer_parent_engine_base+0xc3f2a0u)||
+           (w6==1&&acq_lr==g_ld_drawer_parent_engine_base+0xc35bb0u));
     if(!drawer_private&&sm_before&&sm_after&&
        (mode==LD_GLASS_ACQUIRE_NATIVE||mode==LD_GLASS_ACQUIRE_FOLDER)&&
        sm_pa&&sm_cv&&filter&&a5&&scroll_callsite){
