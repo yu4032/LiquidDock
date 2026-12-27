@@ -190,10 +190,32 @@ static void record_blur_scale(ld_sp_t *out, void *ctx, const ld_sp_t *src,
     blur_scale = scale;
 }
 
+static void test_unverified_sampling_keeps_native_scale(void) {
+    g_orig_make_base_blur = record_blur_scale;
+    g_orig_make_reflect_blur = record_blur_scale;
+    g_prismal_glass_active = 1;
+    g_ld_compose_scale_verified = 0;
+    g_ld_prismal_sampling_required = 1;
+    g_ld_compose_sampling_capability = LD_SAMPLING_UNSUPPORTED;
+    ld_glass_sampling_publish(1, 1, 0.5);
+    /* Outside Acquire, a vendor blur may still execute. */
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
+    repl_make_base_blur(NULL, NULL, NULL, NULL, NULL, 4.f, 0.25f);
+    assert(blur_scale == 0.25f);
+    /* Compose must not reinterpret unknown ABI scale as full resolution. */
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_NATIVE;
+    g_tls_glass_sampling_policy = ld_glass_sampling_snapshot();
+    assert(ld_compose_sampling_scale(0.25f) == 0.25f);
+    assert(ld_compose_sampling_scale(0.75f) == 0.75f);
+    g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
+    ld_glass_sampling_publish(0, 1, 1.0);
+}
+
 static void test_icon_sampling_quality(void) {
     g_orig_make_base_blur = record_blur_scale;
     g_orig_make_reflect_blur = record_blur_scale;
     g_ld_compose_scale_verified = 1;
+    g_ld_compose_sampling_capability = LD_SAMPLING_SUPPORTED;
     g_prismal_glass_active = 1;
     const float targets[] = {0.25f, 0.5f, 0.75f, 1.f};
     for (unsigned t = 0; t < sizeof targets / sizeof targets[0]; ++t) {
@@ -217,7 +239,7 @@ static void test_icon_sampling_quality(void) {
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_NATIVE;
     g_tls_glass_sampling_policy = ld_glass_sampling_snapshot();
     g_ld_compose_scale_verified = 0;
-    assert(ld_compose_sampling_scale(0.25f) == 1.f); /* unknown engine keeps legacy behavior */
+    assert(ld_compose_sampling_scale(0.25f) == 0.25f); /* unknown engine preserves native scale */
     g_ld_compose_scale_verified = 1;
     ld_glass_sampling_publish(1, 1, 0.75);
     ld_glass_sampling_initialize(1, 0, 1.0); /* late install must not reset live selection */
@@ -225,7 +247,7 @@ static void test_icon_sampling_quality(void) {
     assert(ld_compose_sampling_scale(0.25f) == 0.5f); /* snapshot wins until Acquire returns */
     assert(ld_compose_sampling_scale(0.625f) == 1.f); /* unverified vendor path keeps prior override */
     g_prismal_glass_active = 0;
-    assert(ld_compose_sampling_scale(0.25f) == 1.f); /* partial renderer install retains legacy policy */
+    assert(ld_compose_sampling_scale(0.25f) == 0.25f); /* partial renderer install preserves native scale */
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
     ld_glass_sampling_publish(0, 1, 1.0);
 }
@@ -436,6 +458,7 @@ static void test_grouped_engine_attestation(void){
 int main(void) {
     test_reused_pass_and_app_open();
     test_popup_compose_isolation();
+    test_unverified_sampling_keeps_native_scale();
     test_icon_sampling_quality();
     assert(ld_sampling_capability(0, 0, 0) == LD_SAMPLING_NOT_CHECKED);
     assert(ld_sampling_capability(1, 0, 0) == LD_SAMPLING_UNSUPPORTED);

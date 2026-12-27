@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 /** Latest confirmed native installer result; not a guessed Launcher version. */
 internal enum class PrismalSamplingEngineSupport(val description: String) {
     NOT_CHECKED("引擎兼容性：尚未检测。请开启 Prismal 并重启桌面后查看。"),
-    UNSUPPORTED("引擎兼容性：未适配，当前引擎的倍率计算路径未通过校验，将保留旧采样策略。"),
+    UNSUPPORTED("引擎兼容性：未适配，当前引擎的倍率计算路径未通过校验，将保留原生采样策略，不强制全分辨率。"),
     MATCHED_NOT_READY("引擎兼容性：倍率路径已匹配，但渲染 Hook 尚未就绪，请检查模块日志或重启桌面。"),
     SUPPORTED("引擎兼容性：已支持自定义倍率。"),
 }

@@ -773,6 +773,42 @@ static void test_scroll_shared_cache_policy(void) {
     ld_glass_sampling_publish(0, 1, 1.0);
 }
 
+static float phone_acquire_scale;
+static bool phone_native_acquire(void *canvas, void *filter, void *a2, void *a3,
+                                 void *a4, void *a5, int w6, float scale) {
+    (void)canvas; (void)filter; (void)a2; (void)a3; (void)a4; (void)a5; (void)w6;
+    phone_acquire_scale = scale;
+    assert(!(ld_glass_sampling_current() & (LD_SAMPLING_OVERRIDE_ENABLED | LD_SAMPLING_ICON_ENABLED)));
+    return true;
+}
+static void test_phone_unsupported_engine_acquire(void) {
+    uintptr_t vt = (uintptr_t)&g_home_options;
+    memset(sampling_other, 0, sizeof sampling_other);
+    memcpy(sampling_other, &vt, sizeof vt);
+    g_glass_vt_expect = vt;
+    g_prismal_glass_active = 1;
+    g_ld_prismal_sampling_required = 1;
+    g_orig_acquire_blur = phone_native_acquire;
+    ld_glass_sampling_publish(1, 1, 0.5);
+    /* Actual device log witnesses a continuously increasing Acquire input. */
+    const float native_scales[] = {0.012f, 0.035f, 0.122f, 0.486f, 0.953f, 1.f};
+    const int capability[] = {LD_SAMPLING_NOT_CHECKED, LD_SAMPLING_UNSUPPORTED, LD_SAMPLING_MATCHED_NOT_READY};
+    for (unsigned c = 0; c < sizeof capability / sizeof capability[0]; ++c) {
+        g_ld_compose_sampling_capability = capability[c];
+        for (unsigned i = 0; i < sizeof native_scales / sizeof native_scales[0]; ++i) {
+            set_sampling_rate(sampling_other, 0);
+            assert(ld_glass_apply_obj(sampling_other, 1) == LD_GLASS_ACQUIRE_NATIVE);
+            assert(get_sampling_rate(sampling_other) == 0);
+            assert(ld_acquire_blur_hook(NULL, sampling_other, NULL, NULL, NULL, NULL, 0, native_scales[i]));
+            assert(phone_acquire_scale == native_scales[i]);
+            assert(get_sampling_rate(sampling_other) == 0);
+        }
+    }
+    g_ld_prismal_sampling_required = 0;
+    g_ld_compose_sampling_capability = LD_SAMPLING_NOT_CHECKED;
+    g_prismal_glass_active = 0;
+    ld_glass_sampling_publish(0, 1, 1.0);
+}
 int main(int argc, char **argv) {
     test_clone_scope_lifetime();
     test_shared_lifetime_verified();
@@ -795,5 +831,6 @@ int main(int argc, char **argv) {
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_ws_fade_preserves_alpha();
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_ws_fade_native_clip_witness();
     if (argc == 1 || !strcmp(argv[1], "sampling")) test_scroll_shared_cache_policy();
+    if (argc == 1 || !strcmp(argv[1], "sampling")) test_phone_unsupported_engine_acquire();
     puts("PASS glass_filter_lifetime_test");
 }

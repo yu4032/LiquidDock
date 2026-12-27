@@ -272,7 +272,7 @@ static int (*g_scroll_motion_acq_after_fn)(void *tx_buf, bool ok, const void *re
 static bool ld_acquire_blur_hook(void *canvas, void *filter, void *a2, void *a3, void *a4, void *a5, int w6, float s0)
 {
     enum ld_glass_acquire_mode mode = LD_GLASS_ACQUIRE_NATIVE;
-    uint64_t sampling = ld_glass_sampling_snapshot();
+    uint64_t sampling = ld_glass_sampling_effective_snapshot();
     if (filter && (g_home_options.soft_glass_enabled ||
                    __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE))) {
         mode = ld_glass_apply_obj_with_policy(filter, 0, sampling);

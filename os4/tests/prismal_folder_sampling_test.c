@@ -540,7 +540,9 @@ int main(void) {
     assert(!elide_square(183.f));
     assert(!elide_square(167.f));
     assert(!elide_square(200.f));
-    assert(elide_square(70.f)); /* unambiguous logical icon */
+    assert(!elide_square(70.f)); /* unverified engine must preserve the layer */
+    g_ld_savelayer_elision_verified = 1;
+    assert(elide_square(70.f)); /* verified engine, unambiguous logical icon */
     assert(elide_square(125.f)); /* no match to this recorded folder */
     assert(!elide_square(300.f));
     ld_gse_record_large_folder_dim(2, 2, 0, 70.f);

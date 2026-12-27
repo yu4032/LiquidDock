@@ -35,6 +35,14 @@ static inline int ld_sampling_capability(int checked, int verified, int ready)
 #define LD_SAMPLING_OVERRIDE_ENABLED (UINT64_C(1) << 32)
 #define LD_SAMPLING_ICON_ENABLED (UINT64_C(1) << 33)
 static int g_ld_ws_icon_fade_sampling_ready __attribute__((unused));
+/* Native soft-glass does not depend on Prismal's Compose ABI. Once Prismal
+ * is requested, require a positively verified sampling transport. */
+static int g_ld_prismal_sampling_required;
+static int g_ld_compose_sampling_capability __attribute__((used));
+static inline int ld_glass_sampling_override_supported(void) {
+    return !__atomic_load_n(&g_ld_prismal_sampling_required, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g_ld_compose_sampling_capability, __ATOMIC_ACQUIRE) == LD_SAMPLING_SUPPORTED;
+}
 static uint64_t g_ld_glass_sampling_policy; /* zero until first config publication */
 static __thread int g_tls_in_glass_acquire;
 static __thread uint64_t g_tls_glass_sampling_policy;
@@ -76,9 +84,17 @@ static inline uint64_t ld_glass_sampling_snapshot(void)
     return policy ? policy : (LD_SAMPLING_ICON_ENABLED | UINT64_C(0x3f800000));
 }
 
+static inline uint64_t ld_glass_sampling_effective_snapshot(void)
+{
+    uint64_t policy = ld_glass_sampling_snapshot();
+    if (!ld_glass_sampling_override_supported())
+        policy &= ~(LD_SAMPLING_OVERRIDE_ENABLED | LD_SAMPLING_ICON_ENABLED);
+    return policy;
+}
+
 static inline uint64_t ld_glass_sampling_current(void)
 {
-    return g_tls_in_glass_acquire ? g_tls_glass_sampling_policy : ld_glass_sampling_snapshot();
+    return g_tls_in_glass_acquire ? g_tls_glass_sampling_policy : ld_glass_sampling_effective_snapshot();
 }
 
 static inline float ld_glass_sampling_target(uint64_t policy)

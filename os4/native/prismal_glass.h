@@ -1186,9 +1186,13 @@ __attribute__((used)) static int ld_drawer_before_save_layer(void *canvas,uintpt
 #endif
 }
 
+/* SaveLayer's promotion flags and paint byte offsets are a native ABI,
+ * not a size-only promise. Unknown engines keep their stock layer. */
+static int g_ld_savelayer_elision_verified;
 __attribute__((used)) static int ld_should_elide_icon_savelayer(
     const void *paint, const void *bounds_opt, const void *backdrop, int bounds_prom, int can_elide)
 {
+    if (!__atomic_load_n(&g_ld_savelayer_elision_verified, __ATOMIC_ACQUIRE)) return 0;
     if (backdrop != NULL || !paint || !bounds_opt) return 0;
     if (can_elide && bounds_prom != 2) return 0;
     if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_RELAXED)) return 0;
@@ -1284,7 +1288,6 @@ static __thread ld_sp_t g_tls_cached_wp_tex;
 static __thread void *g_tls_cached_wp_ctx;
 
 static int g_ld_compose_scale_verified;
-static int g_ld_compose_sampling_capability __attribute__((used));
 
 static int ld_compose_should_upscale(void)
 {
@@ -1306,11 +1309,12 @@ __attribute__((used)) static float ld_compose_sampling_scale(float vendor)
 {
     if(g_tls_ws_icon_capture_sample)++g_tls_ws_icon_capture_sample->compose;
     if (!ld_compose_should_upscale()) return vendor;
-    /* Verified Acquire callsite supplies native 0.25. Keep the old
-     * full-resolution override for any different vendor Compose path. */
+    /* An unsupported engine must not expand a quarter-resolution texture
+     * to full resolution. Only the attested native sampling path is mutable. */
     if (!__atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) ||
         !__atomic_load_n(&g_ld_compose_scale_verified, __ATOMIC_ACQUIRE) ||
-        vendor != 0.25f) return 1.0f;
+        !ld_glass_sampling_override_supported()) return vendor;
+    if (vendor != 0.25f) return 1.0f; /* retain legacy behavior on the verified ABI */
     float s = ld_glass_sampling_target(ld_glass_sampling_current());
     float (*cap_fn)(float) = __atomic_load_n(&g_scroll_motion_compose_cap_fn, __ATOMIC_ACQUIRE);
     if (cap_fn) s = cap_fn(s);
@@ -2391,6 +2395,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     if (!gui_enabled && access(LD_PRISMAL_MARKER, F_OK) != 0) {
         return;
     }
+    __atomic_store_n(&g_ld_prismal_sampling_required, 1, __ATOMIC_RELEASE);
     if (initial_opts && initial_opts->ior >= 1.0) {
         pthread_mutex_lock(&g_prismal_conf_lock);
         ld_prismal_publish_opts_locked(initial_opts, NULL);
@@ -2560,6 +2565,11 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
                             &g_orig_compose_textures);
         }
         if (sl_addr) {
+#ifdef LD_ICON_SF_RENDERER_H
+            int elide_verified = ws_motion_verified && sl_addr == base + LD_HINT_CANVAS_SAVE_LAYER;
+            __atomic_store_n(&g_ld_savelayer_elision_verified, elide_verified, __ATOMIC_RELEASE);
+            if (!elide_verified) ld_blog("prismal icon SaveLayer elision disabled: unverified engine");
+#endif
             sl1 = g_orig_canvas_savelayer ? 0
                 : api->hook((void *)sl_addr, (void *)repl_canvas_savelayer,
                             &g_orig_canvas_savelayer);
