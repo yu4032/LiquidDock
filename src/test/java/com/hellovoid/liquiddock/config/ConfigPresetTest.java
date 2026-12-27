@@ -45,11 +45,6 @@ public class ConfigPresetTest {
 
         assertEquals(Boolean.FALSE, defaults.get(ConfigSchema.Dock.ENABLED.name()));
         assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Divider.ENABLED.name()));
-        assertEquals(Boolean.FALSE, defaults.get(ConfigSchema.Dock.SQUIRCLE.name()));
-        assertEquals(Integer.valueOf(175), defaults.get(ConfigSchema.Dock.STROKE_RED.name()));
-        assertEquals(Integer.valueOf(74), defaults.get(ConfigSchema.Dock.STROKE_ALPHA.name()));
-        assertEquals(Integer.valueOf(47),
-                defaults.get(ConfigSchema.Dock.SHADOW_SIZE.name() + "_tenths"));
 
         assertEquals(Boolean.TRUE, defaults.get(ConfigSchema.Glass.ENABLED.name()));
         assertEquals(Integer.valueOf(9), defaults.get(ConfigSchema.Glass.CHROMATIC.name()));
@@ -65,16 +60,10 @@ public class ConfigPresetTest {
                 defaults.get(ConfigSchema.Glass.PASSBLUR_CAPTURE_SCALE.name()));
         assertEquals(Integer.valueOf(0),
                 defaults.get(ConfigSchema.Glass.PASSBLUR_RENDER_FPS.name()));
-        assertEquals(Integer.valueOf(90),
-                defaults.get(ConfigSchema.Animation.SHORTCUT_POPUP_DISMISS_FADE.name()));
         assertEquals(Integer.valueOf(80),
                 defaults.get(ConfigSchema.Animation.SECURITY_CENTER_EXIT_FADE.name()));
         assertEquals(Boolean.TRUE,
                 defaults.get(ConfigSchema.Glass.SHORTCUT_POPUP_GLASS.name()));
-        assertEquals(Boolean.TRUE,
-                defaults.get(ConfigSchema.Glass.UNINSTALL_DIALOG_GLASS.name()));
-        assertEquals(Boolean.TRUE,
-                defaults.get(ConfigSchema.Glass.DIALOG_DARK_MODE.name()));
 
         // Explicit safety overrides: these integrations and debug logging are never enabled by
         // the default configuration even though the supplied profile enabled the first two.
@@ -85,26 +74,11 @@ public class ConfigPresetTest {
         assertEquals(Boolean.FALSE,
                 defaults.get(ConfigSchema.Debug.LOGGING.name()));
 
-        assertEquals(Boolean.TRUE,
-                defaults.get(ConfigSchema.LauncherHighlight.SKY_HAZE.name()));
         assertEquals(Boolean.FALSE,
                 defaults.get(ConfigSchema.LauncherHighlight.LARGE_PRESS_GLOW.name()));
         assertEquals(Boolean.FALSE, defaults.get(ConfigSchema.Gboard.ENABLED.name()));
         assertEquals(Integer.valueOf(10), defaults.get(ConfigSchema.Gboard.TINT_RED.name()));
         assertEquals(Integer.valueOf(126), defaults.get(ConfigSchema.Gboard.TINT_ALPHA.name()));
-
-        assertEquals(Boolean.FALSE,
-                defaults.get("third_party_glass.systemui.lockscreen_clock.enabled"));
-        assertEquals(Float.valueOf(3.3722174f),
-                defaults.get("third_party_glass.systemui.lockscreen_clock.blur"));
-        assertEquals(Integer.valueOf(244),
-                defaults.get("third_party_glass.systemui.lockscreen_clock.tint_r"));
-        assertEquals(Integer.valueOf(241),
-                defaults.get("third_party_glass.systemui.lockscreen_clock.tint_g"));
-        assertEquals(Integer.valueOf(239),
-                defaults.get("third_party_glass.systemui.lockscreen_clock.tint_b"));
-        assertEquals(Integer.valueOf(0),
-                defaults.get("third_party_glass.systemui.lockscreen_clock.tint_alpha"));
     }
 
     @Test

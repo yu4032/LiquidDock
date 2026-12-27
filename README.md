@@ -10,10 +10,9 @@
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/github/license/yu4032/LiquidDock"></a>
 </p>
 
-面向 **HyperOS 4** 与 **HyperOS 3** 平板的 LSPosed 液态玻璃与桌面布局定制模块，为系统桌面、Dock、小组件、工作台及系统界面带来更自由的视觉与交互体验。
+面向 **HyperOS 4** 平板的 LSPosed 液态玻璃与桌面布局定制模块，为系统桌面、Dock、小组件、工作台及系统界面带来更自由的视觉与交互体验。
 
 - **HyperOS 4**：请下载最新 [Release（`v3.0+`）](https://github.com/yu4032/LiquidDock/releases)。
-- **HyperOS 3**：请下载 **[Release v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)**（对应分支已停止开发 [`archive/2.7.9`](https://github.com/yu4032/LiquidDock/tree/archive/2.7.9)）。
 
 <p align="center">
   <a href="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414"><img width="3008" height="1880" alt="LiquidDock4 主屏效果预览" src="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414" /></a>
@@ -90,28 +89,20 @@
 - 支持解锁最多 **6 个多分屏** 窗口。
 
 ### 6. 系统界面与第三方应用扩展
-- **SystemUI**：应用顶部菜单液态玻璃、控制中心/通知中心顶部渐变模糊（仅 OS3）、桌面/多任务自动隐藏手势小白条。
+- **SystemUI**：应用顶部菜单液态玻璃、桌面/多任务自动隐藏手势小白条。
 - **安全中心**：侧边栏液态玻璃。
 - **壁纸防闪烁**：强制GPU渲染壁纸，解决超高分辨率壁纸闪烁抖动。需要开启系统（system）作用域。
 - **第三方应用**：支持 **Gboard** 悬浮键盘液态玻璃（含实时背景采样与拖动后自动调整大小）与 **MIUI 系统搜索** 液态玻璃。
 
 ### 7. 便捷设置与安全保护
 - **设置体验**：支持全局设置项实时搜索、主题配色与设置页液态玻璃效果、配置一键导入/导出及模块日志查看。
-- **自动安全模式**：内置状态监控；桌面短时间内连续崩溃时自动熔断进入安全模式，保证桌面始终可恢复（仅OS4）。
-
-### HyperOS 3 适配模块已停止更新，最新版本为[v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)
-
-- **全组件液态玻璃**：为 Dock、图标、小组件、大小文件夹、长按快捷菜单、桌面弹窗、拖拽态及系统扩展界面提供统一液态玻璃效果。
-- **自由桌面网格**：支持横屏 **2–10 列、2–6 行**（竖屏独立保存位置），取消小组件放置限制，支持 80%–120% 图标缩放。支持大文件夹。
-- **Dock 与行为控制**：支持尺寸、间距、圆角、阴影、分隔线、尺寸变化动画，以及隐藏手机互联入口与 Dock 近期应用黑名单。
-- **小组件与文件夹细节**：支持小组件背景隐藏与精确白化、2×2 大文件夹及展开文件夹独立液态玻璃背景。
-- **系统联动与动画**：支持手势小白条隐藏、禁用壁纸缩放、工作区渐显与自定义过渡速率。
+- **自动安全模式**：内置状态监控；桌面短时间内连续崩溃时自动熔断进入安全模式，保证桌面始终可恢复。
 
 ## 兼容环境
 
 | 项目 | 支持范围 |
 | --- | --- |
-| HyperOS 版本 | • **HyperOS 4**：使用最新 `v3.0+`<br>• **HyperOS 3（3.0.307+）**：请使用 [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9) |
+| HyperOS 版本 | **HyperOS 4**（`v3.0+`） |
 | Android 版本 | Android 16 – Android 17 |
 | 运行环境 | LSPosed + Root |
 
@@ -124,7 +115,7 @@
 | --- | --- |
 | `com.miui.home` | **必选**：桌面网格、Dock、大文件夹、小组件、工作台与玻璃材质 |
 | `system` | **必选**：小组件布局约束与壁纸防闪烁（变更后需重启设备） |
-| `com.android.systemui` | 可选：手势小白条、应用顶部菜单玻璃、控制中心顶部模糊 |
+| `com.android.systemui` | 可选：手势小白条、应用顶部菜单玻璃 |
 | `com.miui.securitycenter` | 可选：安全中心侧边栏玻璃 |
 | `com.google.android.inputmethod.latin` | 可选：Gboard 悬浮键盘玻璃 |
 | `com.android.quicksearchbox` | 可选：MIUI 系统搜索框玻璃 |

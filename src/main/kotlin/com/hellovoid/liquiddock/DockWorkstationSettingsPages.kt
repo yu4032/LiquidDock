@@ -48,7 +48,6 @@ internal fun DockPage(
             ),
         )
     }
-    val availability = LocalSettingsAvailability.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -81,7 +80,7 @@ internal fun DockPage(
                 )
             }
         }
-        dockEntries.filter { availability.allows(it.page) }.forEach { entry ->
+        dockEntries.filter { PhoneSettingsPolicy.allows(it.page) }.forEach { entry ->
             item {
                 ModernFeatureCard(
                     title = stringResource(entry.titleRes),
@@ -143,7 +142,6 @@ internal fun WorkstationPage(
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isOs4 = LocalSettingsAvailability.current.isOs4Launcher()
     var multiWindowEnabled by remember { mutableStateOf(false) }
     var stageCount by remember { mutableStateOf(SystemMultiWindowProps.DEFAULT_STAGES) }
     var stageDraft by remember { mutableStateOf<Float?>(null) }
@@ -155,7 +153,6 @@ internal fun WorkstationPage(
         multiWindowEnabled = enabledState
         stageCount = countState
     }
-    val availability = LocalSettingsAvailability.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(

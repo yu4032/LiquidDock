@@ -10,10 +10,9 @@
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/github/license/yu4032/LiquidDock"></a>
 </p>
 
-An LSPosed module for **HyperOS 4** and **HyperOS 3** tablets that brings Liquid Glass & Soft Glass materials together with flexible layout customization across the home screen, Dock, widgets, Workstation mode, and system surfaces.
+An LSPosed module for **HyperOS 4** tablets that brings Liquid Glass & Soft Glass materials together with flexible layout customization across the home screen, Dock, widgets, Workstation mode, and system surfaces.
 
 - **HyperOS 4**: Download the latest [Release (`v3.0+`)](https://github.com/yu4032/LiquidDock/releases).
-- **HyperOS 3**: Download **[Release v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)** (branch [`archive/2.7.9`](https://github.com/yu4032/LiquidDock/tree/archive/2.7.9)).
 
 <p align="center">
   <a href="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414"><img width="3008" height="1880" alt="Home-screen overview" src="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414" /></a>
@@ -90,30 +89,20 @@ An LSPosed module for **HyperOS 4** and **HyperOS 3** tablets that brings Liquid
 - Unlocks up to **6 split-screen** windows.
 
 ### 6. SystemUI & Third-Party App Glass
-- **SystemUI**: Liquid Glass for the app top handle menu, Control Center / Notification Shade header gradient blur (HyperOS 3 only), and automatic gesture pill hiding on Home & Recents.
+- **SystemUI**: Liquid Glass for the app top handle menu and automatic gesture pill hiding on Home & Recents.
 - **Security Center**: Liquid Glass for the sidebar.
 - **Wallpaper Flicker Fix**: Forces GPU wallpaper rendering to fix flicker and jitter on ultra-high-resolution wallpapers (requires enabling the `system` scope).
 - **Third-Party Apps**: Liquid Glass for **Gboard** floating keyboard (with real-time backdrop sampling and auto-resize after drag) and **MIUI System Search**.
 
 ### 7. Usability & Safety
 - **Settings Experience**: Instant global search, theme palettes, optional glass UI styling, one-tap JSON config export/import, and a built-in log viewer.
-- **Automatic Safe Mode**: Built-in status monitor that automatically enters safe mode if the launcher crashes repeatedly, keeping your home screen recoverable (HyperOS 4 only).
-
-### HyperOS 3 (Use [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9))
-
-> HyperOS 3 users should install **[LiquidDock v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)**.
-
-- **Full-Component Liquid Glass**: Unified Liquid Glass across the Dock, icons, widgets, small/large folders, shortcut menus, dialogs, drag states, and system surfaces.
-- **Free Home Grid**: Supports **2–10 columns and 2–6 rows** in landscape with independent portrait layouts, removes widget placement limits, and supports 80%–120% icon scaling.
-- **Dock & Behavior**: Customize size, spacing, corner radius, shadows, dividers, and resize animations; hide the device-interconnect entry or filter recent apps with a blacklist.
-- **Widget & Folder Details**: Widget background hiding and whitening, 2×2 large folders, and independent Liquid Glass backgrounds for expanded folders.
-- **System Integration & Animations**: Hide the gesture pill, disable wallpaper zoom, and tune workspace fade-in and transition speeds.
+- **Automatic Safe Mode**: Built-in status monitor that automatically enters safe mode if the launcher crashes repeatedly, keeping your home screen recoverable.
 
 ## Compatibility
 
 | Item | Supported Range |
 | --- | --- |
-| HyperOS | • **HyperOS 4**: Latest `v3.0+`<br>• **HyperOS 3 (`3.0.307+`)**: Use [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9) |
+| HyperOS | **HyperOS 4** (`v3.0+`) |
 | Android | Android 16 – Android 17 |
 | Environment | LSPosed + Root |
 
@@ -126,7 +115,7 @@ An LSPosed module for **HyperOS 4** and **HyperOS 3** tablets that brings Liquid
 | --- | --- |
 | `com.miui.home` | **Required**: Home grid, Dock, folders, widgets, Workstation mode, and glass materials |
 | `system` | **Required**: Widget layout constraints and wallpaper flicker fix (reboot required on change) |
-| `com.android.systemui` | Optional: Gesture pill hiding, app top handle menu glass, and header gradient blur |
+| `com.android.systemui` | Optional: Gesture pill hiding and app top handle menu glass |
 | `com.miui.securitycenter` | Optional: Security Center sidebar glass |
 | `com.google.android.inputmethod.latin` | Optional: Gboard floating keyboard glass |
 | `com.android.quicksearchbox` | Optional: MIUI System Search glass |

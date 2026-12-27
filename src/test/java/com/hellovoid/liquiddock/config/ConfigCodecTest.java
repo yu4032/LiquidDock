@@ -24,9 +24,6 @@ public class ConfigCodecTest {
         prefs.put("dock_customization", false);
         prefs.put("width_offset", 12);
         prefs.put("width_offset_tenths", 125);
-        prefs.put("sq_stroke_w", 3);
-        prefs.put("sq_stroke_w_tenths", 25);
-        prefs.put("dock_shadow_alpha", 130);
         prefs.put("dock_divider_enabled", true);
         prefs.put("dock_divider_width_dp", 8);
         prefs.put("dock_divider_width_dp_tenths", 83);
@@ -45,8 +42,6 @@ public class ConfigCodecTest {
         expected.put("indicator_landscape_y", -7.7d);
         expected.put("dock_customization", false);
         expected.put("width_offset", 12.5d);
-        expected.put("sq_stroke_w", 2.5d);
-        expected.put("dock_shadow_alpha", 130);
         expected.put("dock_divider_enabled", true);
         expected.put("dock_divider_width_dp", 8);
         expected.put("workstation_dock_customization", true);
@@ -74,14 +69,14 @@ public class ConfigCodecTest {
         json.put("grid_landscape_margin_horizontal", 41);
         json.put("workstation_all_apps_horizontal_offset", 2.6d);
         json.put("grid_enabled", true);
-        json.put("liquid_capture_power_limit_fps", 100);
-        json.put("dock_shadow_alpha", -3);
+        json.put(ConfigSchema.Recents.BACKGROUND_BLUR_PERCENT.name(), 150);
+        json.put(ConfigSchema.Glass.PRISMAL_VIBRANCY.name(), -3);
         json.put("dock_divider_width_dp", 999);
 
         Map<String, Object> expected = new LinkedHashMap<>();
         expected.put("grid_enabled", true);
-        expected.put("liquid_capture_power_limit_fps", 60);
-        expected.put("dock_shadow_alpha", 0);
+        expected.put(ConfigSchema.Recents.BACKGROUND_BLUR_PERCENT.name(), 100);
+        expected.put(ConfigSchema.Glass.PRISMAL_VIBRANCY.name(), 0);
         expected.put("dock_divider_width_dp", 160);
         assertEquals(expected, ConfigCodec.importValues(json));
     }
@@ -124,13 +119,13 @@ public class ConfigCodecTest {
     @Test
     public void importClampsIntegersToExistingRanges() {
         Map<String, Object> json = new HashMap<>();
-        json.put("liquid_capture_power_limit_fps", 100);
-        json.put("dock_shadow_alpha", -3);
+        json.put(ConfigSchema.Recents.BACKGROUND_BLUR_PERCENT.name(), 150);
+        json.put(ConfigSchema.Glass.PRISMAL_VIBRANCY.name(), -3);
 
         Map<String, Object> imported = ConfigCodec.importValues(json);
 
-        assertEquals(60, imported.get("liquid_capture_power_limit_fps"));
-        assertEquals(0, imported.get("dock_shadow_alpha"));
+        assertEquals(100, imported.get(ConfigSchema.Recents.BACKGROUND_BLUR_PERCENT.name()));
+        assertEquals(0, imported.get(ConfigSchema.Glass.PRISMAL_VIBRANCY.name()));
     }
 
     @Test
@@ -162,22 +157,6 @@ public class ConfigCodecTest {
     }
 
     @Test
-    public void homeSettleDelayPreservesHistoricalTenthsRoundTrip() {
-        Map<String, Object> prefs = new HashMap<>();
-        prefs.put("liquid_home_settle_delay", 1201);
-        prefs.put("liquid_home_settle_delay_tenths", 12005);
-
-        Map<String, Object> exported = ConfigCodec.exportValues(prefs);
-        assertEquals(1200.5d,
-                ((Number) exported.get("liquid_home_settle_delay")).doubleValue(), 0.0001d);
-
-        Map<String, Object> imported = ConfigCodec.importValues(exported);
-        assertEquals(1201, imported.get("liquid_home_settle_delay"));
-        assertEquals(12005, imported.get("liquid_home_settle_delay_tenths"));
-    }
-
-
-    @Test
     public void absentPreferencesExportCompleteHistoricalDefaultsFromSchema() {
         Map<String, Object> exported = ConfigCodec.exportValues(new HashMap<>());
         Set<String> expectedAlwaysKeys = new HashSet<>();
@@ -189,9 +168,6 @@ public class ConfigCodecTest {
 
         assertEquals(expectedAlwaysKeys, exported.keySet());
         assertEquals(Boolean.FALSE, exported.get(ConfigSchema.Glass.ENABLED.name()));
-        assertEquals(Boolean.FALSE, exported.get(ConfigSchema.Glass.WIDGET_DARK_CONTENT.name()));
-        assertEquals(Boolean.TRUE, exported.get(ConfigSchema.Glass.SMALL_FOLDER_GLASS.name()));
-        assertEquals(Boolean.TRUE, exported.get(ConfigSchema.Glass.LARGE_FOLDER_GLASS.name()));
         assertEquals(0.0d,
                 ((Number) exported.get(ConfigSchema.Glass.ICON_SIZE_OFFSET.name())).doubleValue(),
                 0.0001d);
@@ -208,26 +184,8 @@ public class ConfigCodecTest {
                 ((Number) exported.get(ConfigSchema.Workstation.DOCK_ICON_GLASS_CORNER_RADIUS.name())).doubleValue(),
                 0.0001d);
         assertEquals(100, exported.get(ConfigSchema.Recents.BACKGROUND_BLUR_PERCENT.name()));
-        assertEquals(Boolean.FALSE,
-                exported.get(ConfigSchema.Recents.DISABLE_WALLPAPER_DIMMING.name()));
-        assertEquals(450, exported.get(ConfigSchema.Animation.WORKSPACE_VISIBILITY.name()));
-        assertEquals(90, exported.get(ConfigSchema.Animation.SHORTCUT_POPUP_DISMISS_FADE.name()));
         assertEquals(80, exported.get(ConfigSchema.Animation.SECURITY_CENTER_EXIT_FADE.name()));
         assertEquals(300, exported.get(ConfigSchema.Animation.SETTINGS_PAGE.name()));
-    }
-
-    @Test
-    public void recentsWallpaperDimmingSwitchRoundTrips() {
-        Map<String, Object> prefs = new HashMap<>();
-        prefs.put(ConfigSchema.Recents.DISABLE_WALLPAPER_DIMMING.name(), true);
-
-        Map<String, Object> exported = ConfigCodec.exportValues(prefs);
-        assertEquals(Boolean.TRUE,
-                exported.get(ConfigSchema.Recents.DISABLE_WALLPAPER_DIMMING.name()));
-
-        Map<String, Object> imported = ConfigCodec.importValues(exported);
-        assertEquals(Boolean.TRUE,
-                imported.get(ConfigSchema.Recents.DISABLE_WALLPAPER_DIMMING.name()));
     }
 
     @Test

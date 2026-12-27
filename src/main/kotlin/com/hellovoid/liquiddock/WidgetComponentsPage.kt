@@ -36,7 +36,6 @@ internal fun WidgetComponentsPage(
     prefs: SharedPreferences,
     searchFocus: SettingsFocusRequest? = null,
 ) {
-    val os4Launcher = LocalSettingsAvailability.current.isOs4Launcher()
     val coroutineScope = rememberCoroutineScope()
     var scanning by remember { mutableStateOf(false) }
     val catalogPrefs = remember(activity) {
@@ -101,58 +100,39 @@ internal fun WidgetComponentsPage(
                             WidgetComponentStore.DISCOVERY_TOKEN_KEY,
                             "",
                         ).orEmpty()
-                        if (os4Launcher) {
-                            scanning = true
-                            val keptOs4 = catalogPrefs.getStringSet(WidgetComponentStore.CATALOG_KEY, emptySet())
-                                .orEmpty()
-                                .filter { row -> WidgetComponentStore.parseCatalog(row)?.owner?.startsWith("os4:") == true }
-                                .toSet()
-                            catalogPrefs.edit().putStringSet(WidgetComponentStore.CATALOG_KEY, keptOs4).commit()
-                            if (synced) {
-                                LauncherManualDiscoveryBridge.requestWidgetScan(activity, token)
-                            }
-                            coroutineScope.launch {
-                                val result = runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        Os4WidgetMaterials.scan(activity)
-                                    }
-                                }.fold({ it }, { Result.failure(it) })
-                                scanning = false
-                                result.fold(
-                                    onSuccess = { count ->
-                                        catalogRevision++
-                                        Toast.makeText(
-                                            activity,
-                                            "已载入 $count 个小组件部件",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    },
-                                    onFailure = { error ->
-                                        Toast.makeText(
-                                            activity,
-                                            "MAML 小组件扫描失败：${error.message ?: "请重试"}",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    },
-                                )
-                            }
-                            return@ArrowPreference
+                        scanning = true
+                        val keptOs4 = catalogPrefs.getStringSet(WidgetComponentStore.CATALOG_KEY, emptySet())
+                            .orEmpty()
+                            .filter { row -> WidgetComponentStore.parseCatalog(row)?.owner?.startsWith("os4:") == true }
+                            .toSet()
+                        catalogPrefs.edit().putStringSet(WidgetComponentStore.CATALOG_KEY, keptOs4).commit()
+                        if (synced) {
+                            LauncherManualDiscoveryBridge.requestWidgetScan(activity, token)
                         }
-                        if (!synced) {
-                            prefs.edit().remove(WidgetComponentStore.DISCOVERY_REQUEST_KEY).commit()
-                            Toast.makeText(activity, "Xposed 服务未连接，无法载入小组件", Toast.LENGTH_SHORT).show()
-                            return@ArrowPreference
-                        }
-                        catalogPrefs.edit().remove(WidgetComponentStore.CATALOG_KEY).commit()
-                        catalogRevision++
-                        if (!LauncherManualDiscoveryBridge.requestWidgetScan(activity, token)) {
-                            prefs.edit().remove(WidgetComponentStore.DISCOVERY_REQUEST_KEY).commit()
-                            LiquidDockApp.syncToRemote(prefs)
-                            Toast.makeText(
-                                activity,
-                                "无法向桌面发送小组件扫描请求",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                        coroutineScope.launch {
+                            val result = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    Os4WidgetMaterials.scan(activity)
+                                }
+                            }.fold({ it }, { Result.failure(it) })
+                            scanning = false
+                            result.fold(
+                                onSuccess = { count ->
+                                    catalogRevision++
+                                    Toast.makeText(
+                                        activity,
+                                        "已载入 $count 个小组件部件",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                onFailure = { error ->
+                                    Toast.makeText(
+                                        activity,
+                                        "MAML 小组件扫描失败：${error.message ?: "请重试"}",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                },
+                            )
                         }
                     },
                 )

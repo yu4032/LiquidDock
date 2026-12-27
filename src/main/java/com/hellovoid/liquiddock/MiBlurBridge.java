@@ -6,19 +6,9 @@ import android.view.View;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 
-/** Cached bridge to HyperOS/MIUI blur entry points used by both legacy and MiuiX docks. */
+/** Cached bridge to HyperOS realtime pass-window/background blur entry points. */
 final class MiBlurBridge {
-    private static final int SELF_BLUR_ENHANCE_FLAG = 0x200;
-
-    // Legacy self/content blur.
-    private static final Method SET_MI_SELF_BLUR;
-    private static final Method SET_PASS_TEXTURE_SCALE;
-    private static final Method SET_MI_SELF_BLUR_ENHANCE_FLAG;
-    private static final boolean LEGACY_AVAILABLE;
-
-    // Realtime pass-window/background blur used by the MiuiX dock.
     private static final Method SET_PASS_WINDOW_BLUR_ENABLED;
-    private static final Method GET_PASS_WINDOW_BLUR_ENABLED;
     private static final Method SET_MI_VIEW_BLUR_MODE;
     private static final Method SET_MI_BACKGROUND_BLUR_MODE;
     private static final Method SET_MI_BACKGROUND_BLUR_RADIUS;
@@ -26,29 +16,8 @@ final class MiBlurBridge {
     private static final Method CLEAR_MI_BACKGROUND_BLEND_COLOR;
     private static final boolean PASS_BLUR_AVAILABLE;
 
-    static volatile boolean liquidGlassActive;
-
     static {
-        Method selfBlur = null;
-        Method textureScale = null;
-        Method enhanceFlag = null;
-        boolean legacyAvailable = false;
-        try {
-            selfBlur = View.class.getMethod("setMiSelfBlur", int.class, ArrayList.class);
-            textureScale = View.class.getMethod("setPassTextureScale", float.class);
-            enhanceFlag = View.class.getMethod(
-                    "setMiSelfBlurEnhanceFlag", int.class, int.class);
-            legacyAvailable = true;
-        } catch (Throwable ignored) {
-            // Fail closed; shader fallback remains available on legacy docks.
-        }
-        SET_MI_SELF_BLUR = selfBlur;
-        SET_PASS_TEXTURE_SCALE = textureScale;
-        SET_MI_SELF_BLUR_ENHANCE_FLAG = enhanceFlag;
-        LEGACY_AVAILABLE = legacyAvailable;
-
         Method passEnabled = null;
-        Method passEnabledGetter = null;
         Method viewBlurMode = null;
         Method backgroundMode = null;
         Method backgroundRadius = null;
@@ -65,15 +34,9 @@ final class MiBlurBridge {
             clearBackgroundBlendColor = View.class.getMethod("clearMiBackgroundBlendColor");
             passAvailable = true;
         } catch (Throwable ignored) {
-            // Some older builds expose only self blur. MiuiX caller will fall back cleanly.
-        }
-        try {
-            passEnabledGetter = View.class.getMethod("getPassWindowBlurEnabled");
-        } catch (Throwable ignored) {
-            // Optional state read used for reversible vendor-material ownership handoff.
+            // Fail closed when compositor pass-window blur APIs are absent.
         }
         SET_PASS_WINDOW_BLUR_ENABLED = passEnabled;
-        GET_PASS_WINDOW_BLUR_ENABLED = passEnabledGetter;
         SET_MI_VIEW_BLUR_MODE = viewBlurMode;
         SET_MI_BACKGROUND_BLUR_MODE = backgroundMode;
         SET_MI_BACKGROUND_BLUR_RADIUS = backgroundRadius;
@@ -83,35 +46,6 @@ final class MiBlurBridge {
     }
 
     private MiBlurBridge() {}
-
-    static boolean isAvailable() {
-        return LEGACY_AVAILABLE;
-    }
-
-    static boolean isPassWindowBlurAvailable() {
-        return PASS_BLUR_AVAILABLE;
-    }
-
-    static boolean applyContentBlur(View view, int radiusPx, float textureScale) {
-        if (!LEGACY_AVAILABLE || view == null) return false;
-        int safeRadius = Math.max(0, Math.min(400, radiusPx));
-        float safeScale = Math.max(0.05f, Math.min(1f, textureScale));
-        try {
-            SET_MI_SELF_BLUR_ENHANCE_FLAG.invoke(
-                    view, SELF_BLUR_ENHANCE_FLAG, SELF_BLUR_ENHANCE_FLAG);
-            SET_MI_SELF_BLUR.invoke(view, safeRadius, null);
-            Object result = SET_PASS_TEXTURE_SCALE.invoke(view, safeScale);
-            if (result instanceof Boolean && !((Boolean) result)) {
-                clearContentBlur(view);
-                return false;
-            }
-            return true;
-        } catch (Throwable e) {
-            clearContentBlur(view);
-            MainHook.log("[DC] advanced material blur unavailable; shader fallback: " + e);
-            return false;
-        }
-    }
 
     /**
      * Restore only the compositor backdrop radius without replaying the vendor blur mode or
@@ -128,22 +62,6 @@ final class MiBlurBridge {
             // when one repair attempt fails.
             MainHook.log("[DC] pass window blur radius repair failed: " + e);
             return false;
-        }
-    }
-
-    /**
-     * Read only the compositor pass-window gate. HyperOS MiuiBlurUtils uses this exact hidden
-     * View API, so callers can pause and later restore vendor material without clearing its
-     * radius/blend/material configuration.
-     */
-    static Boolean getPassWindowBlurEnabled(View view) {
-        if (GET_PASS_WINDOW_BLUR_ENABLED == null || view == null) return null;
-        try {
-            Object result = GET_PASS_WINDOW_BLUR_ENABLED.invoke(view);
-            return result instanceof Boolean ? (Boolean) result : null;
-        } catch (Throwable error) {
-            MainHook.log("[DC] pass window blur state read failed: " + error);
-            return null;
         }
     }
 
@@ -208,22 +126,5 @@ final class MiBlurBridge {
         try {
             CLEAR_MI_BACKGROUND_BLEND_COLOR.invoke(view);
         } catch (Throwable ignored) {}
-    }
-
-    /** Symmetric cleanup: clear both legacy self blur and MiuiX pass-window blur. */
-    static void clearContentBlur(View view) {
-        if (view == null) return;
-        if (LEGACY_AVAILABLE) {
-            try {
-                SET_MI_SELF_BLUR.invoke(view, 0, null);
-            } catch (Throwable ignored) {}
-            try {
-                SET_MI_SELF_BLUR_ENHANCE_FLAG.invoke(view, 0, SELF_BLUR_ENHANCE_FLAG);
-            } catch (Throwable ignored) {}
-            try {
-                SET_PASS_TEXTURE_SCALE.invoke(view, 1f);
-            } catch (Throwable ignored) {}
-        }
-        clearPassWindowBlur(view);
     }
 }

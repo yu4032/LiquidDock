@@ -242,13 +242,6 @@ internal val gridSpecs = listOf(
     IntSpec(ConfigSchema.Grid.LANDSCAPE_INDICATOR_Y, "横屏指示器 Y"),
     IntSpec(ConfigSchema.Grid.PORTRAIT_INDICATOR_Y, "竖屏指示器 Y"),
 )
-internal val splitGridSpecs = listOf(
-    IntSpec(
-        ConfigSchema.Grid.SPLIT_HORIZONTAL_OFFSET,
-        "分屏水平偏移",
-        summary = "0 保留系统分屏对齐；正值向右、负值向左；重启桌面后生效",
-    ),
-)
 internal val dockSpecs = listOf(
     IntSpec(ConfigSchema.Dock.HEIGHT_OFFSET, "高度偏移", summary = "重启桌面生效"),
     IntSpec(ConfigSchema.Dock.WIDTH_OFFSET, "宽度偏移", summary = "重启桌面生效"),
@@ -374,7 +367,6 @@ internal val os4IconSizeOffsetSpec = iconSizeOffsetSpec.copy(
     summary = "仅调整图标玻璃背景；正值以图标中心向四边扩展，负值收缩。不适用于未通过桌面渲染校验的版本或图标场景，设置仍保留；重启桌面生效。",
 )
 internal val iconCornerRadiusSpec = IntSpec(ConfigSchema.Glass.ICON_CORNER_RADIUS, "图标圆角", "dp", summary = "重启桌面生效")
-internal val widgetSizeOffsetSpec = IntSpec(ConfigSchema.Glass.WIDGET_SIZE_OFFSET, "小部件尺寸偏移", "dp/边")
 internal val widget2x2BgOffsetXSpec = IntSpec(ConfigSchema.Glass.WIDGET_2X2_BG_OFFSET_X, "1×1 小组件背景水平偏移", "dp/边", summary = "正值向左右扩展玻璃背景，负值向内收缩")
 internal val widget2x2BgOffsetYSpec = IntSpec(ConfigSchema.Glass.WIDGET_2X2_BG_OFFSET_Y, "1×1 小组件背景垂直偏移", "dp/边", summary = "正值向上下扩展玻璃背景，负值向内收缩")
 internal val widget4x2BgOffsetXSpec = IntSpec(ConfigSchema.Glass.WIDGET_4X2_BG_OFFSET_X, "2×1 小组件背景水平偏移", "dp/边", summary = "正值向左右扩展玻璃背景，负值向内收缩")
@@ -382,9 +374,7 @@ internal val widget4x2BgOffsetYSpec = IntSpec(ConfigSchema.Glass.WIDGET_4X2_BG_O
 internal val widget4x4BgOffsetXSpec = IntSpec(ConfigSchema.Glass.WIDGET_4X4_BG_OFFSET_X, "2×2 小组件背景水平偏移", "dp/边", summary = "正值向左右扩展玻璃背景，负值向内收缩")
 internal val widget4x4BgOffsetYSpec = IntSpec(ConfigSchema.Glass.WIDGET_4X4_BG_OFFSET_Y, "2×2 小组件背景垂直偏移", "dp/边", summary = "正值向上下扩展玻璃背景，负值向内收缩")
 internal val widgetCornerRadiusSpec = IntSpec(ConfigSchema.Glass.WIDGET_CORNER_RADIUS, "小部件圆角", "dp")
-internal val smallFolderSizeOffsetSpec = IntSpec(ConfigSchema.Glass.SMALL_FOLDER_SIZE_OFFSET, "小文件夹尺寸偏移", "dp/边")
 internal val smallFolderCornerRadiusSpec = IntSpec(ConfigSchema.Glass.SMALL_FOLDER_CORNER_RADIUS, "小文件夹圆角", "dp")
-internal val largeFolderSizeOffsetSpec = IntSpec(ConfigSchema.Glass.LARGE_FOLDER_SIZE_OFFSET, "大文件夹尺寸偏移", "dp/边")
 internal val largeFolder2x1BgOffsetXSpec = IntSpec(ConfigSchema.Glass.LARGE_FOLDER_2X1_BG_OFFSET_X, "2×1 大文件夹背景水平偏移", "dp/边", summary = "仅在开启「大文件夹对齐图标尺寸」时生效；正值向左右扩展，负值向内收缩")
 internal val largeFolder2x1BgOffsetYSpec = IntSpec(ConfigSchema.Glass.LARGE_FOLDER_2X1_BG_OFFSET_Y, "2×1 大文件夹背景垂直偏移", "dp/边", summary = "仅在开启「大文件夹对齐图标尺寸」时生效；正值向上下扩展，负值向内收缩")
 internal val largeFolder2x2BgOffsetXSpec = IntSpec(ConfigSchema.Glass.LARGE_FOLDER_2X2_BG_OFFSET_X, "2×2 大文件夹背景水平偏移", "dp/边", summary = "仅在开启「大文件夹对齐图标尺寸」时生效；正值向左右扩展，负值向内收缩")
@@ -395,38 +385,6 @@ internal val largeFolder4x2BgOffsetXSpec = IntSpec(ConfigSchema.Glass.LARGE_FOLD
 internal val largeFolder4x2BgOffsetYSpec = IntSpec(ConfigSchema.Glass.LARGE_FOLDER_4X2_BG_OFFSET_Y, "4×2 大文件夹背景垂直偏移", "dp/边", summary = "仅在开启「大文件夹对齐图标尺寸」时生效；正值向上下扩展，负值向内收缩")
 internal val largeFolderCornerRadiusSpec = IntSpec(ConfigSchema.Glass.LARGE_FOLDER_CORNER_RADIUS, "2×2 及以上大文件夹圆角", "dp")
 internal val largeFolder2x1CornerRadiusSpec = IntSpec(ConfigSchema.Glass.LARGE_FOLDER_2X1_CORNER_RADIUS, "2×1 / 1×2 大文件夹圆角", "dp", summary = "0 dp 时跟随 2×2 及以上大文件夹圆角")
-internal val openFolderBlurSpec = IntSpec(ConfigSchema.Glass.OPEN_FOLDER_BLUR, "展开文件夹 · 模糊", "px", summary = "只影响打开文件夹时冻结画面的模糊")
-internal val openFolderNativeBlurSpec = IntSpec(ConfigSchema.Glass.OPEN_FOLDER_NATIVE_BLUR_PERCENT, "展开文件夹 · 外部原生模糊", "%", summary = "调整文件夹外壁纸的系统模糊，独立于玻璃内模糊；下次打开文件夹或多任务返回时生效")
-internal val openFolderIorSpec = IntSpec(ConfigSchema.Glass.OPEN_FOLDER_IOR, "展开文件夹 · 折射率", "×100", summary = "100 = 1.00（不折射），155 = 1.55")
-internal val openFolderThicknessSpec = IntSpec(ConfigSchema.Glass.OPEN_FOLDER_THICKNESS, "展开文件夹 · 玻璃厚度", "dp")
-internal val openFolderTintSpec = IntSpec(ConfigSchema.Glass.OPEN_FOLDER_TINT_ALPHA, "展开文件夹 · 染色强度", "", summary = "改变背景色调，通常保留纹理；颜色继承全局")
-internal val openFolderBaseColorRedSpec = IntSpec(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_RED,
-    "展开文件夹 · 底色红", "", summary = "−1 继承全局；设置纯色底色的红色分量")
-internal val openFolderBaseColorGreenSpec = IntSpec(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_GREEN,
-    "展开文件夹 · 底色绿", "", summary = "−1 继承全局；设置纯色底色的绿色分量")
-internal val openFolderBaseColorBlueSpec = IntSpec(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_BLUE,
-    "展开文件夹 · 底色蓝", "", summary = "−1 继承全局；设置纯色底色的蓝色分量")
-internal val openFolderBaseColorAlphaSpec = IntSpec(ConfigSchema.Glass.OPEN_FOLDER_BASE_COLOR_ALPHA,
-    "展开文件夹 · 底色透明度", "", summary = "−1 继承全局；0 不覆盖，255 完全覆盖背景")
-internal val largeFolderPreviewIconScaleSpec = IntSpec(
-    ConfigSchema.Glass.LARGE_FOLDER_PREVIEW_ICON_PERCENT,
-    "2×2 文件夹内图标大小",
-    "%",
-    summary = "调整真实 2×2 四宫格和九宫格的内部图标比例；100% 为原生效果，不改变文件夹占位和背景",
-)
-internal val passBlurCaptureScaleSpec = IntSpec(
-    ConfigSchema.Glass.PASSBLUR_CAPTURE_SCALE,
-    "工作区背景采样分辨率",
-    "%",
-    summary = "降低工作区 PassBlur 背景纹理分辨率以节省采样与模糊开销；边缘折射、轮廓和高光始终以原生分辨率绘制。Dock 不受影响；配置实时生效",
-)
-internal val passBlurRenderFpsSpec = IntSpec(
-    ConfigSchema.Glass.PASSBLUR_RENDER_FPS,
-    "玻璃实时渲染刷新率上限（0 = Auto）",
-    "fps",
-    summary = "限制除 Dock 外实时玻璃的最高刷新率；0 = 自动跟随可用源帧。已加载的工作区、Launcher 玻璃及独立应用玻璃实时生效；首次加载缺失的 Hook 时才需重启对应作用域",
-    dynamicMax = DisplayRefreshRatePolicy::maxSupportedRefreshRateHz,
-)
 internal val liquidSpecs = listOf(
     IntSpec(ConfigSchema.Glass.BLUR, "玻璃模糊", "px"),
     IntSpec(ConfigSchema.Glass.THICKNESS, "玻璃厚度"),
@@ -490,11 +448,6 @@ internal val scopedOpticalDescriptors: List<ScopedOpticalDescriptor> by lazy {
     }
 }
 
-internal val launcherHighlightSpecs = listOf(
-    HighlightToggleSpec(ConfigSchema.LauncherHighlight.SKY_HAZE, ConfigSchema.LauncherHighlight.LARGE_SKY_HAZE, R.string.highlight_sky_haze, R.string.highlight_sky_haze_summary),
-    HighlightToggleSpec(ConfigSchema.LauncherHighlight.CAUSTICS, ConfigSchema.LauncherHighlight.LARGE_CAUSTICS, R.string.highlight_caustics, R.string.highlight_caustics_summary),
-    HighlightToggleSpec(ConfigSchema.LauncherHighlight.PRESS_GLOW, ConfigSchema.LauncherHighlight.LARGE_PRESS_GLOW, R.string.highlight_press_glow, R.string.highlight_press_glow_summary),
-)
 internal fun liquidSpecsFor(vararg configs: ConfigKey<Int>): List<IntSpec> {
     val keys = configs.mapTo(hashSetOf()) { it.name() }
     return liquidSpecs.filter { it.key in keys }
@@ -843,54 +796,6 @@ internal val softGlassGroups: List<LiquidSpecGroup> by lazy {
 
 
 // Animation-page option values, reset summaries and configuration identities.
-internal val animationWorkspaceVisibilitySpec = IntSpec(
-    ConfigSchema.Animation.WORKSPACE_VISIBILITY,
-    "工作区玻璃显隐",
-    "ms",
-    summary = "工作区玻璃淡入淡出时长；已加载的桌面 Hook 即时生效",
-)
-internal val animationAppReturnGlassFadeStartSpec = IntSpec(
-    ConfigSchema.Animation.APP_RETURN_GLASS_FADE_START_BEFORE_END,
-    "退出应用 · 渐显开始提前量",
-    "ms",
-    summary = "控制原生返回动画结束前多久开始渐显；0 = 动画结束时开始，已加载的桌面 Hook 即时生效",
-)
-internal val animationAppReturnGlassFadeDurationSpec = IntSpec(
-    ConfigSchema.Animation.APP_RETURN_GLASS_FADE_DURATION,
-    "退出应用 · 渐显持续时间",
-    "ms",
-    summary = "控制玻璃从开始渐显到完全显示的时长；0 = 到达开始时机后立即显示，已加载的桌面 Hook 即时生效",
-)
-internal val animationUnlockGlassFadeSpec = IntSpec(
-    ConfigSchema.Animation.UNLOCK_GLASS_FADE,
-    "解锁时工作区玻璃渐显",
-    "ms",
-    summary = "跟随 Launcher 原生解锁飞入动画末尾渐显；0 = 立即显示，修改后下次解锁生效",
-)
-internal val animationDockResizeSpec = IntSpec(
-    ConfigSchema.Animation.DOCK_RESIZE,
-    "Dock 尺寸变化",
-    "ms",
-    summary = "LiquidDock4 顺滑尺寸动画的时长；需关闭系统 Dock 尺寸过渡并开启 LiquidDock4 顺滑尺寸动画；重启桌面后生效",
-)
-internal val animationPressInSpec = IntSpec(
-    ConfigSchema.Animation.PRESS_IN,
-    "按压进入",
-    "ms",
-    summary = "LiquidDock4 玻璃按下反馈速度；已加载的桌面 Hook 即时生效",
-)
-internal val animationPressOutSpec = IntSpec(
-    ConfigSchema.Animation.PRESS_OUT,
-    "按压释放",
-    "ms",
-    summary = "LiquidDock4 玻璃松手恢复速度；已加载的桌面 Hook 即时生效",
-)
-internal val animationShortcutDismissSpec = IntSpec(
-    ConfigSchema.Animation.SHORTCUT_POPUP_DISMISS_FADE,
-    "快捷菜单退出渐隐",
-    "ms",
-    summary = "桌面快捷菜单关闭时 LiquidDock4 玻璃的快速淡出；已加载的桌面 Hook 即时生效",
-)
 internal val animationSecurityCenterExitSpec = IntSpec(
     ConfigSchema.Animation.SECURITY_CENTER_EXIT_FADE,
     "安全中心退出渐隐",

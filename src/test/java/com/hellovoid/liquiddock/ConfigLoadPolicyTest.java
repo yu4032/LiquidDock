@@ -11,19 +11,18 @@ import static org.junit.Assert.assertTrue;
 
 public class ConfigLoadPolicyTest {
     @Test
-    public void removedGridKeyDoesNotEnableCurrentGrid() {
+    public void removedLegacyKeyDoesNotAlterActiveConfig() {
         Map<String, Object> old = new HashMap<>();
         old.put("home_grid_8x4", true);
-        old.put("dock_divider_width_dp", 10);
+        old.put("liquiddock_enabled", false);
         LiquidDockConfig config = LiquidDockConfig.from(new ConfigReader(old));
-        assertFalse(config.grid.enabled);
-        assertFalse(config.divider.enabled);
+        assertFalse(config.enabled);
 
-        old.put("grid_enabled", true);
-        old.put("dock_divider_enabled", true);
+        old.put("liquiddock_enabled", true);
+        old.put("liquid_glass", true);
         config = LiquidDockConfig.from(new ConfigReader(old));
-        assertTrue(config.grid.enabled);
-        assertTrue(config.divider.enabled);
+        assertTrue(config.enabled);
+        assertTrue(config.glass.enabled);
     }
 
     @Test

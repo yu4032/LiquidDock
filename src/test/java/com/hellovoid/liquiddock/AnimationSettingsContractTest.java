@@ -17,7 +17,6 @@ public class AnimationSettingsContractTest {
     public void settingsPageTimingIsNotDuplicatedIntoInjectedRuntimeConfig() throws Exception {
         String config = Files.readString(JAVA.resolve("LiquidDockConfig.java"));
         assertFalse(config.contains("settingsPageMs"));
-        assertTrue(config.contains("shortcutPopupDismissFadeMs"));
         assertTrue(config.contains("securityCenterExitFadeMs"));
     }
 

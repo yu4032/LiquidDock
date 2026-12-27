@@ -101,10 +101,8 @@ class ComposeSettingsActivity : SettingsActivity() {
                 preferences.registerOnSharedPreferenceChangeListener(listener)
                 onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
             }
-            val availability = remember { SettingsAvailability.detect(this) }
             CompositionLocalProvider(
                 LocalSettingsPreferenceRevisions provides revisions,
-                LocalSettingsAvailability provides availability,
             ) {
                 SettingsUiColorTheme(controller = controller, palette = palette) {
                     LiquidDockSettings(
@@ -147,17 +145,15 @@ private fun LiquidDockSettings(
             ),
         )
     }
-    val availability = LocalSettingsAvailability.current
-    val hookStatus = rememberOs4HookStatus(availability.isOs4Launcher())
+    val hookStatus = rememberOs4HookStatus()
     val layoutDirection = LocalLayoutDirection.current
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var navigationStack by rememberSaveable { mutableStateOf(ArrayList<String>()) }
-    // Saved navigation from another Launcher build must never expose unsupported controls.
-    val visiblePage = if (availability.allows(page)) page else Page.Home
+    val visiblePage = page.takeIf(PhoneSettingsPolicy::allows) ?: Page.Home
     val root = isRootPage(visiblePage)
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    val declaredPages = remember(activity) { declaredSettingsPages(activity::getString) }
+    val declaredPages = remember(activity) { declaredSettingsPages(activity::getString).mapValues { (_, meta) -> PhoneSettingsPolicy.visibleMeta(meta) } }
     val searchCatalog = remember(activity) { settingsSearchCatalog(activity::getString, declaredPages) }
     var searchFocusKey by rememberSaveable { mutableStateOf<String?>(null) }
     var searchFocusPage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -193,7 +189,7 @@ private fun LiquidDockSettings(
 
     fun navigateTo(target: Page) {
         searchFocusKey = null
-        if (!availability.allows(target) || target == visiblePage) return
+        if (!PhoneSettingsPolicy.allows(target) || target == visiblePage) return
         navigationStack = ArrayList(navigationStack).apply { add(visiblePage.name) }
         page = target
     }
@@ -201,7 +197,7 @@ private fun LiquidDockSettings(
     fun navigateBack() {
         searchFocusKey = null
         val index = navigationStack.indexOfLast { name ->
-            runCatching { availability.allows(Page.valueOf(name)) }.getOrDefault(false)
+            runCatching { PhoneSettingsPolicy.allows(Page.valueOf(name)) }.getOrDefault(false)
         }
         val previous = if (index >= 0) Page.valueOf(navigationStack[index]) else Page.Home
         navigationStack = ArrayList(navigationStack.take(index.coerceAtLeast(0)))
@@ -209,7 +205,6 @@ private fun LiquidDockSettings(
     }
 
     fun selectRoot(target: Page) {
-        if (!availability.allows(target)) return
         searchFocusKey = null
         navigationStack = arrayListOf()
         page = target
@@ -381,7 +376,6 @@ private fun LiquidDockSettings(
                     target,
                     prefs,
                     hookStatus,
-                    availability.isOs4Launcher(),
                 )
                 val renderTargetPage: @Composable (PaddingValues) -> Unit = { padding ->
                 if (meta != null) DeclaredSettingsPage(
@@ -606,7 +600,6 @@ private fun HomePage(
     open: (Page) -> Unit,
     onRestartLauncher: () -> Unit,
 ) {
-    val availability = LocalSettingsAvailability.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -651,13 +644,13 @@ private fun HomePage(
                         "workstation" -> Page.Workstation
                         else -> null
                     }
-                    if (target != null && availability.allows(target)) open(target)
+                    if (target != null && PhoneSettingsPolicy.allows(target)) open(target)
                 },
                 modifier = Modifier.padding(horizontal = 14.dp),
             )
         }
         item { ModernSectionLabel("快捷入口") }
-        overviewEntries.filter { availability.allows(it.page) }.forEach { entry ->
+        overviewEntries.filter { PhoneSettingsPolicy.allows(it.page) }.forEach { entry ->
             item {
                 ModernFeatureCard(
                     title = stringResource(entry.titleRes),
@@ -698,7 +691,6 @@ internal fun HubPage(
     entries: List<HubEntry>,
     open: (Page) -> Unit,
 ) {
-    val availability = LocalSettingsAvailability.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -708,7 +700,7 @@ internal fun HubPage(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item { PageHeader("", summary) }
-        entries.filter { availability.allows(it.page) }.forEach { entry ->
+        entries.filter { PhoneSettingsPolicy.allows(it.page) }.forEach { entry ->
             item {
                 ModernFeatureCard(
                     title = stringResource(entry.titleRes),

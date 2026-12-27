@@ -384,14 +384,12 @@ internal fun ModernFeatureCard(
     summary: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    page: Page? = null,
+    @Suppress("UNUSED_PARAMETER") page: Page? = null,
 ) {
-    val state = page?.let(LocalSettingsAvailability.current::status) ?: PagePortState.READY
-    val available = state != PagePortState.UNAVAILABLE
     val onSurface = MiuixTheme.colorScheme.onSurface
     ModernSurface(
-        modifier = modifier.alpha(if (available) 1f else 0.42f),
-        onClick = if (available) onClick else null,
+        modifier = modifier,
+        onClick = onClick,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -407,10 +405,7 @@ internal fun ModernFeatureCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = when (state) {
-                        PagePortState.READY, PagePortState.TESTING -> summary
-                        PagePortState.UNAVAILABLE -> "尚未移植 · HyperOS 4"
-                    },
+                    text = summary,
                     modifier = Modifier.padding(top = 5.dp),
                     fontSize = 12.sp,
                     color = onSurface.copy(alpha = 0.62f),
@@ -545,18 +540,13 @@ internal fun ArrowPreference(
     summary: String? = null,
     enabled: Boolean = true,
     insideMargin: PaddingValues = ModernPreferenceMargin,
-    targetPage: Page? = null,
+    @Suppress("UNUSED_PARAMETER") targetPage: Page? = null,
     onClick: () -> Unit,
 ) {
-    val state = targetPage?.let(LocalSettingsAvailability.current::status) ?: PagePortState.READY
-    val effectiveEnabled = enabled && state != PagePortState.UNAVAILABLE
     BasicComponent(
         title = title,
-        summary = when (state) {
-            PagePortState.READY, PagePortState.TESTING -> summary
-            PagePortState.UNAVAILABLE -> "尚未移植 · HyperOS 4"
-        },
-        enabled = effectiveEnabled,
+        summary = summary,
+        enabled = enabled,
         insideMargin = insideMargin,
         endActions = {
             Icon(
@@ -566,7 +556,7 @@ internal fun ArrowPreference(
                 modifier = Modifier.size(width = 10.dp, height = 16.dp),
             )
         },
-        onClick = { if (effectiveEnabled) onClick() },
+        onClick = { if (enabled) onClick() },
     )
 }
 
