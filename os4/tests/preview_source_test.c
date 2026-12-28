@@ -129,6 +129,33 @@ static void test_icon_background_owner(void){
 /* Stock DebugCreator attaches to the actual current BackdropFilter render
  * object, not its recipe or a retained native address. A current matching
  * creator can be reused without another Dart allocation. */
+static void test_small_folder_witness(void){
+    memset(mem,0,sizeof mem);
+    const struct ld_preview_heap h={BASE,OBJ(32),rd,7,0xf,0x1f,0x27};
+    uintptr_t glass=OBJ(100),gw=OBJ(200),parent_el=OBJ(300),state=OBJ(400),
+        parent=OBJ(500),ctrl=OBJ(700),model=OBJ(1000);
+    cid(gw,0x2486);cid(state,0x1f54);
+    ref(glass+0x17,gw);ref(glass+7,parent_el);
+    ref(parent_el+0x3f,state);ref(parent_el+0x17,parent);
+    ref(state+0xf,parent_el);ref(state+0xb,parent);
+    ref(parent+0x13,ctrl);w64(parent+0xb,42);
+    ref(ctrl+0x83,model);w64(model+7,42);w64(model+0x1f,1);w64(model+0x27,1);
+    assert(ld_small_folder_bg_witness(&h,glass));
+    struct ld_icon_bg_probe probe={0};probe.small_folder=1;
+    assert(ld_icon_bg_probe_scope(&probe)==3);
+    /* Large folders (2x2, 2x1, 1x2) must never match small folder witness. */
+    w64(model+0x1f,2);w64(model+0x27,2);assert(!ld_small_folder_bg_witness(&h,glass));
+    w64(model+0x1f,2);w64(model+0x27,1);assert(!ld_small_folder_bg_witness(&h,glass));
+    w64(model+0x1f,1);w64(model+0x27,2);assert(!ld_small_folder_bg_witness(&h,glass));
+    w64(model+0x1f,1);w64(model+0x27,1);assert(ld_small_folder_bg_witness(&h,glass));
+    /* Mismatched widget id, wrong state/widget cid, or broken back-pointer. */
+    w64(parent+0xb,43);assert(!ld_small_folder_bg_witness(&h,glass));w64(parent+0xb,42);
+    cid(state,0x1f55);assert(!ld_small_folder_bg_witness(&h,glass));cid(state,0x1f54);
+    cid(gw,0x2485);assert(!ld_small_folder_bg_witness(&h,glass));cid(gw,0x2486);
+    ref(state+0xf,glass);assert(!ld_small_folder_bg_witness(&h,glass));ref(state+0xf,parent_el);
+    assert(ld_small_folder_bg_witness(&h,glass));
+}
+
 static void test_direct_creator(void){
     memset(mem,0,sizeof mem);
     const struct ld_preview_heap h={BASE,OBJ(32),rd,7,0xf,0x1f,0x27};
@@ -228,5 +255,6 @@ int main(void){
     test_shape(3,2,169.739,169.689,2,2);
     test_shape(2,3,169.739,58.02,2,1);
     test_shape(2,1,58.02,169.739,1,2);
+    test_small_folder_witness();
     return 0;
 }

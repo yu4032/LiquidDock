@@ -32,7 +32,7 @@ static inline uintptr_t ld_icon_bg_creator_element(const struct ld_preview_heap 
 }
 enum ld_icon_bg_stage {LD_ICON_BG_STATE=1,LD_ICON_BG_DIRECT_NOT_VERIFIED,LD_ICON_BG_BUILDER,LD_ICON_BG_CLIP,
     LD_ICON_BG_ANCESTORS,LD_ICON_BG_STACK,LD_ICON_BG_OK};
-struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];uintptr_t branch_element;int allapps,drawer;};
+struct ld_icon_bg_probe {unsigned stage,direct,n,cid[12];uintptr_t branch_element;int allapps,drawer,small_folder;};
 static inline int ld_icon_bg_patch_words_ok(int installed,const uint32_t a[9],const uint32_t b[9]){
     /* Attested 1383 registered 9-word replacement of each original Obx
      * allocation. Direct buildFolderGlass@147eb40 then branch to ClipRRect. */
@@ -152,7 +152,28 @@ static inline int ld_icon_bg_drawer_witness(const struct ld_preview_heap *h,uint
     }
     return 0;
 }
+/* Exact 1383 1x1 small folder witness: HyperMaterialWidget (0x2486) whose
+ * direct parent Element has _FolderBackgroundState (0x1f54), matching
+ * widget/element back-pointers, and controller.model with span 1x1 and
+ * matching widget id. Never matches large folders (sx != 1 || sy != 1). */
+static inline int ld_small_folder_bg_witness(const struct ld_preview_heap *h,uintptr_t glass_el){
+    if(!h||!glass_el||!h->id_off||!h->sx_off||!h->sy_off)return 0;
+    uintptr_t gw=ld_preview_source_ref(h,glass_el,0x17);
+    if(ld_preview_source_cid(h,gw)!=0x2486u)return 0;
+    uintptr_t parent_el=ld_preview_source_ref(h,glass_el,7);
+    uintptr_t state=ld_preview_source_ref(h,parent_el,0x3f);
+    if(ld_preview_source_cid(h,state)!=0x1f54u||ld_preview_source_ref(h,state,0xf)!=parent_el)return 0;
+    uintptr_t parent=ld_preview_source_ref(h,parent_el,0x17);
+    if(!parent||parent!=ld_preview_source_ref(h,state,0xb))return 0;
+    uintptr_t ctrl=ld_preview_source_ref(h,parent,0x13);
+    uintptr_t model=ld_preview_source_ref(h,ctrl,0x83);
+    int64_t id=-1,wid=-1,sx=-1,sy=-1;
+    if(!model||!h->read(model+h->id_off,&id,sizeof id)||id<=0||
+       !h->read(model+h->sx_off,&sx,sizeof sx)||!h->read(model+h->sy_off,&sy,sizeof sy)||
+       sx!=1||sy!=1||!h->read(parent+0xb,&wid,sizeof wid)||wid!=id)return 0;
+    return 1;
+}
 static inline int ld_icon_bg_probe_scope(const struct ld_icon_bg_probe *p){
-    return p->allapps?1:p->drawer?2:0;
+    return p->small_folder?3:p->allapps?1:p->drawer?2:0;
 }
 #endif

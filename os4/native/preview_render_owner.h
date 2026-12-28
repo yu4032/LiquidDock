@@ -26,19 +26,20 @@ static const struct {uintptr_t va;size_t n;unsigned char sha[32];} ld_icon_stack
     {0x1e66898u,12u,{0xb3,0x13,0x30,0xc9,0x40,0xda,0xec,0xa5,0x34,0x16,0x5d,0x13,0xb2,0x3c,0xe2,0x86,0x7f,0xe0,0x6e,0x2e,0x1e,0xfa,0x8e,0xe9,0xfc,0xe7,0xa1,0x73,0xbc,0x7d,0xcc,0xc6}},
 };
 
+static int g_small_folder_owner_ready;
 static inline int ld_icon_bg_enabled(void){return g_icon_bg_entry&&g_home_options.glass_enabled&&g_home_options.glass_icons;}
+static inline int ld_small_folder_bg_enabled(void){
+    return __atomic_load_n(&g_small_folder_owner_ready,__ATOMIC_ACQUIRE)&&
+           g_home_options.glass_enabled&&
+           g_ld_off.item_id&&g_ld_off.item_span_x&&g_ld_off.item_span_y;
+}
+static inline int ld_icon_or_small_folder_bg_enabled(void){
+    return ld_icon_bg_enabled()||ld_small_folder_bg_enabled();
+}
 static void ld_icon_bg_attest(const ld_lib_info *lib){
     static int attempted;
-    if(attempted||!g_home_options.glass_enabled||!g_home_options.glass_icons)return;
+    if(attempted||!g_home_options.glass_enabled)return;
     attempted=1;
-    for(size_t i=0;i<sizeof(ld_icon_bg_sig)/sizeof(ld_icon_bg_sig[0]);i++)
-        if(!ld_preview_diag_body(lib,ld_icon_bg_sig[i].va,ld_icon_bg_sig[i].n,ld_icon_bg_sig[i].sha,NULL)){
-            ld_blog("icon exterior owner disabled: mismatch +%lx",(unsigned long)ld_icon_bg_sig[i].va);return;
-        }
-    if(!ld_vaddr_to_runtime(lib,0x1ae26acu,&g_icon_bg_outer_entry)||
-       !ld_vaddr_to_runtime(lib,0x1ae22c0u,&g_icon_bg_patch_a)||
-       !ld_vaddr_to_runtime(lib,0x17edaacu,&g_icon_bg_patch_b)||
-       !ld_vaddr_to_runtime(lib,0x17edb08u,&g_icon_bg_entry))return;
     /* Reference only narrows optional owner search scheduling. Attest it
      * independently of the large-folder paging feature, if not already set. */
     if(!g_preview_reference_ok){
@@ -53,6 +54,15 @@ static void ld_icon_bg_attest(const ld_lib_info *lib){
         if(!ld_preview_diag_body(lib,ld_icon_bg_creator_sig[i].va,ld_icon_bg_creator_sig[i].n,ld_icon_bg_creator_sig[i].sha,NULL)){
             g_icon_bg_creator_ready=0;break;
         }
+    if(!g_home_options.glass_icons)return;
+    for(size_t i=0;i<sizeof(ld_icon_bg_sig)/sizeof(ld_icon_bg_sig[0]);i++)
+        if(!ld_preview_diag_body(lib,ld_icon_bg_sig[i].va,ld_icon_bg_sig[i].n,ld_icon_bg_sig[i].sha,NULL)){
+            ld_blog("icon exterior owner disabled: mismatch +%lx",(unsigned long)ld_icon_bg_sig[i].va);return;
+        }
+    if(!ld_vaddr_to_runtime(lib,0x1ae26acu,&g_icon_bg_outer_entry)||
+       !ld_vaddr_to_runtime(lib,0x1ae22c0u,&g_icon_bg_patch_a)||
+       !ld_vaddr_to_runtime(lib,0x17edaacu,&g_icon_bg_patch_b)||
+       !ld_vaddr_to_runtime(lib,0x17edb08u,&g_icon_bg_entry))return;
     int allapps_ok=1;
     for(size_t i=0;i<sizeof ld_icon_bg_allapps_sig/sizeof ld_icon_bg_allapps_sig[0];i++)
         if(!ld_preview_diag_body(lib,ld_icon_bg_allapps_sig[i].va,ld_icon_bg_allapps_sig[i].n,ld_icon_bg_allapps_sig[i].sha,NULL)){allapps_ok=0;break;}
@@ -91,7 +101,7 @@ __attribute__((used)) static void ld_icon_bg_route_creator(struct ld_dart_contex
     /* Both workspace pages and the ordinary drawer lazily materialize the
      * same Flutter BackdropFilter. The creator ABI is not mode-dependent. */
     if(!__atomic_load_n(&g_icon_bg_direct_creator_ready,__ATOMIC_ACQUIRE)||
-       !ld_icon_bg_enabled()||
+       !ld_icon_or_small_folder_bg_enabled()||
        (c->x[30]!=g_icon_bg_creator_mount_lr&&c->x[30]!=g_icon_bg_creator_update_lr))return;
     const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
     if(ld_icon_bg_creator_needs_stock(&h,c->x[1])||
@@ -130,7 +140,7 @@ __attribute__((naked,used)) static void repl_icon_bg_creator(void){
 }
 static void ld_icon_bg_direct_creator_install(const struct native_api *api,const ld_lib_info *lib){
     static int attempted;
-    if(attempted||!g_icon_bg_creator_ready||!ld_icon_bg_enabled())return;
+    if(attempted||!g_icon_bg_creator_ready||!ld_icon_or_small_folder_bg_enabled())return;
     attempted=1;
     for(size_t i=0;i<sizeof ld_icon_bg_creator_route_sig/sizeof ld_icon_bg_creator_route_sig[0];i++)
         if(!ld_preview_diag_body(lib,ld_icon_bg_creator_route_sig[i].va,ld_icon_bg_creator_route_sig[i].n,ld_icon_bg_creator_route_sig[i].sha,NULL)){
@@ -166,23 +176,32 @@ static inline int ld_icon_bg_direct_verified(void){
     return ld_icon_bg_patch_words_ok(1,a,b);
 }
 static int ld_icon_bg_element_checked(const struct ld_dart_context *c,uintptr_t glass_el,struct ld_icon_bg_probe *p){
-    if(!ld_icon_bg_enabled()){memset(p,0,sizeof *p);return 0;}
-    const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
-    int ok=ld_icon_bg_witness_checked(&h,glass_el,g_icon_bg_entry,g_icon_bg_outer_entry,ld_icon_bg_direct_verified(),p);
-    if(ok&&__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&g_icon_bg_allapps_page_entry){
-        uintptr_t fn=0,entry=0;
-        if(ld_read_heap(c->x[27]+0x101248,&fn,8)&&(fn&1)&&
-           ld_read_heap(fn+7,&entry,8)&&entry==g_icon_bg_allapps_page_entry)
-            p->allapps=ld_icon_bg_allapps_witness(&h,p->branch_element,g_icon_bg_outer_entry,entry);
+    if(!ld_icon_or_small_folder_bg_enabled()){memset(p,0,sizeof *p);return 0;}
+    const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap,
+        .id_off=(unsigned)g_ld_off.item_id,.sx_off=(unsigned)g_ld_off.item_span_x,.sy_off=(unsigned)g_ld_off.item_span_y};
+    int ok=0;
+    if(ld_icon_bg_enabled()){
+        ok=ld_icon_bg_witness_checked(&h,glass_el,g_icon_bg_entry,g_icon_bg_outer_entry,ld_icon_bg_direct_verified(),p);
+        if(ok&&__atomic_load_n(&g_ws_is_laptop_mode,__ATOMIC_ACQUIRE)&&g_icon_bg_allapps_page_entry){
+            uintptr_t fn=0,entry=0;
+            if(ld_read_heap(c->x[27]+0x101248,&fn,8)&&(fn&1)&&
+               ld_read_heap(fn+7,&entry,8)&&entry==g_icon_bg_allapps_page_entry)
+                p->allapps=ld_icon_bg_allapps_witness(&h,p->branch_element,g_icon_bg_outer_entry,entry);
+        }
+        if(ok&&!p->allapps&&g_drawer_mask_builder_entry){
+            uintptr_t fn=0,entry=0;
+            /* The live function loaded by the stock category mask builder
+             * resolves to the independently attested closure entry. */
+            if(ld_read_heap(c->x[27]+0x109508,&fn,8)&&(fn&1)&&
+               ld_read_heap(fn+7,&entry,8)&&entry==g_drawer_mask_builder_entry)
+                p->drawer=ld_icon_bg_drawer_witness(&h,p->branch_element,g_icon_bg_outer_entry,
+                                                    entry,ld_drawer_mask_widget_witness);
+        }
+    }else{
+        memset(p,0,sizeof *p);
     }
-    if(ok&&!p->allapps&&g_drawer_mask_builder_entry){
-        uintptr_t fn=0,entry=0;
-        /* The live function loaded by the stock category mask builder
-         * resolves to the independently attested closure entry. */
-        if(ld_read_heap(c->x[27]+0x109508,&fn,8)&&(fn&1)&&
-           ld_read_heap(fn+7,&entry,8)&&entry==g_drawer_mask_builder_entry)
-            p->drawer=ld_icon_bg_drawer_witness(&h,p->branch_element,g_icon_bg_outer_entry,
-                                                entry,ld_drawer_mask_widget_witness);
+    if(!ok&&ld_small_folder_bg_enabled()&&ld_small_folder_bg_witness(&h,glass_el)){
+        p->small_folder=1;p->stage=LD_ICON_BG_OK;return 1;
     }
     return ok;
 }
@@ -196,7 +215,7 @@ static inline void ld_icon_bg_report(const char *path,int found,const struct ld_
 /* Current retained render element, not a retained Dart pointer. Native filter
  * may not yet exist on first build; lazy addToScene observer covers that case. */
 static void ld_icon_bg_retained(const struct ld_dart_context *c,uintptr_t element,uintptr_t glass_el){
-    if(!ld_icon_bg_enabled()||!__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE))return;
+    if(!ld_icon_or_small_folder_bg_enabled()||!__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE))return;
     uintptr_t render=ld_preview_diag_ref(c,element,0x3b),arg=0;
     if(ld_preview_diag_cid(render)!=0x17fau||!ld_read_heap(c->x[29]-0x18,&arg,8)||arg!=render)return;
     uintptr_t recipe=ld_preview_diag_ref(c,render,0x6f),native=ld_preview_diag_ref(c,recipe,0x143),carrier,field,holder,filter,vt,shared=0;
@@ -217,7 +236,7 @@ static void ld_icon_bg_retained(const struct ld_dart_context *c,uintptr_t elemen
 }
 __attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context *c) {
     if(c->x[30]!=g_owner_return ||
-        (!ld_icon_bg_enabled()&&!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
+        (!ld_icon_or_small_folder_bg_enabled()&&!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
          !__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))) return;
     const uintptr_t element=c->x[2], widget=c->x[1];
     if (ld_preview_diag_ref(c,element,0x17)!=widget) return;
@@ -269,7 +288,7 @@ __attribute__((used)) static void ld_preview_render_owner(struct ld_dart_context
 LD_DART_OBSERVER(repl_preview_render_owner,ld_preview_render_owner,g_orig_preview_render_owner)
 static void ld_preview_owner_install(const struct native_api *api, const ld_lib_info *lib) {
     ld_icon_bg_attest(lib);
-    if (g_owner_attempted || (!ld_icon_bg_enabled()&&!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
+    if (g_owner_attempted || (!ld_icon_bg_enabled()&&!g_home_options.glass_enabled&&!__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED) &&
          !__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))) return;
     g_owner_attempted=1;
     uintptr_t site=0,caller=0;
@@ -283,6 +302,8 @@ static void ld_preview_owner_install(const struct native_api *api, const ld_lib_
         !ld_hook_site_safe(site,"preview-owner-get-group") || !ld_pin_code_pages_soft(site,16)) return;
     g_owner_return=caller;
     int rc=api->hook((void*)site,(void*)repl_preview_render_owner,&g_orig_preview_render_owner);
+    if(rc==0 && g_orig_preview_render_owner!=NULL)
+        __atomic_store_n(&g_small_folder_owner_ready,1,__ATOMIC_RELEASE);
     LD_PREVIEW_RECORD("preview owner installed=%d; retained native filter only",rc==0 && g_orig_preview_render_owner!=NULL);
 }
 #endif
