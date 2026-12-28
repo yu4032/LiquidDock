@@ -138,4 +138,81 @@ static inline int ld_rf_render_candidate(struct ld_rf_render_guard *g) {
     return 1;
 }
 static inline void ld_rf_render_end(struct ld_rf_render_guard *g) {(void)g;}
+struct ld_rf_flying_draw {
+    float quad_alt[4]; /* {x, y, w, h} in logical display pixels */
+    float geo[2];      /* {w, h} in logical display pixels */
+    float R[16];       /* 4x4 pre-rotation matrix matching root->map */
+    float cr_px;       /* interpolated rounded-corner radius for ubo+0x18 */
+    uint64_t sc_lt;    /* packed physical LTRB scissor (left | top<<32) */
+    uint64_t sc_rb;    /* packed physical LTRB scissor (right | bottom<<32) */
+};
+static inline uint64_t ld_rf_pack_xy(int32_t x,int32_t y) {
+    return (uint32_t)x|((uint64_t)(uint32_t)y<<32);
+}
+static inline int ld_rf_compute_flying_draw(
+    const struct ld_rf_root_map *map,
+    double now_cx,double now_cy,double now_w,double now_h,
+    double end_w,double end_h,
+    float icon_off_px,float pad_px,float donor_cr_px,
+    int64_t pw,int64_t ph,
+    struct ld_rf_flying_draw *out) {
+    if(!map || !out || pw<=0 || ph<=0 || pw>32768 || ph>32768) return 0;
+    unsigned expect_pw=(map->quarter&1u)?map->height:map->width;
+    unsigned expect_ph=(map->quarter&1u)?map->width:map->height;
+    if((uint64_t)pw!=expect_pw || (uint64_t)ph!=expect_ph) return 0;
+    if(!isfinite(now_cx)||!isfinite(now_cy)||!isfinite(now_w)||!isfinite(now_h)||
+       !isfinite(end_w)||!isfinite(end_h)||!isfinite(icon_off_px)||
+       !isfinite(pad_px)||!isfinite(donor_cr_px)) return 0;
+    if(end_w<16.0 || end_h<16.0 || now_w<8.0 || now_h<8.0) return 0;
+    if(pad_px<0.0f) pad_px=0.0f;
+    if(donor_cr_px<0.0f) donor_cr_px=0.0f;
+    double sx=now_w/end_w, sy=now_h/end_h;
+    double bw=now_w+2.0*(double)icon_off_px*sx;
+    double bh=now_h+2.0*(double)icon_off_px*sy;
+    if(bw<8.0) bw=8.0; else if(bw>4096.0) bw=4096.0;
+    if(bh<8.0) bh=8.0; else if(bh>4096.0) bh=4096.0;
+    float body_w=(float)bw, body_h=(float)bh;
+    float quad_w=body_w+2.0f*pad_px, quad_h=body_h+2.0f*pad_px;
+    float quad_x=(float)now_cx-quad_w*0.5f;
+    float quad_y=(float)now_cy-quad_h*0.5f;
+    float scale_min=(float)(sx<sy?sx:sy);
+    if(scale_min<0.5f) scale_min=0.5f;
+    float body_min=body_w<body_h?body_w:body_h;
+    float cr_px=donor_cr_px*scale_min;
+    if(cr_px>body_min*0.5f) cr_px=body_min*0.5f;
+    float R[16]={0};
+    R[0]=map->a; R[1]=map->b;
+    R[4]=map->c; R[5]=map->d;
+    R[10]=1.0f;  R[15]=1.0f;
+    R[12]=map->tx; R[13]=map->ty;
+    float l=quad_x, t=quad_y, r=quad_x+quad_w, b=quad_y+quad_h;
+    float min_x=INFINITY, min_y=INFINITY, max_x=-INFINITY, max_y=-INFINITY;
+    for(unsigned i=0;i<4;i++) {
+        float x=(i&1u)?r:l, y=(i&2u)?b:t;
+        float px=R[0]*x+R[4]*y+R[12];
+        float py=R[1]*x+R[5]*y+R[13];
+        if(!isfinite(px)||!isfinite(py)) return 0;
+        if(px<min_x) min_x=px;
+        if(px>max_x) max_x=px;
+        if(py<min_y) min_y=py;
+        if(py>max_y) max_y=py;
+    }
+    int64_t sc_l=(int64_t)floorf(min_x);
+    int64_t sc_t=(int64_t)floorf(min_y);
+    int64_t sc_r=(int64_t)ceilf(max_x);
+    int64_t sc_b=(int64_t)ceilf(max_y);
+    if(sc_l<0) sc_l=0;
+    if(sc_t<0) sc_t=0;
+    if(sc_r>pw) sc_r=pw;
+    if(sc_b>ph) sc_b=ph;
+    if(sc_r<=sc_l || sc_b<=sc_t) return 0;
+    out->quad_alt[0]=quad_x; out->quad_alt[1]=quad_y;
+    out->quad_alt[2]=quad_w; out->quad_alt[3]=quad_h;
+    out->geo[0]=quad_w; out->geo[1]=quad_h;
+    memcpy(out->R,R,sizeof R);
+    out->cr_px=cr_px;
+    out->sc_lt=ld_rf_pack_xy((int32_t)sc_l,(int32_t)sc_t);
+    out->sc_rb=ld_rf_pack_xy((int32_t)sc_r,(int32_t)sc_b);
+    return 1;
+}
 #endif

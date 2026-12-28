@@ -997,6 +997,8 @@ void main() {
         return;
     }
 
+    outlineAlpha *= uAlphaClamped;
+    innerHighlightAlpha *= uAlphaClamped;
     float glassAlpha = opacity * clamp(ubo.uAlpha * ubo.p_miscParams.y, 0.0, 1.0);
     float glassAndGlintAlpha = innerHighlightAlpha + glassAlpha * (1.0 - innerHighlightAlpha);
     vec3 glassAndGlintPremul = OPTICAL_SPECULAR_RGB * innerHighlightAlpha

@@ -16,6 +16,18 @@ static unsigned g_ld_icon_nested_rect_witness_ready;
 static void (*g_drawer_parent_frame_cleanup)(void);
 static int (*g_scroll_motion_root_enter_hook)(void *ctx);
 static void (*g_scroll_motion_root_exit_hook)(int prev);
+static int (*g_scroll_ramp_needs_frame_fn)(uint64_t now_ns);
+static void (*g_scroll_ramp_from_rf_fn)(uint64_t epoch);
+typedef void (*ld_rf_schedule_frame_fn)(void *engine, bool regenerate_layer_tree);
+typedef void (*ld_rf_draw_last_fn)(void *shell, void *recorder_uptr);
+static ld_rf_schedule_frame_fn g_rf_schedule_frame;
+static ld_rf_draw_last_fn g_rf_draw_last_orig;
+static uintptr_t g_rf_last_engine;
+static void (*g_rf_engine_render_hook)(void *engine);
+static void (*g_rf_ui_kick_fn)(void);
+static inline int ld_rf_pump_ready(void) {
+    return __atomic_load_n(&g_rf_schedule_frame, __ATOMIC_ACQUIRE) != NULL;
+}
 
 struct ld_rf_hfa4 { float x,y,r,b; };
 typedef void (*ld_rf_render_target_fn)(void *, void *, void *, struct ld_rf_hfa4, unsigned, const float *);
@@ -31,13 +43,39 @@ static unsigned g_rf_root_hooks, g_rf_renderer_bound, g_rf_rotated_root_ready;
 struct ld_rf_root_draw {
     void *canvas;
     struct ld_rf_flight flight;
+    struct ld_rf_rect fly_pose;
     uint64_t screen;
     struct ld_rf_root_map map;
     int valid;
     unsigned candidate_matches, confirmed_draws;
+    unsigned eligible_donors;
+    unsigned target_donor_idx;
+    int flying_drawn;
+    float fly_alpha;
 };
 static __thread struct ld_rf_root_draw *g_rf_root_draw;
 static __thread struct ld_rf_render_guard g_rf_root_guard;
+static __thread uint64_t g_rf_donor_epoch;
+static __thread unsigned g_rf_prev_eligible_donors;
+static inline int ld_rf_flying_in_root(void) {
+    struct ld_rf_root_draw *root=g_rf_root_draw;
+    return root && root->valid && root->flight.phase==LD_RF_FLYING &&
+        root->screen==atomic_load_explicit(&g_ld_screen_state,memory_order_acquire);
+}
+static inline int ld_rf_flying_full_shared_in_root(void) {
+    return ld_rf_flying_in_root() && g_rf_root_draw->fly_alpha < 0.88f;
+}
+static inline uint64_t ld_rf_current_epoch_in_root(void) {
+    struct ld_rf_root_draw *root=g_rf_root_draw;
+    return (root && root->valid) ? root->flight.epoch : 0u;
+}
+static inline int ld_rf_synthetic_in_root(void) {
+    struct ld_rf_root_draw *root=g_rf_root_draw;
+    return root && root->valid &&
+        ((root->flight.phase==LD_RF_FLYING && root->flight.has_rect) ||
+         root->flight.phase==LD_RF_HANDOFF) &&
+        root->screen==atomic_load_explicit(&g_ld_screen_state,memory_order_acquire);
+}
 static inline int ld_rf_renderer_ready(void) {
     return __atomic_load_n(&g_rf_renderer_bound,__ATOMIC_ACQUIRE)!=0;
 }
@@ -109,6 +147,7 @@ static void ld_rf_render_target(void *context,void *target,void *list,
         float r[4]={rect.x,rect.y,rect.r,rect.b};
         unsigned w,h;
         enum ld_rf_root_map_result map_result;
+        uint64_t render_ns=ld_rf_render_now();
         if(!ld_rf_target_extent(target,g_rf_engine_base+0xdb2860u,&w,&h))
             ld_rf_root_note(LD_RF_ROOT_TEXTURE,"root rejected: verified texture extent unavailable");
         else if((map_result=ld_rf_root_map_validate(root.screen,r,matrix,w,h,
@@ -121,12 +160,30 @@ static void ld_rf_render_target(void *context,void *target,void *list,
                 ld_rf_root_note(LD_RF_ROOT_EXTENT,"root rejected: logical viewport cannot cover texture with admitted rotations");
             else ld_rf_root_note(LD_RF_ROOT_MATRIX,"root rejected: no exact admitted root matrix");
         }
-        else if(!ld_rf_read_root(&root.flight,ld_rf_render_now(),root.screen,
+        else if(!ld_rf_read_root(&root.flight,render_ns,root.screen,
                                  root.map.width,root.map.height))
             ld_rf_root_note(LD_RF_ROOT_FLIGHT,"root rejected: fresh fullscreen return not available");
         else {
             g_rf_last_root_rejection=-1;
             root.valid=1;
+            if(g_rf_donor_epoch!=root.flight.epoch) {
+                g_rf_donor_epoch=root.flight.epoch;
+                g_rf_prev_eligible_donors=0;
+            }
+            root.target_donor_idx=g_rf_prev_eligible_donors>0 ? (g_rf_prev_eligible_donors-1u) : 0u;
+            if(root.flight.phase==LD_RF_FLYING) {
+                if(root.flight.has_rect) {
+                    ld_rf_predict_pose(&root.flight,render_ns,&root.fly_pose);
+                    struct ld_rf_flight pred_f=root.flight;
+                    pred_f.now=root.fly_pose;
+                    root.fly_alpha=ld_rf_fly_step(root.flight.epoch,ld_rf_fly_alpha(&pred_f));
+                } else {
+                    root.fly_alpha=0.0f;
+                }
+            } else if(root.flight.phase==LD_RF_HANDOFF) {
+                root.fly_pose=root.flight.end;
+                root.fly_alpha=1.0f;
+            }
             ld_rf_render_begin(&g_rf_root_guard,root.flight.epoch);
         }
     }
@@ -137,6 +194,9 @@ static void ld_rf_render_target(void *context,void *target,void *list,
     g_rf_root_draw=prior;
     if (root.valid) {
         ld_rf_render_end(&g_rf_root_guard);
+        if (root.flight.phase==LD_RF_HANDOFF && root.confirmed_draws>0)
+            ld_rf_complete_handoff(root.flight.epoch);
+        if (root.eligible_donors>0) g_rf_prev_eligible_donors=root.eligible_donors;
         /* Small, opt-in persistent breadcrumbs for test devices. No per-icon
          * logging, frame capture, names, pointers or coordinates. */
         if (__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) {
@@ -144,12 +204,16 @@ static void ld_rf_render_target(void *context,void *target,void *list,
             static __thread unsigned reports;
             uint64_t now=ld_rf_render_now();
             if(last_epoch!=root.flight.epoch) {last_epoch=root.flight.epoch;last_ns=0;reports=0;}
-            if(reports<14u && (!last_ns || now-last_ns>=UINT64_C(100000000))) {
+            int report_now=(root.flight.phase==LD_RF_LANDING || root.flight.phase==LD_RF_HANDOFF)
+                ? (reports<20u)
+                : (reports<24u && (!last_ns || now-last_ns>=UINT64_C(50000000)));
+            if(report_now) {
                 ++reports;last_ns=now;
-                ld_blog("icon SF return root epoch=%llu canvas=%d quarter=%u matches=%u confirmed=%u ambiguous=%u alpha=%.4f",
-                    (unsigned long long)root.flight.epoch,root.canvas!=NULL,root.map.quarter,
+                ld_blog("icon SF return root epoch=%llu phase=%d canvas=%d quarter=%u matches=%u confirmed=%u ambiguous=%u fly=%d donors=%u fly_a=%.4f alpha=%.4f",
+                    (unsigned long long)root.flight.epoch,root.flight.phase,root.canvas!=NULL,root.map.quarter,
                     root.candidate_matches,root.confirmed_draws,g_rf_root_guard.ambiguous,
-                    ld_rf_tail_alpha(&root.flight));
+                    root.flying_drawn,root.eligible_donors,(double)root.fly_alpha,
+                    root.flight.phase==LD_RF_LANDING ? -1.0 : (double)ld_rf_tail_alpha(&root.flight));
             }
         }
     }
@@ -175,7 +239,49 @@ static inline float ld_rf_draw_alpha(void) {
         root->screen!=atomic_load_explicit(&g_ld_screen_state,memory_order_acquire) ||
         !ld_rf_render_candidate(&g_rf_root_guard)) return 1.0f;
     ++root->confirmed_draws;
+    if (root->flight.phase==LD_RF_FLYING) {
+        return 0.0f;
+    }
+    if (root->flight.phase==LD_RF_HANDOFF) {
+        return root->flying_drawn ? 0.0f : 1.0f;
+    }
+    if (root->flight.phase==LD_RF_LANDING) {
+        float a=ld_rf_landing_step(root->flight.epoch,ld_rf_render_now());
+        if (__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)) {
+            ld_blog("icon SF landing fade epoch=%llu alpha=%.4f",(unsigned long long)root->flight.epoch,(double)a);
+        }
+        return a;
+    }
     return ld_rf_tail_alpha(&root->flight);
+}
+static inline void ld_rf_pump_frame_ui(void *engine) {
+    ld_rf_schedule_frame_fn sched=__atomic_load_n(&g_rf_schedule_frame,__ATOMIC_ACQUIRE);
+    if (!engine || !sched) return;
+    uint64_t now=ld_rf_render_now();
+    int (*ramp_need)(uint64_t)=__atomic_load_n(&g_scroll_ramp_needs_frame_fn,__ATOMIC_ACQUIRE);
+    if (ld_rf_needs_frame(now,
+            atomic_load_explicit(&g_ld_screen_state,memory_order_acquire)) ||
+        (ramp_need && ramp_need(now))) {
+        sched(engine, false);
+    }
+}
+static void ld_rf_on_engine_render_ui(void *engine) {
+    if (!engine) return;
+    __atomic_store_n(&g_rf_last_engine,(uintptr_t)engine,__ATOMIC_RELEASE);
+    ld_rf_pump_frame_ui(engine);
+}
+static void ld_rf_ui_kick(void) {
+    void *engine=(void*)__atomic_load_n(&g_rf_last_engine,__ATOMIC_ACQUIRE);
+    ld_rf_pump_frame_ui(engine);
+}
+static void ld_rf_on_draw_last_layer_trees(void *shell, void *recorder_uptr) {
+    g_rf_draw_last_orig(shell, recorder_uptr);
+    void *engine=NULL;
+    if (shell) memcpy(&engine,(const uint8_t*)shell+0x790u,sizeof engine);
+    if (engine) {
+        __atomic_store_n(&g_rf_last_engine,(uintptr_t)engine,__ATOMIC_RELEASE);
+        ld_rf_pump_frame_ui(engine);
+    }
 }
 static void ld_rf_probe_end_replay(void *self) {
     uintptr_t lr=(uintptr_t)__builtin_return_address(0);
@@ -359,6 +465,17 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
         ld_blog("icon SF return read-only source probe installed=%d",rc==0&&g_rf_end_replay_orig!=NULL);
     } else if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED))
         ld_blog("icon SF return read-only source probe skipped: body attestation");
+    if (ld_engine_1383_match(&eng,LD_ENGINE_1383_RETURN_PUMP,"icon SF landing pump")) {
+        void *draw_last=(void*)(eng.elf_base+0xe51aacu);
+        if (api->hook(draw_last,(void*)ld_rf_on_draw_last_layer_trees,(void**)&g_rf_draw_last_orig)==0 && g_rf_draw_last_orig) {
+            __atomic_store_n(&g_rf_schedule_frame,(ld_rf_schedule_frame_fn)(eng.elf_base+0xe2c91cu),__ATOMIC_RELEASE);
+            __atomic_store_n(&g_rf_engine_render_hook,ld_rf_on_engine_render_ui,__ATOMIC_RELEASE);
+            __atomic_store_n(&g_rf_ui_kick_fn,ld_rf_ui_kick,__ATOMIC_RELEASE);
+            ld_blog("icon SF return landing VSync pump installed=1");
+        } else {
+            ld_blog("icon SF return landing VSync pump skipped: draw_last hook failed");
+        }
+    }
     __atomic_store_n(&g_rf_root_hooks,1u,__ATOMIC_RELEASE);
     ld_blog("icon SF return root renderer hooks installed; awaiting exact DrawHyperMaterial");
 }

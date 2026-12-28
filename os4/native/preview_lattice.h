@@ -347,4 +347,68 @@ static inline int ld_preview_lattice_get_with_reference(int64_t id,float rw,floa
 static inline int ld_preview_lattice_get(int64_t id,float rw,float rh,struct ld_preview_lattice *out) {
     return ld_preview_lattice_get_with_reference(id,rw,rh,out,NULL);
 }
+static inline int ld_preview_is_exposed_child(int64_t folder_id,int64_t item_id) {
+    if(folder_id<=0||item_id<=0||!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)||
+       pthread_mutex_lock(&g_preview_views_lock)!=0)return 0;
+    int found=0;
+    unsigned slot=ld_preview_find_slot_locked(folder_id,0);
+    const struct ld_preview_view *v=slot<LD_PREVIEW_LATTICE_SLOTS?&g_preview_views[slot]:NULL;
+    if(v&&v->generation&&v->count>0&&v->count<=32&&v->seen==ld_preview_bits(v->count)) {
+        double biggest=0.0;
+        for(unsigned i=0;i<v->count;i++) {
+            double area=v->rect[i].w*v->rect[i].h;
+            if(area>biggest) biggest=area;
+        }
+        if(biggest>=25.0) {
+            for(unsigned i=0;i<v->count;i++) {
+                if((v->normal&(1u<<i))&&v->item_id[i]==item_id&&
+                   v->rect[i].w*v->rect[i].h>=biggest*0.49) {
+                    found=1;
+                    break;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_preview_views_lock);
+    return found;
+}
+static inline uint32_t ld_preview_lattice_child_bit(int64_t folder_id,int64_t item_id,
+                                                    const struct ld_preview_lattice *l) {
+    if(folder_id<=0||item_id<=0||!l||!l->mask||
+       !__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))return 0u;
+    unsigned cols=l->dims&255u,rows=(l->dims>>8)&255u;
+    if(!cols||!rows||cols*rows>32u)return 0u;
+    if(pthread_mutex_lock(&g_preview_views_lock)!=0)return 0u;
+    uint32_t hit=0u;
+    unsigned slot=ld_preview_find_slot_locked(folder_id,0);
+    const struct ld_preview_view *v=slot<LD_PREVIEW_LATTICE_SLOTS?&g_preview_views[slot]:NULL;
+    if(v&&v->generation&&v->count>0&&v->count<=32&&v->seen==ld_preview_bits(v->count)&&
+       v->fw>1.0&&v->fh>1.0&&v->direction>=1&&v->direction<=2) {
+        double biggest=0.0;
+        for(unsigned i=0;i<v->count;i++) {
+            double area=v->rect[i].w*v->rect[i].h;
+            if(area>biggest) biggest=area;
+        }
+        if(biggest>=25.0) {
+            for(unsigned i=0;i<v->count;i++) {
+                if(!((v->normal&(1u<<i))&&v->item_id[i]==item_id&&
+                     v->rect[i].w*v->rect[i].h>=biggest*0.49))continue;
+                const struct ld_preview_rect *r=&v->rect[i];
+                double x=r->x-v->ph,y=r->y-v->pv;
+                if(v->direction==2) x=v->fw-x-r->w;
+                double cx_n=(x+r->w*0.5)/v->fw;
+                double cy_n=(y+r->h*0.5)/v->fh;
+                long long col=(cols>1&&l->pitch[0]>1e-6f)?llround((cx_n-l->origin[0])/l->pitch[0]):0;
+                long long row=(rows>1&&l->pitch[1]>1e-6f)?llround((cy_n-l->origin[1])/l->pitch[1]):0;
+                if(col>=0&&col<(long long)cols&&row>=0&&row<(long long)rows) {
+                    uint32_t bit=1u<<((unsigned)row*cols+(unsigned)col);
+                    if(l->mask&bit) hit=bit;
+                }
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_preview_views_lock);
+    return hit;
+}
 #endif

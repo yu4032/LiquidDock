@@ -293,6 +293,9 @@ static __thread float g_tls_ubo_orig_ox;
 static __thread float g_tls_ubo_orig_oy;
 static __thread int g_tls_is_small_icon;
 static __thread int g_tls_icon_shadow_draw;
+static __thread int g_tls_rf_flying_draw;
+static __thread float g_tls_rf_fly_alpha;
+static __thread float g_tls_rf_fly_cr;
 static __thread void *g_tls_scissor_pass;
 static __thread uint64_t g_tls_scissor_lt;
 static __thread uint64_t g_tls_scissor_rb;
@@ -997,6 +1000,10 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
     (void)max_glass_dim;
     (void)d;
 #endif
+    if (g_tls_rf_flying_draw) {
+        float cr_px = fminf(fmaxf(g_tls_rf_fly_cr, 1.0f), min_glass_dim * 0.5f);
+        ld_write_f32(ubo, 0x18u, cr_px);
+    }
     (void)gz;
 
     float lens_px = ld_clampf(b->lens_raw, 0.0f, fmaxf(4.0f, min_glass_dim * 0.85f));
@@ -1010,7 +1017,9 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
     memcpy(ubo + 0x30u, b->blk2, sizeof b->blk2);
     ld_write_f32(ubo, 0x4cu, lens_px);
 
-    if (is_small_icon && b->icon_return_fade) {
+    if (g_tls_rf_flying_draw) {
+        ld_write_f32(ubo, 0x7cu, ld_clampf(g_tls_rf_fly_alpha, 0.0f, 1.0f));
+    } else if (is_small_icon && b->icon_return_fade) {
         float fade_a=1.0f;
 #ifdef LD_ICON_SF_RENDERER_H
         if (ld_rf_renderer_ready() && ld_rf_source_ready()) {
@@ -1092,39 +1101,55 @@ static void ld_prismal_fill_ubo_baked(uint8_t *ubo, const struct ld_prismal_bake
                 else have_lattice=1;
             }
             if(!status&&have_lattice) {
-                _Static_assert(sizeof(struct ld_preview_lattice)==32u,"Preview UBO ABI");
-                /* The material snapshot entered by BindUBO already includes
-                 * ICON and parent scopes from the same config generation.
-                 * Child geometry comes from the verified parent lattice; no
-                 * guessed normal icon size or parent-size ratio. */
-                const struct ld_prismal_baked_ubo *icon=g_tls_prismal_depth?
-                    &g_tls_prismal_snapshot.scope[LD_GLASS_SCOPE_ICON]:NULL;
-                float child_px=fminf(l.size[0]*eff_gx,l.size[1]*eff_gy);
-                float ref_px=0.0f;
-#ifdef LD_PREVIEW_REFERENCE_DP
-                if(isfinite(ref_dp)&&ref_dp>=5&&ref_dp<=256) {
-                    /* GridConfig is the unscaled launcher icon baseline.
-                     * Workspace dimensions are later multiplied by this ratio
-                     * (non-Dock branch), and native glass adds twice its
-                     * size offset to the background's width/height. */
-                    ref_px=ld_preview_style_reference_px(ref_dp,d,
-                        g_home_options.icon_size_enabled,g_home_options.icon_size_percent,
-#ifdef LD_ICON_GLASS_H
-                        ld_icon_glass_effective_offset());
-#else
-                        (float)g_home_options.glass_icon_size);
-#endif
+#ifdef LD_ICON_SF_RENDERER_H
+                if (ld_rf_flying_in_root() &&
+                    g_rf_root_draw->flight.folder_id == draw->folder.model &&
+                    g_rf_root_draw->flight.item_id > 0) {
+                    uint32_t hide_bit = ld_preview_lattice_child_bit(
+                        g_rf_root_draw->flight.folder_id, g_rf_root_draw->flight.item_id, &l);
+                    if (hide_bit) l.mask &= ~hide_bit;
                 }
-#else
-                (void)ref_dp;
 #endif
-                if(ld_prismal_write_preview_style(ubo,icon,child_px,ref_px,d,&flags)) {
-                    uint32_t packed[8];
-                    if(mini.mask && ld_preview_pack_compact(&l,&mini,packed)) {
-                        memcpy(ubo+0x140u,packed,sizeof packed);flags|=256u;
-                    } else memcpy(ubo+0x140u,&l,sizeof l);
-                    flags|=32u|(pose?128u:0u);status=4;
-                } else status=5;
+                if (!l.mask && !mini.mask) {
+                    status = 1;
+                } else {
+                    _Static_assert(sizeof(struct ld_preview_lattice)==32u,"Preview UBO ABI");
+                    /* The material snapshot entered by BindUBO already includes
+                     * ICON and parent scopes from the same config generation.
+                     * Child geometry comes from the verified parent lattice; no
+                     * guessed normal icon size or parent-size ratio. */
+                    const struct ld_prismal_baked_ubo *icon=g_tls_prismal_depth?
+                        &g_tls_prismal_snapshot.scope[LD_GLASS_SCOPE_ICON]:NULL;
+                    float child_px=fminf(l.size[0]*eff_gx,l.size[1]*eff_gy);
+                    float ref_px=0.0f;
+#ifdef LD_PREVIEW_REFERENCE_DP
+                    if(isfinite(ref_dp)&&ref_dp>=5&&ref_dp<=256) {
+                        /* GridConfig is the unscaled launcher icon baseline.
+                         * Workspace dimensions are later multiplied by this ratio
+                         * (non-Dock branch), and native glass adds twice its
+                         * size offset to the background's width/height. */
+                        ref_px=ld_preview_style_reference_px(ref_dp,d,
+                            g_home_options.icon_size_enabled,g_home_options.icon_size_percent,
+#ifdef LD_ICON_GLASS_H
+                            ld_icon_glass_effective_offset());
+#else
+                            (float)g_home_options.glass_icon_size);
+#endif
+                    }
+#else
+                    (void)ref_dp;
+#endif
+                    if(ld_prismal_write_preview_style(ubo,icon,child_px,ref_px,d,&flags)) {
+                        uint32_t packed[8];
+                        if(l.mask && mini.mask && ld_preview_pack_compact(&l,&mini,packed)) {
+                            memcpy(ubo+0x140u,packed,sizeof packed);flags|=256u;
+                        } else if(l.mask) {
+                            memcpy(ubo+0x140u,&l,sizeof l);
+                        }
+                        if(l.mask) { flags|=32u|(pose?128u:0u);status=4; }
+                        else status=1;
+                    } else status=5;
+                }
             }
             if (g_home_options.debug_logging) {
                 static __thread int64_t last_model[8];
@@ -1990,6 +2015,213 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
     if (expanded_rect) memcpy((uint8_t *)self + 0x28u, orig_rect, sizeof orig_rect);
     if (expanded_geo)  memcpy((uint8_t *)self + 0x1c8u, orig_geo, sizeof orig_geo);
     if (expanded_geo_origin) memcpy((uint8_t*)self+0x1d0u,orig_geo_origin,sizeof orig_geo_origin);
+
+#ifdef LD_ICON_SF_RENDERER_H
+    if (self && entity && pass && snapshot &&
+        __atomic_load_n(&g_prismal_glass_active, __ATOMIC_ACQUIRE) &&
+        !g_tls_rf_flying_draw &&
+        ld_rf_renderer_ready() && ld_rf_source_ready() && ld_rf_synthetic_in_root() &&
+        g_tls_render_scope == LD_GLASS_SCOPE_ICON && g_tls_is_small_icon &&
+        snapshot->scope[LD_GLASS_SCOPE_ICON].icon_return_fade) {
+        struct ld_rf_root_draw *rf_root = g_rf_root_draw;
+        int donor_ok = 1;
+        int donor_why = 0;
+        int64_t pw = 0, ph = 0;
+        if (!rf_root || !g_ld_gse_draw_kind || g_ld_gse_draw_kind->canvas != rf_root->canvas) {
+            donor_ok = 0; donor_why = 1;
+        } else if (!g_orig_set_scissor || g_tls_scissor_pass != pass) {
+            donor_ok = 0; donor_why = 2;
+        } else if (g_icon_clip_engine_base) {
+            uintptr_t vt = ld_icon_clip_ptr(pass, 0);
+            if (vt != g_icon_clip_engine_base + 0x119e938u ||
+                ld_icon_clip_ptr((void *)vt, 0x58) != g_icon_clip_engine_base + 0xe01148u ||
+                !g_tls_scissor_cmd || ld_icon_clip_ptr(pass, 0x2d0) != g_tls_scissor_cmd) {
+                donor_ok = 0; donor_why = 3;
+            } else {
+                pw = (int64_t)ld_icon_clip_u64(pass, 0x20);
+                ph = (int64_t)ld_icon_clip_u64(pass, 0x28);
+                unsigned exp_pw = (rf_root->map.quarter & 1u) ? rf_root->map.height : rf_root->map.width;
+                unsigned exp_ph = (rf_root->map.quarter & 1u) ? rf_root->map.width : rf_root->map.height;
+                if (pw <= 0 || ph <= 0 || (uint64_t)pw != exp_pw || (uint64_t)ph != exp_ph) {
+                    donor_ok = 0; donor_why = 4;
+                } else {
+                    float vp[6]; memcpy(vp, (const uint8_t *)pass + 0x1958, sizeof vp);
+                    if (vp[0] != 0 || vp[2] != (float)pw ||
+                        !((vp[1] == (float)ph && vp[3] == 0) || (vp[1] == 0 && vp[3] == (float)ph)) ||
+                        vp[4] != 0 || vp[5] != 1) {
+                        donor_ok = 0; donor_why = 5;
+                    } else {
+                        float P[16]; memcpy(P, (const uint8_t *)pass + 0x178, 64);
+                        for (unsigned i = 0; i < 16; i++) if (!isfinite(P[i])) { donor_ok = 0; donor_why = 6; break; }
+                        if (donor_ok &&
+                            (fabsf(P[0]*(float)pw - 2.f) > 1e-6f || fabsf(P[5]*(float)ph + 2.f) > 1e-6f ||
+                             fabsf(P[12] + 1.f) > 1e-5f || fabsf(P[13] - 1.f) > 1e-5f ||
+                             fabsf(P[15] - 1.f) > 1e-5f ||
+                             fabsf(P[1]) + fabsf(P[3]) + fabsf(P[4]) + fabsf(P[7]) +
+                             fabsf(P[8]) + fabsf(P[9]) + fabsf(P[11]) > 1e-6f)) {
+                            donor_ok = 0; donor_why = 7;
+                        }
+                    }
+                }
+            }
+        } else {
+            pw = (rf_root->map.quarter & 1u) ? (int64_t)rf_root->map.height : (int64_t)rf_root->map.width;
+            ph = (rf_root->map.quarter & 1u) ? (int64_t)rf_root->map.width : (int64_t)rf_root->map.height;
+        }
+        float bd[4] = {0};
+        if (donor_ok) {
+            memcpy(bd, (const uint8_t *)self + 0x158u, sizeof bd);
+            if (!isfinite(bd[0]) || !isfinite(bd[1]) || !isfinite(bd[2]) || !isfinite(bd[3]) ||
+                bd[0] > 1.0f || bd[1] > 1.0f ||
+                bd[2] < (float)pw - 1.0f || bd[3] < (float)ph - 1.0f) {
+                donor_ok = 0; donor_why = 8;
+            }
+        }
+        if (donor_ok) {
+            void *tex_refract = *(void *const *)((const uint8_t *)self + 0x138u);
+            void *tex_sharp   = *(void *const *)((const uint8_t *)self + 0x148u);
+            if (!tex_refract || !tex_sharp ||
+                !(isfinite(orig_rect[0]) && isfinite(orig_rect[1]) &&
+                  isfinite(orig_rect[2]) && isfinite(orig_rect[3]) &&
+                  orig_rect[0] < orig_rect[2] && orig_rect[1] < orig_rect[3])) {
+                donor_ok = 0; donor_why = 9;
+            }
+        }
+        if (!donor_ok && g_home_options.debug_logging) {
+            static uint64_t last_why_epoch;
+            static unsigned why_mask;
+            if (last_why_epoch != rf_root->flight.epoch) { last_why_epoch = rf_root->flight.epoch; why_mask = 0; }
+            unsigned bit = 1u << (unsigned)(donor_why & 15);
+            if (!(why_mask & bit)) {
+                why_mask |= bit;
+                ld_blog("icon SF flying donor rejected: epoch=%llu why=%d pw=%lld ph=%lld bd=[%.1f %.1f %.1f %.1f]",
+                        (unsigned long long)rf_root->flight.epoch, donor_why,
+                        (long long)pw, (long long)ph,
+                        (double)bd[0], (double)bd[1], (double)bd[2], (double)bd[3]);
+            }
+        }
+        if (donor_ok) {
+            unsigned donor_idx = rf_root->eligible_donors++;
+            if (!rf_root->flying_drawn && rf_root->fly_alpha > 0.001f &&
+                !(rf_root->flight.phase == LD_RF_HANDOFF && rf_root->confirmed_draws > 0) &&
+                donor_idx >= rf_root->target_donor_idx) {
+                float d = ld_prismal_get_density();
+#ifdef LD_ICON_GLASS_H
+                float raw_off = ld_icon_glass_effective_offset();
+#else
+                float raw_off = (float)g_home_options.glass_icon_size;
+#endif
+                float icon_off_px = (rf_root->flight.folder_id > 0)
+                    ? 0.0f
+                    : ld_clampf(isfinite(raw_off) ? raw_off * d : 0.0f, -24.0f * d, 24.0f * d);
+                float donor_cr = 0.0f;
+                memcpy(&donor_cr, (const uint8_t *)self + 0x68u, sizeof donor_cr);
+                const struct ld_prismal_baked_ubo *icon_mat = &snapshot->scope[LD_GLASS_SCOPE_ICON];
+                float cfg_icon_cr = 0.0f;
+#ifdef LD_GLASS_SUPERELLIPSE_H
+                cfg_icon_cr = icon_mat->target_corner_px[LD_GLASS_KIND_SMALL_ICON];
+#else
+                (void)icon_mat;
+#endif
+                if (!(isfinite(cfg_icon_cr) && cfg_icon_cr > 0.0f) && g_home_options.glass_icon_corner > 0.0) {
+                    cfg_icon_cr = (float)g_home_options.glass_icon_corner * d;
+                }
+                if (!isfinite(donor_cr) || donor_cr <= 0.0f) {
+                    donor_cr = (isfinite(cfg_icon_cr) && cfg_icon_cr > 0.0f)
+                        ? cfg_icon_cr
+                        : fminf((float)rf_root->flight.end.w, (float)rf_root->flight.end.h) * 0.22f;
+                }
+                float donor_dim = fminf(orig_geo[0], orig_geo[1]);
+                float end_dim = fminf((float)rf_root->flight.end.w, (float)rf_root->flight.end.h);
+                float end_cr = 0.0f;
+                if (rf_root->flight.folder_id == 0) {
+                    if (isfinite(cfg_icon_cr) && cfg_icon_cr > 0.0f) {
+                        end_cr = cfg_icon_cr;
+                    } else if (isfinite(donor_dim) && donor_dim > 16.0f &&
+                               isfinite(end_dim) && end_dim > 16.0f) {
+                        end_cr = donor_cr * (end_dim / donor_dim);
+                    } else {
+                        end_cr = donor_cr;
+                    }
+                } else {
+                    float base_cr = (isfinite(cfg_icon_cr) && cfg_icon_cr > 0.0f) ? cfg_icon_cr : donor_cr;
+                    end_cr = (isfinite(donor_dim) && donor_dim > 16.0f &&
+                              isfinite(end_dim) && end_dim > 16.0f)
+                        ? (base_cr * (end_dim / donor_dim))
+                        : base_cr;
+                }
+                if (isfinite(end_dim) && end_dim > 0.0f) {
+                    end_cr = fminf(end_cr, end_dim * 0.5f);
+                }
+                float fly_pad_px = snapshot->scope[LD_GLASS_SCOPE_ICON].icon_shadow_pad_dp * d;
+                struct ld_rf_flying_draw fly;
+                if (ld_rf_compute_flying_draw(
+                        &rf_root->map,
+                        rf_root->fly_pose.cx, rf_root->fly_pose.cy,
+                        rf_root->fly_pose.w,  rf_root->fly_pose.h,
+                        rf_root->flight.end.w,  rf_root->flight.end.h,
+                        icon_off_px, fly_pad_px, end_cr, pw, ph, &fly)) {
+                    float orig_screen_mat[16];
+                    memcpy(orig_screen_mat, (const uint8_t *)self + 0x188u, sizeof orig_screen_mat);
+                    uint64_t fly_saved_lt = g_tls_scissor_lt;
+                    uint64_t fly_saved_rb = g_tls_scissor_rb;
+                    uintptr_t fly_saved_cmd = g_tls_scissor_cmd;
+                    _Alignas(16) uint8_t fake_entity[128];
+                    memcpy(fake_entity, entity, sizeof fake_entity);
+                    memcpy(fake_entity, fly.R, sizeof fly.R);
+                    memcpy((uint8_t *)self + 0x188u, fly.R, sizeof fly.R);
+                    memcpy((uint8_t *)self + 0x1d8u, fly.quad_alt, sizeof fly.quad_alt);
+                    memcpy((uint8_t *)self + 0x1c8u, fly.geo, sizeof fly.geo);
+                    g_tls_expand_pad_px = fly_pad_px;
+                    g_tls_icon_shadow_draw = (fly_pad_px > 0.0f);
+                    g_tls_render_scope = LD_GLASS_SCOPE_ICON;
+                    g_tls_render_kind = LD_GLASS_KIND_SMALL_ICON;
+                    g_tls_render_kind_known = 1;
+                    g_tls_is_small_icon = 1;
+                    g_tls_rf_flying_draw = 1;
+                    g_tls_rf_fly_alpha = rf_root->fly_alpha;
+                    g_tls_rf_fly_cr = fly.cr_px;
+                    g_orig_set_scissor(pass, fly.sc_lt, fly.sc_rb);
+                    g_tls_scissor_pass = pass;
+                    g_tls_scissor_lt = fly.sc_lt;
+                    g_tls_scissor_rb = fly.sc_rb;
+                    (void)g_orig_glass_contents_render(self, ctx, fake_entity, pass);
+                    g_tls_rf_flying_draw = 0;
+                    if (!g_icon_clip_engine_base || ld_icon_clip_ptr(pass, 0x2d0) == fly_saved_cmd) {
+                        g_orig_set_scissor(pass, fly_saved_lt, fly_saved_rb);
+                        g_tls_scissor_pass = pass;
+                        g_tls_scissor_cmd = fly_saved_cmd;
+                        g_tls_scissor_lt = fly_saved_lt;
+                        g_tls_scissor_rb = fly_saved_rb;
+                    }
+                    memcpy((uint8_t *)self + 0x188u, orig_screen_mat, sizeof orig_screen_mat);
+                    memcpy((uint8_t *)self + 0x1d8u, orig_alt, sizeof orig_alt);
+                    memcpy((uint8_t *)self + 0x1c8u, orig_geo, sizeof orig_geo);
+                    rf_root->flying_drawn = 1;
+                    if (g_home_options.debug_logging) {
+                        static uint64_t last_fly_log_ns;
+                        uint64_t tnow = ld_rf_render_now();
+                        if (!last_fly_log_ns || tnow - last_fly_log_ns >= UINT64_C(80000000)) {
+                            last_fly_log_ns = tnow;
+                            ld_blog("icon SF flying draw: epoch=%llu q=%u alpha=%.3f now=(%.1f,%.1f %.1fx%.1f) pred=(%.1f,%.1f %.1fx%.1f) quad=(%.1f,%.1f %.1fx%.1f) cr=%.1f pad=%.1f sc=[%d,%d,%d,%d]",
+                                    (unsigned long long)rf_root->flight.epoch, rf_root->map.quarter,
+                                    (double)rf_root->fly_alpha,
+                                    rf_root->flight.now.cx, rf_root->flight.now.cy,
+                                    rf_root->flight.now.w, rf_root->flight.now.h,
+                                    rf_root->fly_pose.cx, rf_root->fly_pose.cy,
+                                    rf_root->fly_pose.w, rf_root->fly_pose.h,
+                                    (double)fly.quad_alt[0], (double)fly.quad_alt[1],
+                                    (double)fly.quad_alt[2], (double)fly.quad_alt[3],
+                                    (double)fly.cr_px, (double)fly_pad_px,
+                                    (int32_t)fly.sc_lt, (int32_t)(fly.sc_lt >> 32),
+                                    (int32_t)fly.sc_rb, (int32_t)(fly.sc_rb >> 32));
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
     g_tls_render_kind_known = prev_kind_known;
     g_tls_render_kind = prev_kind;
     g_tls_render_scope = prev_scope;
