@@ -72,7 +72,6 @@ static unsigned ld_preview_owner_direction(const struct ld_dart_context *c,uintp
  * It is called only with the already matched controller/model/element. */
 static void ld_preview_owner_refresh(struct ld_dart_context *c,uintptr_t ctrl,uintptr_t element,int64_t id) {
     if(!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE) ||
-       !__atomic_load_n(&g_fsp_enabled,__ATOMIC_ACQUIRE) ||
        ld_preview_lattice_has_snapshot(id))return;
     unsigned dir=ld_preview_owner_direction(c,element);
     if(!dir)return;
@@ -112,7 +111,7 @@ __attribute__((used)) static void ld_preview_producer(struct ld_dart_context *c)
 LD_DART_OBSERVER(repl_preview_producer,ld_preview_producer,g_orig_preview_producer)
 static void ld_preview_lattice_install(const struct native_api *api,const ld_lib_info *lib) {
     if(g_lattice_attempted||!g_home_options.glass_enabled||!g_home_options.glass_icons||
-       !g_home_options.large_folder_glass||!g_home_options.folder_swipe_page_enabled)return;
+       !g_home_options.large_folder_glass)return;
     g_lattice_attempted=1;
     for(size_t i=0;i<sizeof(ld_preview_source_sig)/sizeof(ld_preview_source_sig[0]);i++){
         if(!ld_preview_diag_body(lib,ld_preview_source_sig[i].va,ld_preview_source_sig[i].n,
