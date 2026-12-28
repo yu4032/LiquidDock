@@ -10,6 +10,7 @@
 #include "dart_heap.h"
 #include "hyper_engine_resolver.h"
 #include "engine_1383_regions.h"
+#include "phone_engine_sampling.h"
 #include "icon_exterior_clip.h"
 static uintptr_t g_ld_icon_rect_witness_base;
 static unsigned g_ld_icon_nested_rect_witness_ready;
@@ -39,7 +40,15 @@ static void (*g_rf_end_replay_orig)(void *);
 static struct ld_rf_probe_layout g_rf_probe_layout;
 static struct ld_rf_probe_budget g_rf_probe_budget;
 static uintptr_t g_rf_engine_base, g_rf_exact_dhm;
+static uintptr_t g_rf_dispatch_ret_va = 0xc63218u;
+static uintptr_t g_rf_root_ret_va[3] = {0xf48820u, 0xf4bb8cu, 0xf4d2d0u};
+static uintptr_t g_rf_tex_extent_va = 0xdb2860u;
 static unsigned g_rf_root_hooks, g_rf_renderer_bound, g_rf_rotated_root_ready;
+static inline int ld_rf_is_root_return(uintptr_t lr) {
+    return lr==g_rf_engine_base+g_rf_root_ret_va[0] ||
+           lr==g_rf_engine_base+g_rf_root_ret_va[1] ||
+           lr==g_rf_engine_base+g_rf_root_ret_va[2];
+}
 struct ld_rf_root_draw {
     void *canvas;
     struct ld_rf_flight flight;
@@ -88,14 +97,14 @@ static void ld_rf_dispatch_ctor(void *self,void *context,void *target,unsigned a
                                unsigned blend,uint64_t rect0,uint64_t rect1) {
     uintptr_t lr=(uintptr_t)__builtin_return_address(0);
     g_rf_dispatch_ctor_orig(self,context,target,a,b,blend,rect0,rect1);
-    if(g_ld_icon_rect_witness&&lr==g_rf_engine_base+0xc63218u&&self){
+    if(g_ld_icon_rect_witness&&lr==g_rf_engine_base+g_rf_dispatch_ret_va&&self){
         /* Exactly one dispatcher in this root lifetime. Multiple apparent
          * canvases revoke the witness rather than reusing earlier tags. */
         if(g_ld_icon_rect_witness->canvas)g_ld_icon_rect_witness=NULL;
         else g_ld_icon_rect_witness->canvas=(uint8_t*)self+0x1d0u;
     }
     if (g_rf_root_draw && g_rf_root_draw->valid &&
-        lr==g_rf_engine_base+0xc63218u && self) {
+        lr==g_rf_engine_base+g_rf_dispatch_ret_va && self) {
         if (g_rf_root_draw->canvas) g_rf_root_draw->valid=0;
         else g_rf_root_draw->canvas=(uint8_t*)self+0x1d0u;
     }
@@ -118,12 +127,12 @@ static void ld_rf_render_target_scoped(void *context,void *target,void *list,
     scope.canvas=NULL;scope.valid=0;scope.nested_valid=0;
     scope.nested_ready=__atomic_load_n(&g_ld_icon_nested_rect_witness_ready,__ATOMIC_ACQUIRE);
     g_ld_icon_rect_witness=(!prior&&__atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE)&&
-        (lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||lr==g_rf_engine_base+0xf4d2d0u))?&scope:NULL;
+        ld_rf_is_root_return(lr))?&scope:NULL;
     void (*cleanup)(void)=__atomic_load_n(&g_drawer_parent_frame_cleanup,__ATOMIC_ACQUIRE);
     if(!prior&&cleanup)cleanup();
     int (*scroll_enter)(void*)=__atomic_load_n(&g_scroll_motion_root_enter_hook,__ATOMIC_ACQUIRE);
     void (*scroll_exit)(int)=__atomic_load_n(&g_scroll_motion_root_exit_hook,__ATOMIC_ACQUIRE);
-    int scroll_root=!prior&&(lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||lr==g_rf_engine_base+0xf4d2d0u);
+    int scroll_root=!prior&&ld_rf_is_root_return(lr);
     int prev_scroll=(scroll_root&&scroll_enter)?scroll_enter(context):0;
     g_rf_render_target_orig(context,target,list,rect,flag,matrix);
     if(scroll_root&&scroll_exit)scroll_exit(prev_scroll);
@@ -141,17 +150,16 @@ static void ld_rf_render_target(void *context,void *target,void *list,
         return;
     }
     if (!prior && ld_rf_renderer_ready() && ld_rf_source_ready() && ld_rf_tracking() &&
-        (lr==g_rf_engine_base+0xf48820u||lr==g_rf_engine_base+0xf4bb8cu||
-         lr==g_rf_engine_base+0xf4d2d0u)) {
+        ld_rf_is_root_return(lr)) {
         root.screen=atomic_load_explicit(&g_ld_screen_state,memory_order_acquire);
         float r[4]={rect.x,rect.y,rect.r,rect.b};
         unsigned w,h;
         enum ld_rf_root_map_result map_result;
         uint64_t render_ns=ld_rf_render_now();
-        if(!ld_rf_target_extent(target,g_rf_engine_base+0xdb2860u,&w,&h))
+        if(!ld_rf_target_extent(target,g_rf_engine_base+g_rf_tex_extent_va,&w,&h))
             ld_rf_root_note(LD_RF_ROOT_TEXTURE,"root rejected: verified texture extent unavailable");
         else if((map_result=ld_rf_root_map_validate(root.screen,r,matrix,w,h,
-                    g_rf_rotated_root_ready && lr==g_rf_engine_base+0xf4d2d0u,&root.map))!=LD_RF_MAP_OK) {
+                    g_rf_rotated_root_ready && lr==g_rf_engine_base+g_rf_root_ret_va[2],&root.map))!=LD_RF_MAP_OK) {
             if(map_result==LD_RF_MAP_INVALID)
                 ld_rf_root_note(LD_RF_ROOT_VIEWPORT,"root rejected: origin, logical viewport or unknown rotation");
             else if(map_result==LD_RF_MAP_DISPLAY)
@@ -316,8 +324,11 @@ static void ld_rf_probe_end_replay(void *self) {
 }
 /* The exact FillRect geometry is the sole exception to the no-GPU
  * ancestor rule. Observe the native append, not merely a matching AABB. */
-typedef void (*ld_icon_clip_geometry_fn)(void*,const void*,unsigned,bool,bool);
+typedef void (*ld_icon_clip_geometry_fn)(void*,const void*,unsigned,bool,bool,unsigned);
 static ld_icon_clip_geometry_fn g_ld_icon_clip_geometry_orig;
+static uintptr_t g_ld_icon_clip_ret0_va = 0xc50c9cu;
+static uintptr_t g_ld_icon_clip_ret1_va = 0xc5127cu;
+static uintptr_t g_ld_icon_fill_rect_vt_va = 0x119b280u;
 static inline int ld_icon_clip_subpass_count(const void *canvas,unsigned *count){
     uintptr_t sub=0;
     return ld_icon_clip_vector(canvas,0xf8,0x30,8,&sub,count)&&*count;
@@ -374,7 +385,7 @@ static void ld_icon_pop_subpass(void *self){
     if(s&&s==g_ld_icon_rect_witness&&s->nested_ready&&
        (!ld_icon_clip_subpass_count(s->canvas,&after)||after+1u!=before))ld_icon_nested_witness_disable(s);
 }
-static void ld_icon_clip_geometry(void *canvas,const void *geometry,unsigned op,bool aa,bool special){
+static void ld_icon_clip_geometry(void *canvas,const void *geometry,unsigned op,bool aa,bool special,unsigned aa_mode){
     uintptr_t lr=(uintptr_t)__builtin_return_address(0);
     uintptr_t base=__atomic_load_n(&g_ld_icon_rect_witness_base,__ATOMIC_ACQUIRE);
     struct ld_icon_rect_witness_scope *s=g_ld_icon_rect_witness;
@@ -386,14 +397,14 @@ static void ld_icon_clip_geometry(void *canvas,const void *geometry,unsigned op,
          * later ClipGeometry append at the same index must never reuse a tag. */
         ld_icon_rect_witness_prune_depth(s,depth,nr);
         if(nr<64&&geometry&&op==1&&!special&&
-           (lr==base+0xc50c9cu||lr==base+0xc5127cu)&&
-           ld_icon_clip_ptr(geometry,0)==base+0x119b280u&&ld_icon_read_clip_matrix(canvas,m)&&
+           (lr==base+g_ld_icon_clip_ret0_va||lr==base+g_ld_icon_clip_ret1_va)&&
+           ld_icon_clip_ptr(geometry,0)==base+g_ld_icon_fill_rect_vt_va&&ld_icon_read_clip_matrix(canvas,m)&&
            ld_icon_clip_local_matrix(m,origin[0],origin[1],expected)){
             struct ld_icon_clip_rect r=ld_icon_clip_read_rect(geometry,8);
             candidate=ld_icon_bounds(m,r.l,r.t,r.r,r.b,&raw);
         }
     }
-    g_ld_icon_clip_geometry_orig(canvas,geometry,op,aa,special);
+    g_ld_icon_clip_geometry_orig(canvas,geometry,op,aa,special,aa_mode);
     unsigned after=0,after_depth=0;float after_origin[2];
     if(!candidate||g_ld_icon_rect_witness!=s||(!s->nested_ready&&depth)||
        !ld_icon_current_replay(canvas,&replay,&after,&after_depth,after_origin)||
@@ -405,13 +416,24 @@ static void ld_icon_clip_geometry(void *canvas,const void *geometry,unsigned op,
     ld_icon_rect_witness_record_depth(s,depth,nr,e,raw);
 }
 static void ld_icon_rect_witness_install(const struct native_api *api,const struct ld_hyper_engine_info *eng){
-    if(g_ld_icon_clip_geometry_orig||!api||!api->hook||
-       !ld_engine_1383_match(eng,LD_ENGINE_1383_FILL_RECT,"icon FillRect witness"))return;
+    if(g_ld_icon_clip_geometry_orig||!api||!api->hook)return;
+    int is_pad=ld_engine_1383_match(eng,LD_ENGINE_1383_FILL_RECT,"icon FillRect witness");
+    int is_phone=!is_pad&&ld_phone_fill_rect_regions_verified(eng);
+    if(!is_pad&&!is_phone)return;
     uintptr_t base=eng->elf_base;
-    if(api->hook((void*)(base+0xc394ecu),(void*)ld_icon_clip_geometry,(void**)&g_ld_icon_clip_geometry_orig)==0&&g_ld_icon_clip_geometry_orig){
-        if(ld_engine_1383_match(eng,LD_ENGINE_1383_NESTED_RECT_SCOPE,"icon nested FillRect lifecycle")&&
-           api->hook((void*)(base+0xd7b700u),(void*)ld_icon_push_subpass,(void**)&g_ld_icon_push_subpass_orig)==0&&g_ld_icon_push_subpass_orig&&
-           api->hook((void*)(base+0xd7b8d4u),(void*)ld_icon_pop_subpass,(void**)&g_ld_icon_pop_subpass_orig)==0&&g_ld_icon_pop_subpass_orig){
+    uintptr_t cg_va=is_phone?LD_PHONE_CLIP_GEOMETRY_VA:0xc394ecu;
+    uintptr_t push_va=is_phone?LD_PHONE_PUSH_SUBPASS_VA:0xd7b700u;
+    uintptr_t pop_va=is_phone?LD_PHONE_POP_SUBPASS_VA:0xd7b8d4u;
+    g_ld_icon_clip_ret0_va=is_phone?LD_PHONE_CLIP_RECT_RET_VA:0xc50c9cu;
+    g_ld_icon_clip_ret1_va=is_phone?LD_PHONE_CLIP_RRECT_RET_VA:0xc5127cu;
+    g_ld_icon_fill_rect_vt_va=is_phone?LD_PHONE_FILL_RECT_VT_VA:0x119b280u;
+    if(api->hook((void*)(base+cg_va),(void*)ld_icon_clip_geometry,(void**)&g_ld_icon_clip_geometry_orig)==0&&g_ld_icon_clip_geometry_orig){
+        int nested_ok=is_phone
+            ? ld_phone_nested_rect_regions_verified(eng)
+            : ld_engine_1383_match(eng,LD_ENGINE_1383_NESTED_RECT_SCOPE,"icon nested FillRect lifecycle");
+        if(nested_ok&&
+           api->hook((void*)(base+push_va),(void*)ld_icon_push_subpass,(void**)&g_ld_icon_push_subpass_orig)==0&&g_ld_icon_push_subpass_orig&&
+           api->hook((void*)(base+pop_va),(void*)ld_icon_pop_subpass,(void**)&g_ld_icon_pop_subpass_orig)==0&&g_ld_icon_pop_subpass_orig){
             __atomic_store_n(&g_ld_icon_nested_rect_witness_ready,1,__ATOMIC_RELEASE);
             ld_blog("icon exterior nested FillRect lifecycle witness ready");
         }
@@ -427,28 +449,51 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
     attempted=1;
     /* Full bodies + exact leaf clip producer and three caller instructions.
      * No version-dependent fallback: unknown build retains legacy fallback. */
-    if(!ld_engine_1383_match(&eng,LD_ENGINE_1383_ROOT_RENDER,"icon SF root renderer"))return;
-    static const uintptr_t sites[]={0xf4881c,0xf4bb88,0xf4d2cc};
+    int is_pad1383 = ld_engine_1383_match(&eng,LD_ENGINE_1383_ROOT_RENDER,"icon SF root renderer");
+    int is_phone = !is_pad1383 && ld_phone_root_render_regions_verified(&eng);
+    if(!is_pad1383 && !is_phone) return;
+    uintptr_t sites[3];
+    uintptr_t render_va, ctor_va, dhm_va, dispatch_ret_va, tex_extent_va;
+    if (is_phone) {
+        sites[0]=LD_PHONE_ROOT_CALLSITE_0; sites[1]=LD_PHONE_ROOT_CALLSITE_1; sites[2]=LD_PHONE_ROOT_CALLSITE_2;
+        render_va=LD_PHONE_ROOT_RENDER_VA;
+        ctor_va=LD_PHONE_DISPATCH_CTOR_VA;
+        dhm_va=LD_PHONE_DHM_VA;
+        dispatch_ret_va=LD_PHONE_DISPATCH_CTOR_RET_VA;
+        tex_extent_va=LD_PHONE_TEXTURE_VK_EXTENT_VA;
+    } else {
+        sites[0]=0xf4881cu; sites[1]=0xf4bb88u; sites[2]=0xf4d2ccu;
+        render_va=0xc621dcu;
+        ctor_va=0xc5cc9cu;
+        dhm_va=0xc3c20cu;
+        dispatch_ret_va=0xc63218u;
+        tex_extent_va=0xdb2860u;
+    }
     for(unsigned i=0;i<3;i++) {
         uint32_t ins=0;uintptr_t p=eng.elf_base+sites[i];
         if(p<eng.text_start||p>eng.text_end-4u) return;
         memcpy(&ins,(void*)p,4);
-        uint32_t expected=UINT32_C(0x94000000)|((uint32_t)((INT64_C(0xc621dc)-(int64_t)sites[i])/4)&0x03ffffffu);
+        uint32_t expected=UINT32_C(0x94000000)|((uint32_t)(((int64_t)render_va-(int64_t)sites[i])/4)&0x03ffffffu);
         if(ins!=expected) {ld_blog("icon SF return renderer skipped: caller mismatch");return;}
     }
     /* Pre-rotation only: attest the producers of captured logical extent
      * and angle, plus the out-of-line 90-degree matrix constant-load thunk.
      * On mismatch the previously proven identity-only path remains available. */
-    g_rf_rotated_root_ready=ld_engine_1383_match(&eng,LD_ENGINE_1383_PRE_ROTATION,"icon SF pre-rotation");
+    g_rf_rotated_root_ready=is_pad1383 && ld_engine_1383_match(&eng,LD_ENGINE_1383_PRE_ROTATION,"icon SF pre-rotation");
     ld_blog("icon SF return verified Vulkan pre-rotation=%u",g_rf_rotated_root_ready);
     /* Probe-only attestation is independent of the functional renderer.
      * Acquire's chain and Consume's pending/texture fields are checked
      * before their own hooks install; nothing is called by the probe. */
-    int probe_verified=__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)&&
+    int probe_verified=is_pad1383 && __atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)&&
         ld_engine_1383_match(&eng,LD_ENGINE_1383_RETURN_PROBE,"icon SF source probe");
     g_rf_engine_base=eng.elf_base;
-    g_rf_exact_dhm=eng.elf_base+0xc3c20cu;
-    void *ctor=(void*)(eng.elf_base+0xc5cc9cu),*render=(void*)(eng.elf_base+0xc621dcu);
+    g_rf_exact_dhm=eng.elf_base+dhm_va;
+    g_rf_dispatch_ret_va=dispatch_ret_va;
+    g_rf_root_ret_va[0]=sites[0]+4u;
+    g_rf_root_ret_va[1]=sites[1]+4u;
+    g_rf_root_ret_va[2]=sites[2]+4u;
+    g_rf_tex_extent_va=tex_extent_va;
+    void *ctor=(void*)(eng.elf_base+ctor_va),*render=(void*)(eng.elf_base+render_va);
     if(api->hook(ctor,(void*)ld_rf_dispatch_ctor,(void**)&g_rf_dispatch_ctor_orig)!=0||!g_rf_dispatch_ctor_orig) {
         ld_blog("icon SF return renderer skipped: dispatcher hook failed");return;
     }
@@ -465,10 +510,15 @@ static void ld_rf_renderer_install(const struct native_api *api,int enabled) {
         ld_blog("icon SF return read-only source probe installed=%d",rc==0&&g_rf_end_replay_orig!=NULL);
     } else if(__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED))
         ld_blog("icon SF return read-only source probe skipped: body attestation");
-    if (ld_engine_1383_match(&eng,LD_ENGINE_1383_RETURN_PUMP,"icon SF landing pump")) {
-        void *draw_last=(void*)(eng.elf_base+0xe51aacu);
+    int pump_verified = is_phone
+        ? ld_phone_return_pump_regions_verified(&eng)
+        : ld_engine_1383_match(&eng,LD_ENGINE_1383_RETURN_PUMP,"icon SF landing pump");
+    if (pump_verified) {
+        uintptr_t draw_last_va = is_phone ? LD_PHONE_DRAW_LAST_VA : 0xe51aacu;
+        uintptr_t sched_va = is_phone ? LD_PHONE_SCHEDULE_FRAME_VA : 0xe2c91cu;
+        void *draw_last=(void*)(eng.elf_base+draw_last_va);
         if (api->hook(draw_last,(void*)ld_rf_on_draw_last_layer_trees,(void**)&g_rf_draw_last_orig)==0 && g_rf_draw_last_orig) {
-            __atomic_store_n(&g_rf_schedule_frame,(ld_rf_schedule_frame_fn)(eng.elf_base+0xe2c91cu),__ATOMIC_RELEASE);
+            __atomic_store_n(&g_rf_schedule_frame,(ld_rf_schedule_frame_fn)(eng.elf_base+sched_va),__ATOMIC_RELEASE);
             __atomic_store_n(&g_rf_engine_render_hook,ld_rf_on_engine_render_ui,__ATOMIC_RELEASE);
             __atomic_store_n(&g_rf_ui_kick_fn,ld_rf_ui_kick,__ATOMIC_RELEASE);
             ld_blog("icon SF return landing VSync pump installed=1");

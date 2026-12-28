@@ -42,6 +42,8 @@ enum {
 #define LD_SCROLL_RAMP_BASE_NS UINT64_C(200000000)     /* 200ms base recovery */
 #define LD_SCROLL_RAMP_EXTRA_NS UINT64_C(220000000)    /* +220ms for full 0.25->1.00 gap (420ms) */
 #define LD_SCROLL_RAMP_HARD_CAP_NS UINT64_C(900000000) /* 900ms hard safety expiry */
+#define LD_SCROLL_ENTRY_BASE_NS UINT64_C(60000000)     /* 60ms base entry ramp-down */
+#define LD_SCROLL_ENTRY_EXTRA_NS UINT64_C(60000000)    /* +60ms for full 1.00->0.25 gap (120ms) */
 
 enum {
     LD_SCROLL_UI_IDLE = 0,
@@ -111,6 +113,13 @@ static __thread const void *g_tls_scroll_ramp_last_filter;
 static __thread int g_tls_scroll_ramp_last_shared;
 static __thread int g_tls_scroll_ramp_cur_deferred;
 static __thread int g_tls_scroll_ramp_prev_deferred;
+static __thread struct {
+    int started;
+    int active;
+    uint64_t start_ns, dur_ns;
+    float from_scale, to_scale;
+    unsigned steps;
+} g_tls_scroll_entry;
 
 static __thread struct {
     struct ld_scroll_key_record records[LD_SCROLL_KEY_CAPACITY];
@@ -243,6 +252,23 @@ static inline float ld_scroll_ramp_step_scale(float from, float to, unsigned ste
     float lo = from + 0.02f;
     if (lo < 0.27f) lo = 0.27f;
     float hi = to - 0.02f;
+    if (hi < lo) return to;
+    if (rounded < lo) rounded = lo;
+    if (rounded > hi) rounded = hi;
+    return rounded;
+}
+
+static inline float ld_scroll_entry_step_scale(float from, float to, unsigned steps,
+                                               uint64_t elapsed_ns, uint64_t dur_ns) {
+    if (!dur_ns || elapsed_ns >= dur_ns || steps == 0u || !(from > to) || !(to > 0.0f)) return to;
+    unsigned k = (unsigned)((elapsed_ns * (uint64_t)steps) / dur_ns);
+    if (k >= steps) k = steps - 1u;
+    double q = (double)(k + 1u) / (double)(steps + 1u);
+    double s = (double)from * ld_scroll_exp(q * ld_scroll_ln((double)to / (double)from));
+    float rounded = floorf((float)s * 100.0f + 0.5f) * 0.01f;
+    float lo = to + 0.02f;
+    if (lo < 0.27f) lo = 0.27f;
+    float hi = from - 0.02f;
     if (hi < lo) return to;
     if (rounded < lo) rounded = lo;
     if (rounded > hi) rounded = hi;
@@ -829,13 +855,74 @@ static inline int ld_scroll_motion_root_enter_at(void *ctx, uint64_t now_ns, int
     g_tls_scroll_ramp_last_shared = 0;
     g_tls_scroll_ramp_cur_deferred = 0;
     if (active) {
+        float resume_from = 0.0f;
+        if (now_ns && !g_tls_scroll_entry.started) {
+            float prev_rcap = 1.0f;
+            int prev_rmode = ld_scroll_ramp_eval_raster_ex_at(
+                now_ns, ld_glass_sampling_effective_snapshot(), &prev_rcap, NULL, NULL);
+            if (prev_rmode == LD_SCROLL_MODE_RAMP && prev_rcap > 0.25f && prev_rcap < 1.0f) {
+                resume_from = prev_rcap;
+            }
+        }
         ld_scroll_ramp_cancel();
-        g_tls_scroll_motion_active = LD_SCROLL_MODE_SCROLL;
-        g_tls_scroll_motion_cap = 0.0f;
-        g_tls_scroll_ramp_from_shared = 0;
-        g_tls_scroll_ramp_admit_limit = 0u;
-        g_tls_scroll_ramp_prev_deferred = 0;
+        if (now_ns && !g_tls_scroll_entry.started) {
+            g_tls_scroll_entry.started = 1;
+            g_tls_scroll_entry.active = 0;
+            uint64_t gp = ld_glass_sampling_effective_snapshot();
+            uint64_t sp = ld_scroll_sampling_snapshot();
+            float target_cap = 1.0f;
+            if (ld_scroll_sampling_effective_cap(gp, sp, &target_cap)) {
+                float from = resume_from > 0.0f ? resume_from : ld_glass_sampling_target(gp);
+                if (!(from >= 0.25f && from <= 1.0f)) from = 1.0f;
+                float gap = from - target_cap;
+                if (gap >= LD_SCROLL_RAMP_MIN_GAP) {
+                    float frac = gap / 0.75f;
+                    if (frac > 1.0f) frac = 1.0f;
+                    uint64_t dur_ns = LD_SCROLL_ENTRY_BASE_NS +
+                        (uint64_t)(frac * (float)LD_SCROLL_ENTRY_EXTRA_NS);
+                    int si = (int)roundf(gap * 6.5f);
+                    if (si < 3) si = 3;
+                    if (si > 5) si = 5;
+                    g_tls_scroll_entry.active = 1;
+                    g_tls_scroll_entry.start_ns = now_ns;
+                    g_tls_scroll_entry.dur_ns = dur_ns;
+                    g_tls_scroll_entry.from_scale = from;
+                    g_tls_scroll_entry.to_scale = target_cap;
+                    g_tls_scroll_entry.steps = (unsigned)si;
+                }
+            }
+        }
+        int entry_ramping = 0;
+        if (g_tls_scroll_entry.active) {
+            uint64_t elapsed = (now_ns > g_tls_scroll_entry.start_ns)
+                ? (now_ns - g_tls_scroll_entry.start_ns) : 0u;
+            if (elapsed >= g_tls_scroll_entry.dur_ns) {
+                g_tls_scroll_entry.active = 0;
+            } else {
+                float s = ld_scroll_entry_step_scale(
+                    g_tls_scroll_entry.from_scale, g_tls_scroll_entry.to_scale,
+                    g_tls_scroll_entry.steps, elapsed, g_tls_scroll_entry.dur_ns);
+                if (s > g_tls_scroll_entry.to_scale + 0.01f && s > 0.251f) {
+                    g_tls_scroll_motion_active = LD_SCROLL_MODE_RAMP;
+                    g_tls_scroll_motion_cap = s;
+                    g_tls_scroll_ramp_from_shared = 0;
+                    g_tls_scroll_ramp_admit_limit = 0u;
+                    g_tls_scroll_ramp_prev_deferred = 0;
+                    entry_ramping = 1;
+                } else {
+                    g_tls_scroll_entry.active = 0;
+                }
+            }
+        }
+        if (!entry_ramping) {
+            g_tls_scroll_motion_active = LD_SCROLL_MODE_SCROLL;
+            g_tls_scroll_motion_cap = 0.0f;
+            g_tls_scroll_ramp_from_shared = 0;
+            g_tls_scroll_ramp_admit_limit = 0u;
+            g_tls_scroll_ramp_prev_deferred = 0;
+        }
     } else if (rf_flying) {
+        memset(&g_tls_scroll_entry, 0, sizeof g_tls_scroll_entry);
         ld_scroll_ramp_cancel();
         g_tls_scroll_motion_active = LD_SCROLL_MODE_OFF;
         g_tls_scroll_motion_cap = 0.0f;
@@ -843,6 +930,7 @@ static inline int ld_scroll_motion_root_enter_at(void *ctx, uint64_t now_ns, int
         g_tls_scroll_ramp_admit_limit = 0u;
         g_tls_scroll_ramp_prev_deferred = 0;
     } else {
+        memset(&g_tls_scroll_entry, 0, sizeof g_tls_scroll_entry);
         float rcap = 1.0f;
         int from_shared = 0;
         unsigned admit_limit = 0u;

@@ -105,9 +105,10 @@ static inline uint64_t ld_glass_sampling_snapshot(void)
 
 static inline uint64_t ld_glass_sampling_effective_snapshot(void)
 {
-    if (ld_glass_phone_sampling_profile())
-        return __atomic_load_n(&g_ld_phone_sampling_boot_policy, __ATOMIC_ACQUIRE) &
-            ~LD_SAMPLING_ICON_ENABLED;
+    if (ld_glass_phone_sampling_profile()) {
+        uint64_t boot = __atomic_load_n(&g_ld_phone_sampling_boot_policy, __ATOMIC_ACQUIRE);
+        return ld_glass_phone_motion_ready() ? boot : (boot & ~LD_SAMPLING_ICON_ENABLED);
+    }
     uint64_t policy = ld_glass_sampling_snapshot();
     if (!ld_glass_sampling_override_supported())
         policy &= ~(LD_SAMPLING_OVERRIDE_ENABLED | LD_SAMPLING_ICON_ENABLED);

@@ -178,7 +178,8 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
         (ld_glass_filter_is_icon((uintptr_t)obj, raw_scope) || exact_shared_icon);
     int rf_flying_shared = 0;
 #ifdef LD_ICON_SF_RENDERER_H
-    rf_flying_shared = prismal_active && ld_glass_legacy_sampling_supported() &&
+    rf_flying_shared = prismal_active &&
+        (ld_glass_legacy_sampling_supported() || ld_glass_phone_motion_ready()) &&
         !drawer_live && !downsample_icon &&
         window_blur == 1 &&
         raw_scope != LD_GLASS_SCOPE_POPUP &&
@@ -189,7 +190,8 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
 #endif
     int (*sm_shared)(uint64_t) = __atomic_load_n(&g_scroll_motion_shared_eligible_fn, __ATOMIC_ACQUIRE);
     int (*sm_shared_for)(uint64_t, const void *) = __atomic_load_n(&g_scroll_motion_shared_eligible_for_fn, __ATOMIC_ACQUIRE);
-    int scroll_shared = prismal_active && ld_glass_legacy_sampling_supported() &&
+    int scroll_shared = prismal_active &&
+        (ld_glass_legacy_sampling_supported() || ld_glass_phone_motion_ready()) &&
         !drawer_live && !downsample_icon && !rf_flying_shared &&
         window_blur == 1 &&
         raw_scope != LD_GLASS_SCOPE_POPUP &&
@@ -209,7 +211,7 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
                     !!(sampling&LD_SAMPLING_ICON_ENABLED),downsample_icon,rate);
         }
     }
-    if (ld_glass_phone_high_quality_capture(sampling) && window_blur<=1u) {
+    if (!use_shared_cache && ld_glass_phone_high_quality_capture(sampling) && window_blur<=1u) {
         /* The phone's shared PassBlur path bypasses the attested Compose
          * scale. For an explicit >25% setting enter the native live path
          * before Draw's cache prelookup. Keep its original animation input. */
@@ -222,6 +224,13 @@ static enum ld_glass_acquire_mode ld_glass_apply_obj_with_policy(void *obj, int 
             if(__atomic_fetch_add(&reports,1u,__ATOMIC_RELAXED)<6u)
                 ld_blog("phone stationary sampling live rate %d->-1 scale=%.2f",rate,
                         (double)ld_glass_sampling_target(sampling));
+        }
+    } else if (use_shared_cache && ld_glass_phone_motion_ready() && window_blur<=1u) {
+        int32_t rate=0;
+        memcpy(&rate,(uint8_t*)obj+0x34u,4);
+        if(rate<0) {
+            const int32_t shared_rate=0;
+            memcpy((uint8_t*)obj+0x34u,&shared_rate,4);
         }
     }
     if (((sampling & LD_SAMPLING_OVERRIDE_ENABLED) && ld_glass_legacy_sampling_supported()) || drawer_live) {
@@ -584,13 +593,16 @@ static bool ld_glass_shared_lifetime_verified(const struct ld_hyper_engine_info 
        emplace<eng->text_start || emplace>eng->text_end || eng->text_end-emplace<84u ||
        d2<eng->text_start || d2>eng->text_end || eng->text_end-d2<84u ||
        d0<eng->text_start || d0>eng->text_end || eng->text_end-d0<84u) return false;
-    static const uint32_t pat[7]={0xa9bc67feu,0xa9015ff8u,0xa90257f6u,
-        0xa9034ff4u,0xaa0003f4u,0x52802b00u,0xaa0803f3u};
+    static const uint32_t pat_head[5]={0xa9bc67feu,0xa9015ff8u,0xa90257f6u,
+        0xa9034ff4u,0xaa0003f4u};
     const uint32_t *sw=(const uint32_t *)shared;
-    if(memcmp(sw,pat,sizeof pat) ||
+    int is_pad344 = (sw[5]==0x52802b00u && sw[126]==0xd65f03c0u);
+    int is_phone352 = (sw[5]==0x52802c00u && eng->text_end-shared>=0x208u && sw[128]==0xd65f03c0u);
+    if(memcmp(sw,pat_head,sizeof pat_head) ||
+       (!is_pad344 && !is_phone352) ||
+       sw[6]!=0xaa0803f3u ||
        (sw[7]&0xfc000000u)!=0x94000000u ||
-       sw[20]!=0xf8018f08u || sw[101]!=0xa9005678u ||
-       sw[126]!=0xd65f03c0u) return false;
+       sw[20]!=0xf8018f08u || sw[101]!=0xa9005678u) return false;
     /* Check distinct destructor bodies and their ABI-specific member offsets. */
     const uint32_t *ew=(const uint32_t *)emplace,*dw=(const uint32_t *)d2,*zw=(const uint32_t *)d0;
     static const uint32_t di[]={2,6,10,14};

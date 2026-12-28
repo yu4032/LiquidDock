@@ -238,6 +238,8 @@ static void test_phone_compose_only_sampling(void) {
     g_tls_in_glass_acquire = LD_GLASS_ACQUIRE_OUTSIDE;
     ld_glass_sampling_publish(1, 1, 0.75);
     assert(ld_glass_sampling_target(ld_glass_sampling_effective_snapshot()) == 0.5f);
+    assert(ld_glass_sampling_effective_snapshot() & LD_SAMPLING_ICON_ENABLED);
+    g_ld_compose_sampling_capability = LD_SAMPLING_PHONE_COMPOSE_ONLY;
     assert(!(ld_glass_sampling_effective_snapshot() & LD_SAMPLING_ICON_ENABLED));
     ld_glass_sampling_publish(0, 1, 1.0);
 }

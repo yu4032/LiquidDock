@@ -283,8 +283,10 @@ static int ld_scroll_motion_raster_enter_bridge(uintptr_t tree, uintptr_t root, 
     return prev;
 }
 static void ld_scroll_motion_raster_exit_bridge(int prev) {
-    g_tls_scroll_pending_raster_valid=0;
-    g_tls_scroll_pending_raster_active=0;
+    /* Keep g_tls_scroll_pending_raster_{valid,active} intact across
+     * ScopedFrame::Raster exit so SurfaceFrame::Submit -> RenderToTarget
+     * consumes the one-shot handoff (cleared in ld_scroll_motion_root_enter_at
+     * and reset on every ld_scroll_motion_raster_enter_bridge entry). */
     g_tls_scroll_motion_active = prev;
 }
 static void ld_scroll_ramp_from_rf_bridge(uint64_t epoch) {
@@ -399,6 +401,11 @@ static void ld_phone_scroll_engine_render(void *engine,int64_t view,uintptr_t *u
         ld_scroll_motion_engine_render_bridge(tree,root,lr);
     }
     g_phone_scroll_engine_render_orig(engine,view,unique_tree,dpr);
+#ifdef LD_ICON_SF_RENDERER_H
+    ld_rf_set_dpr(dpr);
+    void (*rf_render)(void *)=__atomic_load_n(&g_rf_engine_render_hook,__ATOMIC_ACQUIRE);
+    if(rf_render&&engine) rf_render(engine);
+#endif
 }
 static int ld_phone_scroll_raster(void *frame,const void *tree,bool ignore,void *damage,int64_t view) {
     if(!ld_glass_phone_motion_ready())
@@ -458,6 +465,7 @@ static int ld_phone_scroll_motion_install(const struct native_api *api,const ld_
         {LD_PHONE_REMOVE_VA,(void*)ld_scroll_cache_remove_hook,(void**)&g_orig_scroll_cache_remove},
     };
     for(size_t i=0;i<sizeof hooks/sizeof hooks[0];++i) {
+        if(hooks[i].va==LD_PHONE_ROOT_RENDER_VA && ld_rf_root_hooks_ready()) continue;
         if(api->hook((void*)(base+hooks[i].va),hooks[i].replacement,hooks[i].original)!=0||!*hooks[i].original) {
             ld_blog("phone scroll install failed +0x%lx",(unsigned long)hooks[i].va);return 0;
         }

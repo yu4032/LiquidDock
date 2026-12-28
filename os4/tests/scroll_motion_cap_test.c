@@ -612,6 +612,54 @@ static void test_phone_boot_quality_is_motion_baseline(void) {
     g_ld_compose_sampling_capability=LD_SAMPLING_NOT_CHECKED;
     ld_glass_sampling_publish(0,1,1.0);
 }
+static void test_symmetric_entry_ramp_down(void) {
+    reset_state();
+    ld_scroll_ramp_cancel();
+    memset(&g_tls_scroll_entry, 0, sizeof g_tls_scroll_entry);
+    ld_glass_sampling_publish(1, 1, 1.00);
+    ld_scroll_sampling_publish(1, 0.25);
+    void *ctx = (void *)0x6000;
+    uint64_t t0 = UINT64_C(2000000000);
+
+    /* Monotonic geometric step-down 1.00 -> 0.25 */
+    float prev_s = 1.00f;
+    for (unsigned k = 0; k < 5u; k++) {
+        uint64_t el = (k * UINT64_C(120000000)) / 5u + UINT64_C(1000000);
+        float s = ld_scroll_entry_step_scale(1.00f, 0.25f, 5u, el, UINT64_C(120000000));
+        assert(s < prev_s && s > 0.251f);
+        prev_s = s;
+    }
+
+    /* Live root_enter_at lifecycle: starts in RAMP stepping down, then settles into SCROLL */
+    g_tls_scroll_pending_raster_valid = 1;
+    g_tls_scroll_pending_raster_active = 1;
+    int prev = ld_scroll_motion_root_enter_at(ctx, t0, 0);
+    assert(g_tls_scroll_motion_active == LD_SCROLL_MODE_RAMP);
+    float c0 = g_tls_scroll_motion_cap;
+    assert(c0 < 1.00f && c0 > 0.70f);
+    ld_scroll_motion_root_exit(prev);
+
+    g_tls_scroll_pending_raster_valid = 1;
+    g_tls_scroll_pending_raster_active = 1;
+    prev = ld_scroll_motion_root_enter_at(ctx, t0 + UINT64_C(60000000), 0);
+    assert(g_tls_scroll_motion_active == LD_SCROLL_MODE_RAMP);
+    assert(g_tls_scroll_motion_cap < c0 && g_tls_scroll_motion_cap > 0.251f);
+    ld_scroll_motion_root_exit(prev);
+
+    g_tls_scroll_pending_raster_valid = 1;
+    g_tls_scroll_pending_raster_active = 1;
+    prev = ld_scroll_motion_root_enter_at(ctx, t0 + UINT64_C(130000000), 0);
+    assert(g_tls_scroll_motion_active == LD_SCROLL_MODE_SCROLL);
+    ld_scroll_motion_root_exit(prev);
+
+    /* Stopping scroll resets entry state */
+    g_tls_scroll_pending_raster_valid = 1;
+    g_tls_scroll_pending_raster_active = 0;
+    prev = ld_scroll_motion_root_enter_at(ctx, t0 + UINT64_C(150000000), 0);
+    assert(g_tls_scroll_motion_active == LD_SCROLL_MODE_OFF);
+    assert(!g_tls_scroll_entry.started && !g_tls_scroll_entry.active);
+    ld_scroll_motion_root_exit(prev);
+}
 int main(void) {
     test_effective_cap_gating();
     test_phone_boot_quality_is_motion_baseline();
@@ -623,6 +671,7 @@ int main(void) {
     test_root_enter_exit_lifecycle();
     test_recovery_ramp_math_and_lifecycle();
     test_staggered_ramp_admission();
+    test_symmetric_entry_ramp_down();
     printf("scroll_motion_cap_test: PASS\n");
     return 0;
 }
