@@ -144,6 +144,7 @@ struct ld_gse_draw_kind {
     int known;
     void *canvas; /* synchronous native draw only; never retained */
     int icon_identity;
+    int small_folder_identity; /* exact verified 1x1 small folder, conflict is sticky */
     int drawer_identity; /* exact ordinary drawer ancestry, conflict is sticky */
     void *drawer_rate_filter; /* borrowed for this DrawHyperMaterial only */
     int32_t drawer_saved_rate;

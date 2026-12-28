@@ -182,6 +182,18 @@ int main(void) {
     assert(ld_icon_bg_probe_once(a));assert(!ld_icon_bg_probe_once(a));
     ld_icon_bg_owner_erase(a);assert(ld_icon_bg_probe_once(a));
     ld_icon_bg_owner_erase(a);
+    /* Verified 1x1 small folder owner (scope=3 -> state 6): distinct from
+     * ordinary/AllApps/drawer icons, preserved by copy, revoked on conflict. */
+    ld_icon_bg_owner_mark_scope(a,1,3);
+    assert(ld_icon_bg_owner_get(a)==1&&ld_icon_bg_owner_small_folder(a)&&
+           !ld_icon_bg_owner_allapps(a)&&!ld_icon_bg_owner_drawer(a));
+    ld_icon_bg_owner_copy(a,b);
+    assert(ld_icon_bg_owner_get(b)==1&&ld_icon_bg_owner_small_folder(b));
+    ld_icon_bg_owner_mark_scope(a,1,0);
+    assert(ld_icon_bg_owner_get(a)==1&&!ld_icon_bg_owner_small_folder(a));
+    ld_icon_bg_owner_mark_scope(b,0,3);
+    assert(ld_icon_bg_owner_get(b)==-1&&!ld_icon_bg_owner_small_folder(b));
+    ld_icon_bg_owner_erase(a);ld_icon_bg_owner_erase(b);
     test_icon_associative_collision();
     test_folder_associative_collision();
     puts("PASS exact owner collision/no-eviction lifetime and concurrent probe");

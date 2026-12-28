@@ -179,6 +179,22 @@ static void test_constant_homogeneous_animation(void){
     p.matrix[15]=-1;assert(!ld_icon_affine(p.matrix));
     p.matrix[15]=.9f;assert(!ld_icon_affine(p.matrix));
 }
+static void test_small_folder_fits_scissor(void){
+    const float s=2.8125f,x=0.f,y=0.f,w=58.07f,h=58.07f,pad=32.f;
+    float m[16]={s,0,0,0, 0,s,0,0, 0,0,1,0, 300.f,400.f,0,1};
+    /* Full-screen scissor easily contains expanded [268..496, 368..596]. */
+    assert(ld_icon_clip_fits_current_scissor(m,x,y,w,h,s*w,s*h,pad,1880,3008,xy(0,0),xy(1880,3008)));
+    /* Tight scissor matching only the body [300..464, 400..564] must reject. */
+    assert(!ld_icon_clip_fits_current_scissor(m,x,y,w,h,s*w,s*h,pad,1880,3008,xy(300,400),xy(464,564)));
+    /* Near screen edge: expanded.l < 0 crops to target [0..], still fits full-screen scissor. */
+    m[12]=10.f;
+    assert(ld_icon_clip_fits_current_scissor(m,x,y,w,h,s*w,s*h,pad,1880,3008,xy(0,0),xy(1880,3008)));
+    /* Scissor exceeding target bounds must reject. */
+    assert(!ld_icon_clip_fits_current_scissor(m,x,y,w,h,s*w,s*h,pad,1880,3008,xy(0,0),xy(1881,3008)));
+    /* Non-affine matrix must reject. */
+    m[3]=0.01f;
+    assert(!ld_icon_clip_fits_current_scissor(m,x,y,w,h,s*w,s*h,pad,1880,3008,xy(0,0),xy(1880,3008)));
+}
 int main(void){
     struct ld_icon_clip_proof p={.base={100,200,900,800},.parent={100,200,900,800},.leaf={200,300,366.6f,466.6f},.ox=100,.oy=200,.clip={0,0,61,61},.matrix={166.6f/61,0,0,0,0,166.6f/61,0,0,0,0,1,0,200,300,0,1}};
     float m[16];memcpy(m,p.matrix,sizeof m);m[12]-=p.ox;m[13]-=p.oy;
@@ -200,5 +216,6 @@ int main(void){
     test_stack();
     test_drawer_nested_viewport();
     test_inherited_save_depth();
+    test_small_folder_fits_scissor();
     puts("PASS icon exact local clip admission and scoped padded bounds");
 }

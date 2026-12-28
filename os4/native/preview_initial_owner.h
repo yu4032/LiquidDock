@@ -43,7 +43,7 @@ static inline int ld_icon_stack_diag_pair(const struct ld_preview_heap *h,uintpt
 static void ld_icon_stack_diag(const struct ld_dart_context *c,const struct ld_icon_bg_probe *p,
                                uintptr_t glass_el,uintptr_t backdrop,uintptr_t layer){
     static unsigned reports;
-    if(!g_icon_stack_diag_ready||!g_icon_bg_creator_ready||
+    if(!g_icon_stack_diag_ready||!g_icon_bg_creator_ready||p->small_folder||
        !__atomic_load_n(&g_diag_logging,__ATOMIC_RELAXED)||
        __atomic_load_n(&reports,__ATOMIC_RELAXED)>=32||p->stage!=LD_ICON_BG_OK)return;
     const struct ld_preview_heap h={.base=c->x[28]<<32,.null_obj=c->x[22],.read=ld_read_heap};
@@ -145,7 +145,7 @@ static int64_t ld_preview_scene_match_indexed(void *opaque,uintptr_t element,con
     m->traversal_path=NULL;m->index_only=0;return id;
 }
 static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect) {
-    if((!ld_icon_bg_enabled()&&!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))||
+    if((!ld_icon_or_small_folder_bg_enabled()&&!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE))||
        !__atomic_load_n(&g_glass_shared_scope_ready,__ATOMIC_ACQUIRE))return;
     uintptr_t fp=c->x[29],caller=0,pc=0,layer=0,recipe=0,rect=0;
     if(!ld_read_heap(fp,&caller,8)||!ld_read_heap(fp+8,&pc,8)||pc!=g_scene_owner_return||
@@ -171,14 +171,14 @@ static void ld_preview_initial_owner_common(struct ld_dart_context *c,int norect
     }else if(norect&&__atomic_load_n(&g_preview_scene_native_size_ready,__ATOMIC_ACQUIRE)){
         float wh[2];if(ld_read_heap(filter+0x10,wh,sizeof wh)){width=wh[0];height=wh[1];}
     }
-    float ref_dp=ld_icon_bg_enabled()?ld_preview_reference_icon(c):0.f;
+    float ref_dp=ld_icon_or_small_folder_bg_enabled()?ld_preview_reference_icon(c):0.f;
     float density=ld_prismal_get_density();
     float ref_px=ld_preview_style_reference_px(ref_dp,density,g_home_options.icon_size_enabled,
         g_home_options.icon_size_percent,ld_icon_glass_effective_offset());
     /* Dock scaled state can legitimately differ. The verified reference only
      * narrows the scheduling bound; never authorizes background ownership. */
     if(ref_px>0.f)ref_px=fmaxf(ref_px,(float)ld_icon_get_dock_size()*density);
-    int icon_candidate=ld_icon_bg_enabled()&&!ld_icon_bg_owner_get(filter)&&ld_icon_bg_size_candidate(width,height,ref_px);
+    int icon_candidate=ld_icon_or_small_folder_bg_enabled()&&!ld_icon_bg_owner_get(filter)&&ld_icon_bg_size_candidate(width,height,ref_px);
     int folder_candidate=__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)&&
         !ld_preview_owner_get(filter)&&ld_preview_lattice_size_candidate(width,height);
     if(icon_candidate||folder_candidate){
@@ -318,7 +318,7 @@ __attribute__((used)) static void ld_preview_initial_owner_norect(struct ld_dart
 LD_DART_OBSERVER(repl_preview_initial_owner,ld_preview_initial_owner,g_orig_preview_scene_owner)
 LD_DART_OBSERVER(repl_preview_initial_owner_norect,ld_preview_initial_owner_norect,g_orig_preview_scene_owner_norect)
 static void ld_preview_initial_owner_install(const struct native_api *api,const ld_lib_info *lib){
-    if(g_scene_owner_attempted||(!ld_icon_bg_enabled()&&!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)))return;
+    if(g_scene_owner_attempted||(!ld_icon_or_small_folder_bg_enabled()&&!__atomic_load_n(&g_preview_lattice_enabled,__ATOMIC_ACQUIRE)))return;
     g_scene_owner_attempted=1;
     for(size_t i=0;i<sizeof(ld_preview_scene_sig)/sizeof(ld_preview_scene_sig[0]);i++)
         if(!ld_preview_diag_body(lib,ld_preview_scene_sig[i].va,ld_preview_scene_sig[i].n,ld_preview_scene_sig[i].sha,NULL)){

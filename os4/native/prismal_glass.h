@@ -1514,7 +1514,8 @@ static void repl_make_tinted_from_base(ld_sp_t *sret, void *ctx, const ld_sp_t *
 /* Verified local native ClipRRect only. Active pass and command-buffer
  * identity, exact current clip, and every previous rectangular clip must
  * admit the complete padded quad. Never infer permission from size alone. */
-static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,float x,float y,float w,float h,float gx,float gy,float pad,uint64_t *lt,uint64_t *rb,int *reason) {
+static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,float x,float y,float w,float h,float gx,float gy,float pad,uint64_t *lt,uint64_t *rb,int *out_expand,int *reason) {
+    if(out_expand)*out_expand=0;
     if(reason)*reason=0;
 #define LD_ICON_DRAW_DENY(n) do { if(reason)*reason=(n); return 0; } while(0)
 #ifdef LD_GLASS_SUPERELLIPSE_H
@@ -1546,7 +1547,15 @@ static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,floa
     if(fabsf(P[0]*(float)pw-2.f)>1e-6f||fabsf(P[5]*(float)ph+2.f)>1e-6f||fabsf(P[12]+1.f)>1e-5f||fabsf(P[13]-1.f)>1e-5f||fabsf(P[15]-1.f)>1e-5f||fabsf(P[1])+fabsf(P[3])+fabsf(P[4])+fabsf(P[7])+fabsf(P[8])+fabsf(P[9])+fabsf(P[11])>1e-6f)LD_ICON_DRAW_DENY(10);
     struct ld_icon_clip_proof proof={0};
     int snapshot_ok=ld_icon_clip_snapshot_depth_checked(draw->canvas,n,&proof,reason);
-    int admitted=snapshot_ok&&ld_icon_clip_scissor_checked(&proof,(const float*)entity,x,y,w,h,gx,gy,pad,pw,ph,g_tls_scissor_lt,g_tls_scissor_rb,lt,rb,reason);
+    int expanded=snapshot_ok&&ld_icon_clip_scissor_checked(&proof,(const float*)entity,x,y,w,h,gx,gy,pad,pw,ph,g_tls_scissor_lt,g_tls_scissor_rb,lt,rb,reason);
+    int admitted=expanded;
+    if(expanded){
+        if(out_expand)*out_expand=1;
+    }else if(draw->small_folder_identity==1&&
+             ld_icon_clip_fits_current_scissor((const float*)entity,x,y,w,h,gx,gy,pad,pw,ph,g_tls_scissor_lt,g_tls_scissor_rb)){
+        admitted=1;
+        if(reason)*reason=0;
+    }
     if(g_home_options.debug_logging){
         /* One sample per outcome: actual native geometry, no heap addresses.
          * A future rejection can be separated from shader/visibility problems. */
@@ -1578,7 +1587,7 @@ static inline int ld_prismal_icon_local_clip(const void *entity, void *pass,floa
     }
     return admitted;
 #else
-    (void)entity;(void)pass;(void)x;(void)y;(void)w;(void)h;(void)gx;(void)gy;(void)pad;(void)lt;(void)rb;return 0;
+    (void)entity;(void)pass;(void)x;(void)y;(void)w;(void)h;(void)gx;(void)gy;(void)pad;(void)lt;(void)rb;(void)out_expand;return 0;
 #endif
 }
 #undef LD_ICON_DRAW_DENY
@@ -1805,8 +1814,7 @@ static uint8_t repl_glass_contents_render(void *self, const void *ctx, const voi
                          * icon owner, current pass or safe ancestor clips.
                          * Ordinary exterior geometry always needs the same
                          * live native leaf proof, even with spare space. */
-                        icon_scissor_expand=ld_prismal_icon_local_clip(entity,pass,x,y,w,h,orig_geo[0],orig_geo[1],eff_pad_dp*d,&icon_scissor_lt,&icon_scissor_rb,&icon_clip_reason);
-                        admit=icon_scissor_expand;
+                        admit=ld_prismal_icon_local_clip(entity,pass,x,y,w,h,orig_geo[0],orig_geo[1],eff_pad_dp*d,&icon_scissor_lt,&icon_scissor_rb,&icon_scissor_expand,&icon_clip_reason);
                     }
                     if (!admit) { eff_pad_dp = 0.0f; if(!icon_clip_reason)icon_clip_reason=11; }
                     g_tls_icon_shadow_draw = admit;

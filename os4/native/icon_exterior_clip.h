@@ -94,6 +94,28 @@ static inline int ld_icon_clip_scissor_checked(const struct ld_icon_clip_proof *
 }
 #undef LD_ICON_MATH_DENY
 static inline int ld_icon_clip_scissor(const struct ld_icon_clip_proof *p,const float *m,float x,float y,float w,float h,float gx,float gy,float pad,int64_t pw,int64_t ph,uint64_t lt,uint64_t rb,uint64_t *new_lt,uint64_t *new_rb){return ld_icon_clip_scissor_checked(p,m,x,y,w,h,gx,gy,pad,pw,ph,lt,rb,new_lt,new_rb,NULL);}
+/* Verified 1x1 small folder without a tight leaf ClipRRect: admit quad
+ * expansion only when the active pass scissor and target already contain
+ * the full padded quad (cropped to target), so no SetScissor expansion is needed. */
+static inline int ld_icon_clip_fits_current_scissor(const float *m,float x,float y,float w,float h,float gx,float gy,float pad,int64_t pw,int64_t ph,uint64_t lt,uint64_t rb){
+    if(!m||pw<1||ph<1||pw>32768||ph>32768||!isfinite(pad)||pad<=0||
+       !isfinite(gx)||!isfinite(gy)||gx<8||gy<8||!isfinite(w)||!isfinite(h)||w<8||h<8||
+       !ld_icon_affine(m))return 0;
+    float sx=sqrtf(m[0]*m[0]+m[1]*m[1]+m[2]*m[2]),sy=sqrtf(m[4]*m[4]+m[5]*m[5]+m[6]*m[6]),qs=gx/w;
+    if(!isfinite(sx)||!isfinite(sy)||qs<.25f||qs>8||sx<=0||sy<=0||
+       fabsf(sx-qs)>qs*.10f||fabsf(sy*h-gy)>gy*.10f||fabsf(qs-gy/h)>qs*.10f||
+       fabsf(m[0]*m[4]+m[1]*m[5])>sx*sy*.02f)return 0;
+    float padq=pad/qs;
+    struct ld_icon_clip_rect body,expanded;
+    if(!ld_icon_bounds(m,x,y,x+w,y+h,&body)||
+       !ld_icon_bounds(m,x-padq,y-padq,x+w+padq,y+h+padq,&expanded))return 0;
+    struct ld_icon_clip_rect target={0,0,(float)pw,(float)ph};
+    struct ld_icon_clip_rect cur={(float)(int32_t)(uint32_t)lt,(float)(int32_t)(lt>>32),
+                                  (float)(int32_t)(uint32_t)rb,(float)(int32_t)(rb>>32)};
+    struct ld_icon_clip_rect pixels={floorf(expanded.l),floorf(expanded.t),ceilf(expanded.r),ceilf(expanded.b)};
+    struct ld_icon_clip_rect clipped=ld_icon_clip_intersect(pixels,target);
+    return ld_icon_rect_ok(clipped)&&ld_icon_rect_contains(target,cur,0)&&ld_icon_rect_contains(cur,clipped,0);
+}
 /* Small, validated vectors from the attested engine. These pointers belong to
  * live Canvas::DrawHyperMaterial, never to Dart or asynchronous state. */
 static inline uintptr_t ld_icon_clip_ptr(const void *p,unsigned off){uintptr_t r;memcpy(&r,(const uint8_t*)p+off,sizeof r);return r;}
