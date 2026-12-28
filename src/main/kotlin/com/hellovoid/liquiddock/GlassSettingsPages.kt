@@ -388,7 +388,7 @@ internal fun GlassIconsPage(
                     prefs,
                     ConfigSchema.Glass.OS4_ICON_RETURN_FADE,
                     "图标返回渐显",
-                    "尚未实现，暂时占位",
+                    "返回桌面图标飞行期间，液态玻璃跟随飞行图标平滑渐显",
                     masterEnabled && liquidEnabled && iconGlass,
                 )
             }

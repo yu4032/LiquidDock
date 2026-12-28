@@ -65,5 +65,38 @@ int main(void) {
     ld_rf_render_begin(&g,8); assert(ld_rf_render_candidate(&g)); assert(!ld_rf_render_candidate(&g));
     ld_rf_render_end(&g);ld_rf_render_begin(&g,8);assert(!ld_rf_render_candidate(&g));
     ld_rf_render_end(&g);ld_rf_render_begin(&g,9);assert(ld_rf_render_candidate(&g));
+    /* Flying draw geometry + scissor transform across all 4 Vulkan pre-rotations. */
+    struct ld_rf_flying_draw fd;
+    const double cx=1000,cy=600,nw=240,nh=240,ew=160,eh=160;
+    const float off_px=6.0f,pad_px=20.0f,donor_cr=36.0f;
+    /* Expected logical quad: body = 240 + 2*6*(240/160) = 258, quad = 258 + 40 = 298 */
+    const float exp_qw=298.0f,exp_qx=(float)(cx-exp_qw*0.5),exp_qy=(float)(cy-exp_qw*0.5);
+    /* quarter 0: identity, 3008x1880 */
+    assert(ld_rf_root_map_init(4,vp,identity,3008,1880,1,&map));
+    assert(ld_rf_compute_flying_draw(&map,cx,cy,nw,nh,ew,eh,off_px,pad_px,donor_cr,3008,1880,&fd));
+    assert(fabsf(fd.quad_alt[0]-exp_qx)<1e-3f && fabsf(fd.quad_alt[1]-exp_qy)<1e-3f);
+    assert(fabsf(fd.quad_alt[2]-exp_qw)<1e-3f && fabsf(fd.quad_alt[3]-exp_qw)<1e-3f);
+    assert(fabsf(fd.cr_px-donor_cr*1.5f)<1e-3f);
+    assert((int32_t)fd.sc_lt==851 && (int32_t)(fd.sc_lt>>32)==451);
+    assert((int32_t)fd.sc_rb==1149 && (int32_t)(fd.sc_rb>>32)==749);
+    /* quarter 1: rot90, physical 1880x3008: px = 1880 - y, py = x */
+    rot90[0]=0.0f;
+    assert(ld_rf_root_map_init(4,vp,rot90,1880,3008,1,&map));
+    assert(ld_rf_compute_flying_draw(&map,cx,cy,nw,nh,ew,eh,off_px,pad_px,donor_cr,1880,3008,&fd));
+    assert((int32_t)fd.sc_lt==1880-749 && (int32_t)(fd.sc_lt>>32)==851);
+    assert((int32_t)fd.sc_rb==1880-451 && (int32_t)(fd.sc_rb>>32)==1149);
+    /* quarter 2: rot180, physical 3008x1880: px = 3008 - x, py = 1880 - y */
+    rot180[13]-=1.0f;
+    assert(ld_rf_root_map_init(4,vp,rot180,3008,1880,1,&map));
+    assert(ld_rf_compute_flying_draw(&map,cx,cy,nw,nh,ew,eh,off_px,pad_px,donor_cr,3008,1880,&fd));
+    assert((int32_t)fd.sc_lt==3008-1149 && (int32_t)(fd.sc_lt>>32)==1880-749);
+    assert((int32_t)fd.sc_rb==3008-851  && (int32_t)(fd.sc_rb>>32)==1880-451);
+    /* quarter 3: rot270, physical 1880x3008: px = y, py = 3008 - x */
+    assert(ld_rf_root_map_init(4,vp,rot270,1880,3008,1,&map));
+    assert(ld_rf_compute_flying_draw(&map,cx,cy,nw,nh,ew,eh,off_px,pad_px,donor_cr,1880,3008,&fd));
+    assert((int32_t)fd.sc_lt==451 && (int32_t)(fd.sc_lt>>32)==3008-1149);
+    assert((int32_t)fd.sc_rb==749 && (int32_t)(fd.sc_rb>>32)==3008-851);
+    /* Mismatched physical extent must be rejected */
+    assert(!ld_rf_compute_flying_draw(&map,cx,cy,nw,nh,ew,eh,off_px,pad_px,donor_cr,3008,1880,&fd));
     return 0;
 }

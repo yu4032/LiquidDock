@@ -48,6 +48,11 @@ static void ld_preview_engine_render(void *engine,int64_t view,uintptr_t *unique
         }
     }
     g_orig_preview_engine_render(engine,view,unique_tree,dpr);
+#ifdef LD_ICON_SF_RENDERER_H
+    ld_rf_set_dpr(dpr);
+    void (*rf_render)(void*)=__atomic_load_n(&g_rf_engine_render_hook,__ATOMIC_ACQUIRE);
+    if(rf_render&&engine)rf_render(engine);
+#endif
 }
 static int ld_preview_scoped_raster(void *frame,const void *tree,bool ignore_cache,void *damage,int64_t view) {
     struct ld_preview_scene_packet packet;

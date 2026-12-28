@@ -67,6 +67,8 @@ int main(void) {
     v.rect[3]=(struct ld_preview_rect){36,117,50,50};
     v.rect[4]=(struct ld_preview_rect){196,117,50,50};
     v.rect[5]=(struct ld_preview_rect){290,120,20,20};
+    v.item_id[0]=1001; v.item_id[1]=1002; v.item_id[2]=1003;
+    v.item_id[3]=1004; v.item_id[4]=1005; v.item_id[5]=1006;
     struct ld_preview_lattice l;
     assert(ld_preview_encode(&v,1,400,180,&l) && l.dims==0x203 && l.mask==0x2f);
     assert(ld_preview_encode(&v,2,400,180,&l) && l.mask==0x2f);
@@ -75,6 +77,17 @@ int main(void) {
     v.direction=1;v.reference_icon_dp=72.f;
     __atomic_store_n(&g_preview_lattice_enabled,1,__ATOMIC_RELEASE);
     assert(ld_preview_lattice_publish(&v));
+    assert(ld_preview_is_exposed_child(1,1001));
+    assert(ld_preview_is_exposed_child(1,1005));
+    assert(!ld_preview_is_exposed_child(1,1006)); /* mini thumbnail rejected */
+    assert(!ld_preview_is_exposed_child(1,9999)); /* unknown item rejected */
+    assert(!ld_preview_is_exposed_child(99,1001)); /* unknown folder rejected */
+    assert(ld_preview_lattice_get(1,400,180,&l));
+    assert(ld_preview_lattice_child_bit(1,1001,&l)==(1u<<0));
+    assert(ld_preview_lattice_child_bit(1,1003,&l)==(1u<<2));
+    assert(ld_preview_lattice_child_bit(1,1004,&l)==(1u<<3));
+    assert(ld_preview_lattice_child_bit(1,1005,&l)==(1u<<5));
+    assert(ld_preview_lattice_child_bit(1,1006,&l)==0u);
     float dp=0;
     assert(ld_preview_lattice_size_candidate(400,180));
     assert(!ld_preview_lattice_size_candidate(200,180));

@@ -716,10 +716,10 @@ static void test_scroll_shared_cache_policy(void) {
     g_scroll_motion_shared_eligible_fn = fake_scroll_shared_eligible;
     fake_scroll_shared_eligible_flag = 1;
 
-    /* Admitted scopes during scroll motion: GLOBAL, LARGE_FOLDER, DOCK, WIDGET */
+    /* Admitted scopes during scroll motion: GLOBAL, LARGE_FOLDER, WIDGET (DOCK stays sharp) */
     const int admitted[] = {
         LD_GLASS_SCOPE_GLOBAL, LD_GLASS_SCOPE_LARGE_FOLDER,
-        LD_GLASS_SCOPE_DOCK, LD_GLASS_SCOPE_WIDGET,
+        LD_GLASS_SCOPE_WIDGET,
     };
     for (unsigned i = 0; i < sizeof admitted / sizeof admitted[0]; i++) {
         ld_glass_filter_scope_put(obj, admitted[i]);
@@ -735,14 +735,20 @@ static void test_scroll_shared_cache_policy(void) {
         assert(g_tls_in_glass_acquire == LD_GLASS_ACQUIRE_OUTSIDE);
     }
 
-    /* Excluded scopes: POPUP, RECENTS, and window_blur == 0 */
-    const int excluded[] = { LD_GLASS_SCOPE_POPUP, LD_GLASS_SCOPE_RECENTS };
+    /* Excluded scopes: POPUP, RECENTS, DOCK, geometry-classified DOCK, and window_blur == 0 */
+    const int excluded[] = { LD_GLASS_SCOPE_POPUP, LD_GLASS_SCOPE_RECENTS, LD_GLASS_SCOPE_DOCK };
     for (unsigned i = 0; i < sizeof excluded / sizeof excluded[0]; i++) {
         ld_glass_filter_scope_put(obj, excluded[i]);
         set_sampling_rate(sampling_other, 0);
         assert(ld_glass_apply_obj(sampling_other, 1) != LD_GLASS_ACQUIRE_SCROLL_SHARED);
         assert(get_sampling_rate(sampling_other) == -1);
     }
+    ld_glass_filter_scope_put(obj, LD_GLASS_SCOPE_GLOBAL);
+    g_ld_gse_tls_kind = LD_GLASS_KIND_DOCK;
+    set_sampling_rate(sampling_other, 0);
+    assert(ld_glass_apply_obj(sampling_other, 1) != LD_GLASS_ACQUIRE_SCROLL_SHARED);
+    assert(get_sampling_rate(sampling_other) == -1);
+    g_ld_gse_tls_kind = LD_GLASS_KIND_LARGE_FOLDER;
     ld_glass_filter_scope_put(obj, LD_GLASS_SCOPE_LARGE_FOLDER);
     sampling_other[0x38] = 0;
     set_sampling_rate(sampling_other, 0);

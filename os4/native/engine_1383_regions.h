@@ -15,6 +15,7 @@ enum ld_engine_1383_feature {
     LD_ENGINE_1383_WS_FADE_SAMPLING=1u<<6,
     LD_ENGINE_1383_WS_MOTION=1u<<7,
     LD_ENGINE_1383_NESTED_RECT_SCOPE=1u<<8,
+    LD_ENGINE_1383_RETURN_PUMP=1u<<9,
 };
 static const struct ld_engine_region ld_engine_1383_regions[]={
     {"Canvas::ClipGeometry",0xc394ecu,0x1c4cu,"d5560b111561f1cc1332c7f58300a58bd827c709ac176cc915a3899772b36d92",LD_ENGINE_1383_ICON_CLIP|LD_ENGINE_1383_FILL_RECT},
@@ -74,6 +75,8 @@ static const struct ld_engine_region ld_engine_1383_regions[]={
     {"ScopedFrame::Raster",0xb230b4u,0x1aecu,"0152727ff48c37dcc612fad3bf6fce20d63136df81a175e2ab07855e2c9db28c",LD_ENGINE_1383_PREVIEW_SCENE},
     {"Rasterizer::DrawToSurfacesUnsafe",0xe36e44u,0x27d4u,"74f0d3dc5068be8bacd1b18102e903954ebe2537d1a12ab53e1db98dfd83eb5e",LD_ENGINE_1383_PREVIEW_SCENE},
     {"DisplayListBuilder::saveLayer",0x7db8b4u,0xa58u,"848c534aba9b21aa28c44ad8b92dfe49f66077ccf97ed42f1b8bd4011be152fa",LD_ENGINE_1383_PREVIEW_SCENE},
+    {"Engine::ScheduleFrame",0xe2c91cu,0x34u,"2930dd0ff1b6fd93a72a807b543a5f322a796759e9d36c8a8f21f0985add4bf9",LD_ENGINE_1383_RETURN_PUMP},
+    {"Shell::OnAnimatorDrawLastLayerTrees",0xe51aacu,0x1a8u,"a3eedf97bb58bc2d9fee892fb5730a0046965ce387594b955b50ae4f31e1ade0",LD_ENGINE_1383_RETURN_PUMP},
 };
 /* Drawer mask provenance hooks exactly the builder also consumed by folder
  * preview transport. Record the complete post-install digest only after the
