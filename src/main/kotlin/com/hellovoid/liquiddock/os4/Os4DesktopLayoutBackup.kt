@@ -70,13 +70,17 @@ object Os4DesktopLayoutBackup {
         val cmd = """
             set -eu
             HOME_DE="/data/user_de/0/com.miui.home"
+            TMP_STAGE="${'$'}(mktemp -d /dev/ld_snap_stage.XXXXXX 2>/dev/null || mktemp -d /data/local/tmp/ld_snap_stage.XXXXXX)"
+            trap 'rm -rf "${'$'}TMP_STAGE"' EXIT
             emit_file() {
                 REL="${'$'}1"
                 SRC="${'$'}2"
                 [ -f "${'$'}SRC" ] || return 0
-                SZ="${'$'}(wc -c < "${'$'}SRC" | tr -d ' \t\r\n')"
+                STAGED="${'$'}TMP_STAGE/item.bin"
+                cp -f "${'$'}SRC" "${'$'}STAGED" 2>/dev/null || return 0
+                SZ="${'$'}(wc -c < "${'$'}STAGED" | tr -d ' \t\r\n')"
                 printf 'FILE %s %s\n' "${'$'}REL" "${'$'}SZ"
-                cat "${'$'}SRC"
+                cat "${'$'}STAGED"
             }
             for base in liquiddock-layout liquiddock-ws-desk liquiddock-ws-layout; do
                 if [ -f "${'$'}HOME_DE/files/${'$'}base.bin" ]; then

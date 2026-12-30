@@ -884,6 +884,28 @@ static void install_grid_hook_unlocked(const struct native_api *api)
                            g_home_options.layout_extra_vaddr, g_home_options.layout_extra_size,
                            g_home_options.widget_scale_targets_present,
                            g_home_options.widget_scale_vaddr, g_home_options.widget_scale_size);
+    {
+        struct ld_dfo_ext_sources ext_src = {
+            .home_opt_present = g_home_options.home_opt_targets_present,
+            .home_opt_vaddr = g_home_options.home_opt_vaddr,
+            .home_opt_size = g_home_options.home_opt_size,
+            .widget_scale_present = g_home_options.widget_scale_targets_present,
+            .widget_scale_vaddr = g_home_options.widget_scale_vaddr,
+            .widget_scale_size = g_home_options.widget_scale_size,
+            .widget_geometry_present = g_home_options.widget_geometry_targets_present,
+            .widget_geometry_vaddr = g_home_options.widget_geometry_vaddr,
+            .widget_geometry_size = g_home_options.widget_geometry_size,
+            .widget_resize_present = g_home_options.widget_resize_targets_present,
+            .widget_resize_vaddr = g_home_options.widget_resize_vaddr,
+            .widget_resize_size = g_home_options.widget_resize_size,
+            .home_margin_vaddr = g_home_options.home_margin_vaddr,
+            .home_margin_size = g_home_options.home_margin_size,
+            .offset_probe_present = g_home_options.offset_probe_present,
+            .offset_probe_vaddr = g_home_options.offset_probe_vaddr,
+            .offset_probe_size = g_home_options.offset_probe_size,
+        };
+        ld_dart_offsets_decode_ext(&lib, &ext_src);
+    }
     if (g_ld_off.grid_ctrl_global_off && !g_grid_ctrl_offset) {
         g_grid_ctrl_offset = g_ld_off.grid_ctrl_global_off;
     }

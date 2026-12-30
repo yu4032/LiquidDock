@@ -3,6 +3,7 @@ package com.hellovoid.liquiddock.os4
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.UserManager
 import android.util.Log
 import androidx.preference.PreferenceManager
 import com.hellovoid.liquiddock.config.ConfigSchema
@@ -18,12 +19,15 @@ import java.io.IOException
 object Os4LayoutSnapshotStore {
     private const val TAG = "LiquidDock-LayoutSnap"
     private const val DIR_NAME = "layout_snapshots"
+    private const val PREFS_NAME = "os4_layout_snapshot_prefs"
+    private const val KEY_MIGRATED = "layout_snapshot_prefs_migrated"
 
     const val KEY_AUTO_ENABLED = "layout_snapshot_auto_enabled"
     const val KEY_INTERVAL_HOURS = "layout_snapshot_interval_hours"
     const val KEY_MAX_COUNT = "layout_snapshot_max_count"
     const val KEY_LAST_HASH = "layout_snapshot_last_hash"
     const val KEY_LAST_MODULE_VERSION = "layout_snapshot_last_module_version"
+    const val KEY_LAST_CAPTURE_MS = "layout_snapshot_last_capture_ms"
 
     const val DEFAULT_INTERVAL_HOURS = 12
     const val MIN_INTERVAL_HOURS = 1
@@ -56,17 +60,73 @@ object Os4LayoutSnapshotStore {
     }
 
     @JvmStatic
+    fun isUserUnlocked(context: Context): Boolean {
+        val um = context.getSystemService(UserManager::class.java)
+        return um == null || um.isUserUnlocked
+    }
+
+    /**
+     * Dedicated SharedPreferences isolated from default prefs so LSPosed Remote Preferences
+     * reconciliation (`copyAll`/`clear`) or preset resets can never wipe snapshot settings.
+     * Performs a one-time migration from legacy default SharedPreferences.
+     */
+    @JvmStatic
+    fun snapshotPrefs(context: Context): SharedPreferences {
+        val appContext = context.applicationContext ?: context
+        val dedicated = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!dedicated.getBoolean(KEY_MIGRATED, false)) {
+            synchronized(CAPTURE_LOCK) {
+                if (!dedicated.getBoolean(KEY_MIGRATED, false)) {
+                    val legacy = runCatching {
+                        PreferenceManager.getDefaultSharedPreferences(appContext)
+                    }.getOrNull()
+                    val ed = dedicated.edit()
+                    if (legacy != null) {
+                        if (!dedicated.contains(KEY_AUTO_ENABLED) && legacy.contains(KEY_AUTO_ENABLED)) {
+                            ed.putBoolean(KEY_AUTO_ENABLED, legacy.getBoolean(KEY_AUTO_ENABLED, false))
+                        }
+                        if (!dedicated.contains(KEY_INTERVAL_HOURS) && legacy.contains(KEY_INTERVAL_HOURS)) {
+                            ed.putInt(KEY_INTERVAL_HOURS, legacy.getInt(KEY_INTERVAL_HOURS, DEFAULT_INTERVAL_HOURS))
+                        }
+                        if (!dedicated.contains(KEY_MAX_COUNT) && legacy.contains(KEY_MAX_COUNT)) {
+                            ed.putInt(KEY_MAX_COUNT, legacy.getInt(KEY_MAX_COUNT, DEFAULT_MAX_COUNT))
+                        }
+                        if (!dedicated.contains(KEY_LAST_HASH) && legacy.contains(KEY_LAST_HASH)) {
+                            legacy.getString(KEY_LAST_HASH, null)?.let { ed.putString(KEY_LAST_HASH, it) }
+                        }
+                        if (!dedicated.contains(KEY_LAST_MODULE_VERSION) && legacy.contains(KEY_LAST_MODULE_VERSION)) {
+                            ed.putLong(KEY_LAST_MODULE_VERSION, legacy.getLong(KEY_LAST_MODULE_VERSION, 0L))
+                        }
+                    }
+                    ed.putBoolean(KEY_MIGRATED, true)
+                    ed.commit()
+                }
+            }
+        }
+        return dedicated
+    }
+
+    @JvmStatic
     fun isAutoEnabled(prefs: SharedPreferences): Boolean =
         prefs.getBoolean(KEY_AUTO_ENABLED, false)
 
     @JvmStatic
+    fun isAutoEnabled(context: Context): Boolean =
+        isAutoEnabled(snapshotPrefs(context))
+
+    @JvmStatic
     fun setAutoEnabled(context: Context, prefs: SharedPreferences, enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AUTO_ENABLED, enabled).apply()
-        if (enabled && prefs.getLong(KEY_LAST_MODULE_VERSION, 0L) <= 0L) {
+        val sp = snapshotPrefs(context)
+        val ed = sp.edit().putBoolean(KEY_AUTO_ENABLED, enabled)
+        if (enabled && sp.getLong(KEY_LAST_MODULE_VERSION, 0L) <= 0L) {
             val currentVer = currentModuleVersionCode(context)
             if (currentVer > 0L) {
-                prefs.edit().putLong(KEY_LAST_MODULE_VERSION, currentVer).apply()
+                ed.putLong(KEY_LAST_MODULE_VERSION, currentVer)
             }
+        }
+        ed.commit()
+        if (prefs !== sp) {
+            prefs.edit().putBoolean(KEY_AUTO_ENABLED, enabled).commit()
         }
         Os4LayoutSnapshotJobService.syncSchedule(context)
     }
@@ -77,7 +137,12 @@ object Os4LayoutSnapshotStore {
 
     @JvmStatic
     fun setIntervalHours(context: Context, prefs: SharedPreferences, hours: Int) {
-        prefs.edit().putInt(KEY_INTERVAL_HOURS, clampIntervalHours(hours)).apply()
+        val clamped = clampIntervalHours(hours)
+        val sp = snapshotPrefs(context)
+        sp.edit().putInt(KEY_INTERVAL_HOURS, clamped).commit()
+        if (prefs !== sp) {
+            prefs.edit().putInt(KEY_INTERVAL_HOURS, clamped).commit()
+        }
         Os4LayoutSnapshotJobService.syncSchedule(context)
     }
 
@@ -88,8 +153,19 @@ object Os4LayoutSnapshotStore {
     @JvmStatic
     fun setMaxCount(context: Context, prefs: SharedPreferences, count: Int) {
         val clamped = clampMaxCount(count)
-        prefs.edit().putInt(KEY_MAX_COUNT, clamped).apply()
+        val sp = snapshotPrefs(context)
+        sp.edit().putInt(KEY_MAX_COUNT, clamped).commit()
+        if (prefs !== sp) {
+            prefs.edit().putInt(KEY_MAX_COUNT, clamped).commit()
+        }
         pruneOldSnapshots(snapshotDir(context), clamped)
+    }
+
+    internal fun isOverdue(nowMs: Long, lastCaptureMs: Long, intervalHours: Int, existingCount: Int): Boolean {
+        if (existingCount <= 0) return true
+        if (lastCaptureMs <= 0L) return true
+        val periodMs = clampIntervalHours(intervalHours).toLong() * 3_600_000L
+        return nowMs - lastCaptureMs >= periodMs
     }
 
     internal fun clampIntervalHours(hours: Int): Int =
@@ -133,10 +209,14 @@ object Os4LayoutSnapshotStore {
         skipIfUnchanged: Boolean,
     ): CaptureResult = synchronized(CAPTURE_LOCK) {
         val appContext = context.applicationContext ?: context
-        val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+        if (!isUserUnlocked(appContext)) {
+            return CaptureResult.Failed("设备尚未解锁")
+        }
+        val gridPrefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+        val snapPrefs = snapshotPrefs(appContext)
         return try {
             val entries = Os4DesktopLayoutBackup.captureLayoutEntries()
-            val hash = Os4DesktopLayoutBackup.computeLayoutHash(prefs, entries)
+            val hash = Os4DesktopLayoutBackup.computeLayoutHash(gridPrefs, entries)
             val dir = snapshotDir(appContext)
             if (!dir.exists() && !dir.mkdirs()) {
                 return CaptureResult.Failed("无法创建快照目录")
@@ -144,7 +224,8 @@ object Os4LayoutSnapshotStore {
             val existingCount = dir.listFiles()?.count {
                 it.isFile && parseSnapshotFileName(it.name) != null
             } ?: 0
-            if (skipIfUnchanged && existingCount > 0 && hash == prefs.getString(KEY_LAST_HASH, null)) {
+            if (skipIfUnchanged && existingCount > 0 && hash == snapPrefs.getString(KEY_LAST_HASH, null)) {
+                snapPrefs.edit().putLong(KEY_LAST_CAPTURE_MS, System.currentTimeMillis()).commit()
                 return CaptureResult.SkippedUnchanged
             }
 
@@ -163,7 +244,7 @@ object Os4LayoutSnapshotStore {
             val tmpFile = File(dir, ".${finalFile.name}.tmp")
             try {
                 FileOutputStream(tmpFile).use { fos ->
-                    Os4DesktopLayoutBackup.writeLayoutArchive(fos, prefs, entries, safeReason, hash)
+                    Os4DesktopLayoutBackup.writeLayoutArchive(fos, gridPrefs, entries, safeReason, hash)
                 }
                 if (!tmpFile.renameTo(finalFile)) {
                     throw IOException("保存快照文件失败")
@@ -172,8 +253,11 @@ object Os4LayoutSnapshotStore {
                 if (tmpFile.exists()) tmpFile.delete()
             }
 
-            prefs.edit().putString(KEY_LAST_HASH, hash).apply()
-            pruneOldSnapshots(dir, maxCount(prefs))
+            snapPrefs.edit()
+                .putString(KEY_LAST_HASH, hash)
+                .putLong(KEY_LAST_CAPTURE_MS, bump)
+                .commit()
+            pruneOldSnapshots(dir, maxCount(snapPrefs))
             val info = readSnapshotInfo(finalFile, bump, safeReason)
             Log.i(TAG, "Captured layout snapshot: ${finalFile.name} (${info.fileCount} files, ${info.sizeBytes} bytes)")
             CaptureResult.Saved(info)
@@ -185,14 +269,33 @@ object Os4LayoutSnapshotStore {
     }
 
     @JvmStatic
+    fun captureIfOverdue(context: Context): CaptureResult? {
+        val appContext = context.applicationContext ?: context
+        if (!isUserUnlocked(appContext)) return null
+        val snapPrefs = snapshotPrefs(appContext)
+        if (!isAutoEnabled(snapPrefs)) return null
+        val dir = snapshotDir(appContext)
+        val parsed = dir.listFiles()?.mapNotNull { file ->
+            if (!file.isFile) null else parseSnapshotFileName(file.name)?.first
+        } ?: emptyList()
+        val newestTs = parsed.maxOrNull() ?: 0L
+        val lastMs = maxOf(snapPrefs.getLong(KEY_LAST_CAPTURE_MS, 0L), newestTs)
+        if (!isOverdue(System.currentTimeMillis(), lastMs, intervalHours(snapPrefs), parsed.size)) {
+            return null
+        }
+        return captureSnapshot(appContext, REASON_AUTO, skipIfUnchanged = true)
+    }
+
+    @JvmStatic
     fun capturePreUpdateIfNeeded(context: Context, forceCheckVersion: Boolean) {
         val appContext = context.applicationContext ?: context
-        val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+        if (!isUserUnlocked(appContext)) return
+        val snapPrefs = snapshotPrefs(appContext)
         val currentVer = currentModuleVersionCode(appContext)
-        val previousVer = prefs.getLong(KEY_LAST_MODULE_VERSION, 0L)
-        if (!isAutoEnabled(prefs)) {
+        val previousVer = snapPrefs.getLong(KEY_LAST_MODULE_VERSION, 0L)
+        if (!isAutoEnabled(snapPrefs)) {
             if (currentVer > 0L && currentVer != previousVer) {
-                prefs.edit().putLong(KEY_LAST_MODULE_VERSION, currentVer).apply()
+                snapPrefs.edit().putLong(KEY_LAST_MODULE_VERSION, currentVer).commit()
             }
             return
         }
@@ -201,11 +304,13 @@ object Os4LayoutSnapshotStore {
         } else {
             true
         }
+        var captureOk = true
         if (shouldCapture) {
-            captureSnapshot(appContext, REASON_PRE_UPDATE, skipIfUnchanged = false)
+            val result = captureSnapshot(appContext, REASON_PRE_UPDATE, skipIfUnchanged = false)
+            captureOk = result !is CaptureResult.Failed
         }
-        if (currentVer > 0L && currentVer != previousVer) {
-            prefs.edit().putLong(KEY_LAST_MODULE_VERSION, currentVer).apply()
+        if (captureOk && currentVer > 0L && currentVer != previousVer) {
+            snapPrefs.edit().putLong(KEY_LAST_MODULE_VERSION, currentVer).commit()
         }
     }
 

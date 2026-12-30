@@ -318,49 +318,115 @@ static bool ld_icon_find_sys_rad_check(uintptr_t sys_rt,
     return false;
 }
 
-/* Attest before any mutation of the two builder bodies. The complete
- * builders, scale consumer, matrix computation and typed allocation stubs
- * are the ABI witnesses for the paint-only size adjustment. */
+/* Decode a Dart AOT AllocateObject stub:
+ *   mov  x2, #imm16_lo        (0xd2800002 | (lo << 5))
+ *   movk x2, #imm16_hi, lsl16 (0xf2a00002 | (hi << 5))
+ * Header tag bits [31:12] hold the 20-bit class ID. */
+static uint32_t ld_icon_decode_alloc_stub_cid(uintptr_t stub)
+{
+    if (!stub || !executable_range(stub, 12u)) return 0u;
+    const uint32_t *w = (const uint32_t *)stub;
+    if ((w[0] & 0xffe0001fu) != 0xd2800002u) return 0u;
+    if ((w[1] & 0xffe0001fu) != 0xf2a00002u) return 0u;
+    uint32_t lo = (w[0] >> 5) & 0xffffu;
+    uint32_t hi = (w[1] >> 5) & 0xffffu;
+    uint32_t cid = ((hi << 16) | lo) >> 12;
+    return (cid >= 0x40u && cid < 0x10000u) ? cid : 0u;
+}
+
+static uintptr_t ld_icon_decode_bl_target(uintptr_t pc, uint32_t insn)
+{
+    if ((insn & 0xfc000000u) != 0x94000000u) return 0u;
+    int32_t imm26 = (int32_t)(insn & 0x03ffffffu);
+    if (imm26 & 0x02000000) imm26 |= (int32_t)0xfc000000u;
+    return (uintptr_t)((intptr_t)pc + ((intptr_t)imm26 << 2));
+}
+
+static int ld_icon_decode_paint_scale_builder(uintptr_t fn_rt, size_t max_bytes,
+                                              uintptr_t *out_site, uint32_t *out_scale_cid,
+                                              uint32_t *out_box_cid, size_t *out_align_pp)
+{
+    if (!fn_rt || max_bytes < 0x1c0u || !executable_range(fn_rt, max_bytes)) return 0;
+    const uint32_t *w = (const uint32_t *)fn_rt;
+    size_t n = max_bytes / 4u;
+    for (size_t i = 0x20u; i + 4u < n; ++i) {
+        if (w[i] != 0xfc027000u) continue;                 /* stur d0, [x0, #0x27] */
+        if ((w[i + 1u] & 0xffc003ffu) != 0x91400361u) continue; /* add x1, x27, #hi, lsl #12 */
+        if ((w[i + 2u] & 0xffc003ffu) != 0xf9400021u) continue; /* ldr x1, [x1, #lo] */
+        if (w[i + 3u] != 0xb802f001u) continue;            /* stur w1, [x0, #0x2f] */
+        if (w[i - 1u] != 0xfc407020u && w[i - 1u] != 0x1e6e1000u) continue;
+        size_t hi = (size_t)((w[i + 1u] >> 10) & 0xfffu) << 12;
+        size_t lo = (size_t)((w[i + 2u] >> 10) & 0xfffu) * 8u;
+        size_t pp_off = hi + lo;
+        uint32_t scale_cid = 0u, box_cid = 0u;
+        size_t scan_lo = (i > 40u) ? (i - 40u) : 0u;
+        for (size_t j = i; j-- > scan_lo;) {
+            uintptr_t tgt = ld_icon_decode_bl_target(fn_rt + j * 4u, w[j]);
+            uint32_t cid = tgt ? ld_icon_decode_alloc_stub_cid(tgt) : 0u;
+            if (!cid) continue;
+            if (!scale_cid) {
+                scale_cid = cid;
+            } else {
+                box_cid = cid;
+                break;
+            }
+        }
+        if (scale_cid && box_cid && pp_off >= 0x1000u) {
+            *out_site = fn_rt + i * 4u;
+            *out_scale_cid = scale_cid;
+            *out_box_cid = box_cid;
+            *out_align_pp = pp_off;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Dynamically attest both builder bodies before mutation: both must expose the
+ * exact LiteFolmeOpacityScale target-scale store, matching Alignment.center
+ * pool offset, and identical (LiteFolmeOpacityScale, SizedBox) class IDs. */
 static int ld_icon_attest_paint_scale(const ld_lib_info *lib, uintptr_t body, uintptr_t common)
 {
-    static const struct { uintptr_t va; size_t len; unsigned char sha[32]; } witness[] = {
-        { 0x1ae26acu, 796u, { 0xf6,0x4b,0x94,0xda,0x05,0x8b,0x7b,0xe9,0x71,0xe3,0xb3,0x3b,0xd2,0x1e,0x51,0xf7,0x0a,0x29,0xa2,0x1b,0xa7,0x3f,0x4b,0x4f,0xd2,0xe1,0xfa,0xc6,0x62,0xe2,0x28,0x7d } },
-        { 0x17ed69cu, 604u, { 0x44,0xfe,0x41,0xdf,0xbc,0x62,0xd2,0x4f,0xf3,0xd8,0xc6,0x07,0xb9,0xca,0x7a,0x6f,0xe5,0x81,0x7b,0xe3,0x5c,0x1c,0x4d,0xd3,0x74,0x8a,0xdf,0x83,0x30,0x93,0xf9,0x17 } },
-        { 0x11715fcu, 372u, { 0x37,0x26,0x70,0xf1,0x9d,0x29,0x54,0x4e,0x03,0xc5,0x04,0xaf,0x44,0x2f,0xa5,0xd7,0xbc,0x45,0xed,0x5f,0xd3,0xc9,0x19,0xec,0x2e,0xbe,0xf5,0xcc,0x52,0xc3,0x1b,0xab } },
-        { 0x1222044u, 1972u, { 0x70,0x64,0xa8,0xb4,0xec,0xe5,0xc1,0xa2,0x46,0x69,0x57,0x3d,0x57,0x2a,0xb8,0xc1,0xb0,0xf6,0x33,0xe2,0x25,0xaf,0xa7,0x78,0xf2,0x37,0x3b,0xd3,0x5c,0x39,0x1b,0x21 } },
-        { 0x167a1dcu, 628u, { 0x73,0xeb,0x50,0x33,0xcc,0x4d,0xac,0x22,0x10,0x32,0xe9,0x2c,0x01,0x5a,0x70,0x4b,0xa9,0x46,0xcb,0xd3,0x88,0xb6,0xe3,0x7d,0xe5,0xfc,0x18,0x02,0x75,0x6c,0x9e,0xf7 } },
-        { 0x1785398u, 304u, { 0xc5,0x10,0x55,0x1b,0x11,0x2d,0x01,0xbc,0x04,0xe5,0x1f,0x9e,0x76,0x62,0xb9,0xc0,0x64,0xf6,0xce,0x71,0x6c,0xff,0x89,0xbd,0x4d,0x06,0x70,0x1a,0x7b,0x3e,0x48,0x36 } },
-        { 0x1e66898u, 12u, { 0xb3,0x13,0x30,0xc9,0x40,0xda,0xec,0xa5,0x34,0x16,0x5d,0x13,0xb2,0x3c,0xe2,0x86,0x7f,0xe0,0x6e,0x2e,0x1e,0xfa,0x8e,0xe9,0xfc,0xe7,0xa1,0x73,0xbc,0x7d,0xcc,0xc6 } },
-        { 0x1cf23e0u, 12u, { 0x53,0xd1,0x2f,0xe0,0x54,0x15,0x49,0x58,0x7e,0x9b,0x9e,0xa9,0xe2,0xdf,0x6d,0x8d,0x5d,0x8f,0xc2,0x3b,0xb8,0xc2,0xa4,0x83,0x8b,0x6c,0x8c,0xda,0x0e,0x23,0xab,0xa7 } },
-        { 0x1cc4410u, 12u, { 0xe5,0xf0,0x39,0x6b,0x93,0xc0,0x39,0x64,0x7b,0x4e,0x61,0xe3,0xb6,0x6b,0xea,0xf1,0x6b,0x99,0x35,0x93,0x27,0xdd,0x83,0x1c,0xef,0xc8,0xd2,0x3b,0x68,0xe9,0xf4,0x0c } },
-        { 0x1e229e0u, 12u, { 0xac,0xd0,0x3f,0xac,0x63,0xdf,0x7d,0x51,0xb0,0xe3,0x50,0x35,0xbe,0x52,0x49,0x74,0xb9,0x19,0xc8,0xaf,0xef,0x54,0x4e,0xb7,0xd2,0xe5,0xe7,0xe4,0x04,0xa6,0xa6,0x30 } },
-        { 0x1ab363cu, 196u, { 0xd5,0x56,0xd5,0x32,0xaa,0x99,0x15,0x0f,0x07,0xc4,0x8b,0x46,0x91,0x92,0x3a,0x4b,0x51,0xea,0x73,0x22,0x62,0x91,0x5a,0x80,0xa8,0x96,0x8f,0x39,0xc3,0xa8,0x66,0xb4 } },
-        { 0x18ae548u, 304u, { 0x5b,0x0a,0xe0,0x84,0x83,0xc0,0xf5,0x32,0xad,0x30,0xe7,0xdd,0xeb,0x8e,0xb1,0x28,0xae,0xbf,0xc1,0x2f,0x6a,0x73,0xac,0x85,0x56,0x32,0xf6,0x81,0x01,0x3b,0x06,0x3a } },
-    };
-    uintptr_t rt=0;
-    for (size_t i=0; i<sizeof witness/sizeof *witness; ++i) {
-        if (!ld_preview_diag_body(lib,witness[i].va,witness[i].len,witness[i].sha,&rt) ||
-            (i==0 && rt!=body) || (i==1 && rt!=common)) return 0;
-    }
+    (void)lib;
+    uintptr_t body_site = 0, common_site = 0;
+    uint32_t b_sc = 0, b_bx = 0, c_sc = 0, c_bx = 0;
+    size_t b_pp = 0, c_pp = 0;
+    if (!ld_icon_decode_paint_scale_builder(body, 0x300u, &body_site, &b_sc, &b_bx, &b_pp) ||
+        !ld_icon_decode_paint_scale_builder(common, 0x260u, &common_site, &c_sc, &c_bx, &c_pp))
+        return 0;
+    if (b_sc != c_sc || b_bx != c_bx || b_pp != c_pp) return 0;
+    g_icon_paint_scale_body_site = body_site;
+    g_icon_paint_scale_common_site = common_site;
+    g_icon_paint_scale_cid = b_sc;
+    g_icon_paint_box_cid = b_bx;
+    g_icon_paint_align_pp_off = b_pp;
+    ld_blog("icon glass paint scale attested dynamically: scale_cid=%#x box_cid=%#x align_pp=%#zx",
+            b_sc, b_bx, b_pp);
     return 1;
 }
 
 static void ld_icon_install_paint_scale(const struct native_api *api, uintptr_t body, uintptr_t common)
 {
+    (void)body;
+    (void)common;
     if (__atomic_load_n(&g_icon_paint_scale_attested,__ATOMIC_ACQUIRE)!=1 ||
-        __atomic_load_n(&g_icon_paint_scale_ready,__ATOMIC_ACQUIRE)) return;
-    static const uint32_t expected[]={0xfc027000u,0x91402361u,0xf9422821u,0xb802f001u};
+        __atomic_load_n(&g_icon_paint_scale_ready,__ATOMIC_ACQUIRE) ||
+        !g_icon_paint_scale_body_site || !g_icon_paint_scale_common_site) return;
     const struct {uintptr_t site; void *replacement; void **original;} hooks[]={
-        { body+0x224u, (void *)repl_icon_paint_scale_body, &g_orig_icon_paint_scale_body },
-        { common+0x1a8u, (void *)repl_icon_paint_scale_common, &g_orig_icon_paint_scale_common }
+        { g_icon_paint_scale_body_site, (void *)repl_icon_paint_scale_body, &g_orig_icon_paint_scale_body },
+        { g_icon_paint_scale_common_site, (void *)repl_icon_paint_scale_common, &g_orig_icon_paint_scale_common }
     };
     for (size_t i=0; i<sizeof hooks/sizeof *hooks; ++i) {
         uintptr_t site=hooks[i].site;
         if (*hooks[i].original) continue;
-        if (!executable_range(site-4,sizeof expected+4) ||
-            *(const uint32_t *)(site-4)!=0x1e6e1000u ||
-            memcmp((const void *)site,expected,sizeof expected) ||
-            !ld_pin_code_pages_soft(site,sizeof expected)) continue;
+        if (!executable_range(site-4u, 20u)) continue;
+        const uint32_t *w = (const uint32_t *)site;
+        if (w[-1] != 0x1e6e1000u ||
+            w[0] != 0xfc027000u ||
+            (w[1] & 0xffc003ffu) != 0x91400361u ||
+            (w[2] & 0xffc003ffu) != 0xf9400021u ||
+            w[3] != 0xb802f001u ||
+            !ld_pin_code_pages_soft(site, 16u)) continue;
         void *backup=NULL;
         if (api->hook((void *)site,hooks[i].replacement,&backup)==0 && backup)
             *hooks[i].original=backup;

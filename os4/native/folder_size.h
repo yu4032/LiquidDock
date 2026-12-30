@@ -190,13 +190,25 @@ static bool ld_ft_decode_set_hide_fields(uintptr_t set_fn, size_t sz,
         for (size_t j = i + 1; j < i + 4 && j + 2 < n; j++) {
             uint32_t l = code[j];
             size_t cand = 0;
+            size_t bl_start = j + 1;
             if ((l & 0xffe00c00u) == 0xb8400000u) {
                 uint32_t rn = (l >> 5) & 31u;
                 size_t imm9 = (size_t)((l >> 12) & 0x1ffu);
                 if (rn != 29u && imm9 >= 0x20u && imm9 < 0x1ffu) cand = imm9;
+            } else if ((l & 0xffe00000u) == 0xd2800000u && j + 1 < n) {
+                uint32_t rt = l & 31u;
+                uint32_t l1 = code[j + 1];
+                if ((l1 & 0xffe0cc00u) == 0xb8604800u
+                        && ((l1 >> 16) & 31u) == rt && ((l1 >> 5) & 31u) != 29u) {
+                    size_t imm16 = (size_t)((l >> 5) & 0xffffu);
+                    if (imm16 >= 0x20u && imm16 < 0x400u) {
+                        cand = imm16;
+                        bl_start = j + 2;
+                    }
+                }
             }
             if (!cand) continue;
-            for (size_t k = j + 1; k < j + 5 && k < n; k++) {
+            for (size_t k = bl_start; k < bl_start + 4 && k < n; k++) {
                 if (ld_ft_decode_bl((uintptr_t)(code + k), code[k])) {
                     rx = cand;
                     break;
@@ -440,8 +452,10 @@ static void ld_folder_size_install(const struct native_api *api, const ld_lib_in
             uintptr_t builder = 0;
             const uint32_t visibility_words[] = {0xf85e03a1, 0xf85e83a2, 0xf81d83a3, 0xb841f044};
             if (ld_vaddr_to_runtime(lib, conf->folder_size_vaddr[2], &builder)) {
-                size_t scan_sz = conf->folder_size_size[2] + 0xa00;
-                uintptr_t vis_site = ld_find_words_in_range(builder, scan_sz, visibility_words, 4);
+                uintptr_t vis_site = ld_find_words_in_range(builder, conf->folder_size_size[2], visibility_words, 4);
+                if (!vis_site) {
+                    vis_site = ld_find_words_in_range(builder, conf->folder_size_size[2] + 0xa00u, visibility_words, 4);
+                }
                 if (vis_site && ld_install_alignment_site(api, vis_site, visibility_words,
                         repl_folder_title_visibility, &g_orig_folder_title_visibility)) {
                     ld_blog("big folder title visibility installed: show=%d", conf->big_folder_title_enabled);

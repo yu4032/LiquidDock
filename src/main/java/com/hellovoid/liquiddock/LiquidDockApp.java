@@ -23,9 +23,21 @@ public final class LiquidDockApp extends Application
     private SharedPreferences localPreferences;
     private boolean reconciling;
 
+    private volatile boolean unlockedInitialized;
+
     @Override
     public void onCreate() {
         super.onCreate();
+        ensureUnlockedInit();
+    }
+
+    public synchronized void ensureUnlockedInit() {
+        if (unlockedInitialized) return;
+        if (!com.hellovoid.liquiddock.os4.Os4LayoutSnapshotStore.isUserUnlocked(this)) {
+            Log.i("LiquidDock", "Direct Boot: deferring CE preferences and snapshot init until unlock");
+            return;
+        }
+        unlockedInitialized = true;
         localPreferences = PreferenceManager.getDefaultSharedPreferences(this);
         ensureWidgetDiscoveryToken();
         localPreferences.registerOnSharedPreferenceChangeListener(this);
@@ -33,6 +45,7 @@ public final class LiquidDockApp extends Application
         new Thread(() -> {
             try {
                 com.hellovoid.liquiddock.os4.Os4LayoutSnapshotStore.capturePreUpdateIfNeeded(this, true);
+                com.hellovoid.liquiddock.os4.Os4LayoutSnapshotStore.captureIfOverdue(this);
                 com.hellovoid.liquiddock.os4.Os4LayoutSnapshotJobService.syncSchedule(this);
             } catch (Throwable error) {
                 Log.w("LiquidDock", "layout snapshot init failed", error);
