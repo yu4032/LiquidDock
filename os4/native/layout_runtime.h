@@ -335,6 +335,7 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     int other=1-direction;
     int other_cols=other?g_grid_rows:g_grid_cols;
     int other_rows=other?g_grid_cols:g_grid_rows;
+    int source_corrupt=0;
     if(!is_ws_allapps) {
         int check_c=(initial||square)?cols:oldcols;
         int check_r=(initial||square)?rows:oldrows;
@@ -344,6 +345,15 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
                 ld_blog("layout rotation recovered stale old grid %dx%d -> %dx%d",
                         oldcols,oldrows,other_cols,other_rows);
                 oldcols=other_cols; oldrows=other_rows;
+            } else if(!initial && !square &&
+                      g_rotation_direction==direction && g_runtime_direction==direction &&
+                      g_runtime_columns==cols && g_runtime_rows==rows) {
+                /* Do not surrender the whole page to vendor reflow when a single
+                 * corrupt/oversized/overlapping widget invalidates source[]. */
+                source_corrupt=1;
+                if(oldcols!=other_cols || oldrows!=other_rows) {
+                    oldcols=other_cols; oldrows=other_rows;
+                }
             } else {
                 goto done;
             }
@@ -430,22 +440,57 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
     memory->columns=g_grid_cols; memory->rows=g_grid_rows;
     /* A stock-to-custom resize is not an orientation switch. Square-grid
      * transactions intentionally synthesize old dimensions. */
-    if(!initial && (square || (oldcols==other_cols && oldrows==other_rows))
+    if(!initial && !source_corrupt && (square || (oldcols==other_cols && oldrows==other_rows))
             && ld_layout_valid(source,count,other_cols,other_rows)) {
         memcpy(memory->items[other],source,count*sizeof *source);
         memory->count[other]=(uint32_t)count;
     }
+    int saved=0;
     if(!ld_layout_plan(source,count,cols,rows,memory->items[direction],memory->count[direction],target)) {
+        unsigned char *valid_mask=calloc(count,1);
+        size_t valid_count=0;
+        if(!valid_mask ||
+           !ld_layout_plan_isolated(source,count,cols,rows,memory->items[direction],memory->count[direction],
+                                    target,valid_mask,&valid_count)) {
+            free(valid_mask);
+            pthread_mutex_unlock(&g_layout_io_lock);
+            ld_blog("layout restore cannot fit same-page items; no changes");
+            free(memory);
+            goto done;
+        }
+        struct ld_layout_item *v_src=calloc(valid_count,sizeof *v_src),
+                              *v_tgt=calloc(valid_count,sizeof *v_tgt);
+        uintptr_t *v_cells=calloc(valid_count,sizeof *v_cells),
+                  *v_models=calloc(valid_count,sizeof *v_models);
+        if(v_src && v_tgt && v_cells && v_models) {
+            size_t w=0;
+            for(size_t i=0;i<count;i++) {
+                if(!valid_mask[i]) continue;
+                v_src[w]=source[i]; v_tgt[w]=target[i];
+                v_cells[w]=cells[i]; v_models[w]=models[i];
+                w++;
+            }
+            memcpy(memory->items[direction],v_tgt,valid_count*sizeof *v_tgt);
+            memory->count[direction]=(uint32_t)valid_count;
+            memory->active_direction=direction;
+            saved=ld_layout_publish_verified_locked(slot,layout_file,memory,v_cells,v_models,v_src,v_tgt,valid_count);
+            if(saved) {
+                ld_blog("layout rotation isolated %zu illegal item(s); restored %zu healthy items to %dx%d",
+                        count - valid_count, valid_count, cols, rows);
+            }
+        }
+        free(v_src); free(v_tgt); free(v_cells); free(v_models); free(valid_mask);
         pthread_mutex_unlock(&g_layout_io_lock);
-        ld_blog("layout restore cannot fit same-page items; no changes");
         free(memory);
+        if(!saved) goto done;
+        g_restore_ready=1;
         goto done;
     }
     memcpy(memory->items[direction],target,count*sizeof *target); memory->count[direction]=(uint32_t)count;
     memory->active_direction=direction;
     /* Let the original Dart continuation publish through the launcher's own
      * database engine. Never open or rewrite its live database here. */
-    int saved=ld_layout_publish_verified_locked(slot,layout_file,memory,cells,models,source,target,count);
+    saved=ld_layout_publish_verified_locked(slot,layout_file,memory,cells,models,source,target,count);
     pthread_mutex_unlock(&g_layout_io_lock);
     free(memory);
     if(!saved) goto done;

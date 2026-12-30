@@ -214,6 +214,87 @@ finish:
     free(plan);free(page);free(packed);free(saved);free(indices);free(done);
     return ok;
 }
+/* Fault-isolating fallback planner used only when ld_layout_plan fails (e.g. a
+ * corrupt/oversized widget with sx>c, sy>r, sx<=0, duplicate ID, or page
+ * overflow). Plans all healthy items into valid non-overlapping positions in
+ * c x r and sets valid_mask[i]=1 for placed items, 0 for isolated bad items. */
+static inline int ld_layout_plan_isolated(const struct ld_layout_item *source,size_t n,int c,int r,
+        const struct ld_layout_item *remembered,size_t rn,struct ld_layout_item *output,
+        unsigned char *valid_mask,size_t *out_valid_count) {
+    if(out_valid_count) *out_valid_count=0;
+    if(!source || !output || !valid_mask || !n || n>LD_LAYOUT_MAX_ITEMS || rn>LD_LAYOUT_MAX_ITEMS
+            || c<2 || c>LD_LAYOUT_MAX_DIM || r<2 || r>LD_LAYOUT_MAX_DIM || (rn && !remembered)) return 0;
+    memset(valid_mask,0,n);
+    memcpy(output,source,n*sizeof *output);
+    struct ld_layout_item *good=calloc(n,sizeof *good),*good_out=calloc(n,sizeof *good_out);
+    size_t *good_idx=calloc(n,sizeof *good_idx);
+    unsigned char *placed=calloc(n,1);
+    int ok=0;
+    if(!good || !good_out || !good_idx || !placed) goto done;
+    size_t gn=0;
+    for(size_t i=0;i<n;i++) {
+        if(source[i].id<0 || source[i].screen<0 || source[i].sx<=0 || source[i].sy<=0
+                || source[i].sx>c || source[i].sy>r) continue;
+        int dup=0;
+        for(size_t j=0;j<gn;j++) if(good[j].id==source[i].id) { dup=1; break; }
+        if(dup) continue;
+        good[gn]=source[i]; good_idx[gn]=i; gn++;
+    }
+    if(!gn) goto done;
+    if(ld_layout_plan(good,gn,c,r,remembered,rn,good_out)) {
+        for(size_t k=0;k<gn;k++) {
+            output[good_idx[k]]=good_out[k];
+            valid_mask[good_idx[k]]=1;
+        }
+        if(out_valid_count) *out_valid_count=gn;
+        ok=1;
+        goto done;
+    }
+    /* Page overflow fallback: preserve remembered healthy items first, then
+     * greedily place remaining healthy items so one overflowing widget never
+     * forces the entire page back to vendor reflow. */
+    size_t pn=0;
+    if(ld_layout_valid(remembered,rn,c,r)) {
+        for(size_t k=0;k<gn;k++) {
+            for(size_t j=0;j<rn;j++) {
+                if(good[k].id==remembered[j].id && good[k].screen==remembered[j].screen
+                        && good[k].sx==remembered[j].sx && good[k].sy==remembered[j].sy) {
+                    if(ld_layout_free(&remembered[j],good_out,placed,gn)) {
+                        good_out[k]=remembered[j]; placed[k]=1; pn++;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    for(size_t k=0;k<gn;k++) {
+        if(placed[k]) continue;
+        struct ld_layout_item a=good[k], winner=a;
+        uint64_t best_d=UINT64_MAX;
+        for(int y=0;y+a.sy<=r && best_d;y++) for(int x=0;x+a.sx<=c && best_d;x++) {
+            a.x=x; a.y=y;
+            if(!ld_layout_free(&a,good_out,placed,gn)) continue;
+            int64_t dx=(int64_t)x-good[k].x, dy=(int64_t)y-good[k].y;
+            uint64_t d=(uint64_t)(dx*dx)+(uint64_t)(dy*dy);
+            if(d<best_d) { best_d=d; winner=a; }
+        }
+        if(best_d!=UINT64_MAX) { good_out[k]=winner; placed[k]=1; pn++; }
+    }
+    if(pn>0) {
+        size_t vc=0;
+        for(size_t k=0;k<gn;k++) {
+            if(!placed[k]) continue;
+            output[good_idx[k]]=good_out[k];
+            valid_mask[good_idx[k]]=1;
+            vc++;
+        }
+        if(out_valid_count) *out_valid_count=vc;
+        ok=1;
+    }
+done:
+    free(good); free(good_out); free(good_idx); free(placed);
+    return ok;
+}
 static inline uint32_t ld_layout_checksum(const void *p,size_t n) {
     const unsigned char *b=p; uint32_t h=2166136261u;
     for(size_t i=0;i<n;i++) { h^=b[i]; h*=16777619u; }

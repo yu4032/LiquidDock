@@ -488,6 +488,25 @@ int main(void) {
     uintptr_t cell=object(19+2*i);
     assert(ld_heap_i64(cell,0xb)==m1x1.items[0][i].x && ld_heap_i64(cell,0x13)==m1x1.items[0][i].y);
    }
+   /* Corrupt/oversized widget (sx=6 > portrait cols=4) in live rotation must be
+    * isolated so the 24 healthy 1x1 icons still rotate cleanly without vendor fallback. */
+   unlink(LD_LAYOUT_FILE);
+   word(obj[8],11,50); /* 25 items: 24 healthy 1x1 + 1 illegal 6x2 widget */
+   for(int i=0;i<25;i++) {
+    uintptr_t model=object(18+2*i),cell=object(19+2*i);
+    word(obj[10],15+i*4,(uint32_t)cell);word(cell,7,(uint32_t)model);
+    int sx=(i==24)?6:1, sy=(i==24)?2:1;
+    int x=(i==24)?0:(i%8), y=(i==24)?0:(i/8);
+    integer(cell,0xb,x);integer(cell,0x13,y);integer(model,7,300+i);
+    integer(model,0x1f,sx);integer(model,0x27,sy);
+    integer(model,0x2f,1);integer(model,0x37,x);integer(model,0x3f,y);integer(model,0x47,-100);
+   }
+   integer(obj[0],7,8);integer(obj[0],15,4);c.x[3]=4;c.x[5]=8;
+   g_runtime_columns=4;g_runtime_rows=8;g_runtime_direction=g_rotation_direction=1;
+   ld_observe_process(&c);ld_process_mid(&c);
+   assert(g_restore_ready && g_process_mid_next==(void*)g_process_resume);
+   struct ld_layout_memory iso_saved;
+   assert(ld_layout_load(LD_LAYOUT_FILE,&iso_saved) && iso_saved.count[1]==24 && ld_layout_memory_valid(&iso_saved));
   }
  }
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
