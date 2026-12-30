@@ -732,7 +732,7 @@ struct ld_dfo_ext_sources {
     const size_t *offset_probe_size;
 };
 
-static void ld_dart_offsets_decode_ext(const ld_lib_info *lib, const struct ld_dfo_ext_sources *src)
+static inline void ld_dart_offsets_decode_ext(const ld_lib_info *lib, const struct ld_dfo_ext_sources *src)
 {
     static uint32_t done_mask;
     if (!lib || !src) return;
