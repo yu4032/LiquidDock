@@ -214,6 +214,87 @@ finish:
     free(plan);free(page);free(packed);free(saved);free(indices);free(done);
     return ok;
 }
+/* Fault-isolating fallback planner used only when ld_layout_plan fails (e.g. a
+ * corrupt/oversized widget with sx>c, sy>r, sx<=0, duplicate ID, or page
+ * overflow). Plans all healthy items into valid non-overlapping positions in
+ * c x r and sets valid_mask[i]=1 for placed items, 0 for isolated bad items. */
+static inline int ld_layout_plan_isolated(const struct ld_layout_item *source,size_t n,int c,int r,
+        const struct ld_layout_item *remembered,size_t rn,struct ld_layout_item *output,
+        unsigned char *valid_mask,size_t *out_valid_count) {
+    if(out_valid_count) *out_valid_count=0;
+    if(!source || !output || !valid_mask || !n || n>LD_LAYOUT_MAX_ITEMS || rn>LD_LAYOUT_MAX_ITEMS
+            || c<2 || c>LD_LAYOUT_MAX_DIM || r<2 || r>LD_LAYOUT_MAX_DIM || (rn && !remembered)) return 0;
+    memset(valid_mask,0,n);
+    memcpy(output,source,n*sizeof *output);
+    struct ld_layout_item *good=calloc(n,sizeof *good),*good_out=calloc(n,sizeof *good_out);
+    size_t *good_idx=calloc(n,sizeof *good_idx);
+    unsigned char *placed=calloc(n,1);
+    int ok=0;
+    if(!good || !good_out || !good_idx || !placed) goto done;
+    size_t gn=0;
+    for(size_t i=0;i<n;i++) {
+        if(source[i].id<0 || source[i].screen<0 || source[i].sx<=0 || source[i].sy<=0
+                || source[i].sx>c || source[i].sy>r) continue;
+        int dup=0;
+        for(size_t j=0;j<gn;j++) if(good[j].id==source[i].id) { dup=1; break; }
+        if(dup) continue;
+        good[gn]=source[i]; good_idx[gn]=i; gn++;
+    }
+    if(!gn) goto done;
+    if(ld_layout_plan(good,gn,c,r,remembered,rn,good_out)) {
+        for(size_t k=0;k<gn;k++) {
+            output[good_idx[k]]=good_out[k];
+            valid_mask[good_idx[k]]=1;
+        }
+        if(out_valid_count) *out_valid_count=gn;
+        ok=1;
+        goto done;
+    }
+    /* Page overflow fallback: preserve remembered healthy items first, then
+     * greedily place remaining healthy items so one overflowing widget never
+     * forces the entire page back to vendor reflow. */
+    size_t pn=0;
+    if(ld_layout_valid(remembered,rn,c,r)) {
+        for(size_t k=0;k<gn;k++) {
+            for(size_t j=0;j<rn;j++) {
+                if(good[k].id==remembered[j].id && good[k].screen==remembered[j].screen
+                        && good[k].sx==remembered[j].sx && good[k].sy==remembered[j].sy) {
+                    if(ld_layout_free(&remembered[j],good_out,placed,gn)) {
+                        good_out[k]=remembered[j]; placed[k]=1; pn++;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    for(size_t k=0;k<gn;k++) {
+        if(placed[k]) continue;
+        struct ld_layout_item a=good[k], winner=a;
+        uint64_t best_d=UINT64_MAX;
+        for(int y=0;y+a.sy<=r && best_d;y++) for(int x=0;x+a.sx<=c && best_d;x++) {
+            a.x=x; a.y=y;
+            if(!ld_layout_free(&a,good_out,placed,gn)) continue;
+            int64_t dx=(int64_t)x-good[k].x, dy=(int64_t)y-good[k].y;
+            uint64_t d=(uint64_t)(dx*dx)+(uint64_t)(dy*dy);
+            if(d<best_d) { best_d=d; winner=a; }
+        }
+        if(best_d!=UINT64_MAX) { good_out[k]=winner; placed[k]=1; pn++; }
+    }
+    if(pn>0) {
+        size_t vc=0;
+        for(size_t k=0;k<gn;k++) {
+            if(!placed[k]) continue;
+            output[good_idx[k]]=good_out[k];
+            valid_mask[good_idx[k]]=1;
+            vc++;
+        }
+        if(out_valid_count) *out_valid_count=vc;
+        ok=1;
+    }
+done:
+    free(good); free(good_out); free(good_idx); free(placed);
+    return ok;
+}
 static inline uint32_t ld_layout_checksum(const void *p,size_t n) {
     const unsigned char *b=p; uint32_t h=2166136261u;
     for(size_t i=0;i<n;i++) { h^=b[i]; h*=16777619u; }
@@ -224,7 +305,9 @@ static inline int ld_layout_memory_valid(const struct ld_layout_memory *m) {
         && ld_layout_valid(m->items[0],m->count[0],m->columns,m->rows)
         && ld_layout_valid(m->items[1],m->count[1],m->rows,m->columns);
 }
-static inline int ld_layout_load(const char *path,struct ld_layout_memory *out) {
+static inline int ld_layout_load_ex(const char *path,struct ld_layout_memory *out,int *out_legacy) {
+    if(out_legacy) *out_legacy=0;
+    int from_legacy_file=0;
     FILE *f=fopen(path,"rb");
     if(!f) {
         size_t len=strlen(path);
@@ -235,12 +318,13 @@ static inline int ld_layout_load(const char *path,struct ld_layout_memory *out) 
                 memcpy(legacy,path,len-4);
                 strcpy(legacy+len-4,suffixes[i]);
                 f=fopen(legacy,"rb");
+                if(f) from_legacy_file=1;
             }
         }
         if(!f) return 0;
     }
     unsigned char magic[8]; uint32_t checksum=0;
-    struct ld_layout_memory *m=malloc(sizeof *m); int ok=0;
+    struct ld_layout_memory *m=malloc(sizeof *m); int ok=0; int legacy_fmt=from_legacy_file;
     if(m && fread(magic,1,8,f)==8 && fread(&checksum,4,1,f)==1) {
         if(!memcmp(magic,"LDLAY03",8)) {
             if(fread(m,sizeof *m,1,f)==1 && checksum==ld_layout_checksum(m,sizeof *m)) ok=1;
@@ -250,14 +334,52 @@ static inline int ld_layout_load(const char *path,struct ld_layout_memory *out) 
             struct legacy *old=malloc(sizeof *old);
             if(old && fread(old,sizeof *old,1,f)==1 && checksum==ld_layout_checksum(old,sizeof *old)) {
                 memset(m,0,sizeof *m); m->columns=old->columns; m->rows=old->rows; m->active_direction=-1;
-                memcpy(m->count,old->count,sizeof m->count); memcpy(m->items,old->items,sizeof m->items); ok=1;
+                memcpy(m->count,old->count,sizeof m->count); memcpy(m->items,old->items,sizeof m->items);
+                ok=1; legacy_fmt=1;
             }
             free(old);
         }
-        if(ok && fgetc(f)==EOF && !ferror(f) && ld_layout_memory_valid(m)) *out=*m;
+        if(ok && fgetc(f)==EOF && !ferror(f) && ld_layout_memory_valid(m)) {
+            *out=*m;
+            if(out_legacy) *out_legacy=legacy_fmt;
+        }
         else ok=0;
     }
     free(m); fclose(f); return ok;
+}
+static inline int ld_layout_load(const char *path,struct ld_layout_memory *out) {
+    return ld_layout_load_ex(path,out,NULL);
+}
+/* Auto-repair a legacy snapshot (LDLAY02 or -v2/-v3.bin) on update by pruning
+ * deleted IDs no longer present in the full launcher DB batch. Requires at
+ * least half of remembered items to survive so partial batches cannot wipe it. */
+static inline int ld_layout_prune_to_ids(struct ld_layout_memory *m,const int64_t *ids,size_t n) {
+    if(!m || !ids || !n || !ld_layout_memory_valid(m)) return 0;
+    size_t total_before=0, total_after=0;
+    for(int d=0;d<2;d++) {
+        size_t kept=0;
+        total_before+=m->count[d];
+        for(size_t i=0;i<m->count[d];i++) {
+            size_t j=0;
+            while(j<n && ids[j]!=m->items[d][i].id) j++;
+            if(j<n) m->items[d][kept++]=m->items[d][i];
+        }
+        m->count[d]=(uint32_t)kept;
+        total_after+=kept;
+    }
+    if(total_before>0 && total_after*2<total_before) return 0;
+    return ld_layout_memory_valid(m);
+}
+static inline void ld_layout_cleanup_legacy_files(const char *path) {
+    size_t len=path?strlen(path):0;
+    if(len<4 || len+4>=512 || strcmp(path+len-4,".bin")!=0) return;
+    char legacy[512];
+    static const char *const suffixes[]={"-v3.bin","-v2.bin"};
+    for(size_t i=0;i<2;i++) {
+        memcpy(legacy,path,len-4);
+        strcpy(legacy+len-4,suffixes[i]);
+        unlink(legacy);
+    }
 }
 static inline int ld_layout_save(const char *path,const struct ld_layout_memory *m) {
     if(!ld_layout_memory_valid(m)) return 0;

@@ -13,7 +13,8 @@
 static inline int ld_layout_suspect_stock_repage(const struct ld_layout_memory *old,
         const struct ld_layout_item *source, size_t n, int d, int configured_cols, int configured_rows) {
     if (!old || !source || !n || n>LD_LAYOUT_MAX_ITEMS || (d!=0 && d!=1) ||
-            old->active_direction!=d || old->columns!=configured_cols || old->rows!=configured_rows ||
+            (old->active_direction!=d && old->count[d]!=n) ||
+            old->columns!=configured_cols || old->rows!=configured_rows ||
             old->count[d]!=n || !ld_layout_memory_valid(old)) return 0;
     int sc=d?4:6, sr=d?6:4;
     if (!ld_layout_valid(source,n,sc,sr)) return 0;
@@ -40,8 +41,7 @@ static inline int ld_layout_recover_stock_repage(const struct ld_layout_memory *
     int expected_cols = d ? old->rows : old->columns;
     int expected_rows = d ? old->columns : old->rows;
     if (cols != expected_cols || rows != expected_rows ||
-        old->active_direction != d || old->count[d] != n ||
-        !ld_layout_memory_valid(old))
+        old->count[d] != n || !ld_layout_memory_valid(old))
         return 0;
     const struct ld_layout_item *prior = old->items[d];
     for (size_t i = 0; i < n; ++i) {

@@ -176,6 +176,27 @@ int main(void) {
   assert(wide.items[d][0].id==27&&wide.items[d][1].id==127);
  }
  assert(!g_pending_layout_valid[LD_SLOT_NORMAL_HOME]);
+ /* Corrupt widget DTO (sx=0) in startup DB must be isolated without aborting
+  * healthy items; oversized widget (sx=6 > cols=4) must also be isolated. */
+ {
+  unlink(LD_LAYOUT_FILE);
+  g_grid_cols=4; g_grid_rows=8; g_ws_is_laptop_mode=0; g_loaded_ws_known=1; g_loaded_is_ws=0;
+  g_runtime_columns=4; g_runtime_rows=8; g_runtime_direction=0;
+  int64_t cols=4,rows=8; memcpy((void *)(grid+0x1b),&cols,8); memcpy((void *)(grid+0x23),&rows,8);
+  ld_filter_grid(&c);
+  word(list,0xb,6); /* 3 items */
+  word(array,0xf,(uint32_t)a); word(array,0x13,(uint32_t)b); word(array,0x17,(uint32_t)dock);
+  number(a,7,501); number(a,0x2b,-100); number(a,0x2f,0); number(a,0x17,1); number(a,0x1b,1); number(a,0x1f,1); number(a,0x23,7); number(a,0x27,9);
+  number(b,7,502); number(b,0x2b,-100); number(b,0x2f,0); number(b,0x17,0); number(b,0x1b,1); number(b,0x1f,1); number(b,0x23,0); number(b,0x27,0); /* corrupt sx=0 */
+  number(dock,7,503); number(dock,0x2b,-100); number(dock,0x2f,0); number(dock,0x17,6); number(dock,0x1b,2); number(dock,0x1f,1); number(dock,0x23,0); number(dock,0x27,0); /* oversized sx=6 */
+  c.x[2]=list;
+  g_load_prepared=0; g_initial_restore=0; g_initial_restore_mask=0;
+  ld_load_items(&c);
+  assert(g_load_prepared);
+  assert(ld_dto_number(&c,a,0x23)>=0 && ld_dto_number(&c,a,0x23)<4 && ld_dto_number(&c,a,0x27)>=0 && ld_dto_number(&c,a,0x27)<8);
+  struct ld_layout_memory iso_m;
+  assert(ld_layout_load(LD_LAYOUT_FILE,&iso_m) && iso_m.count[0]==1 && iso_m.items[0][0].id==501);
+ }
  unlink(LD_LAYOUT_FILE); unlink(LD_WS_LAYOUT_FILE); unlink(LD_WS_DESK_LAYOUT_FILE);
  free(fixture);
  puts("PASS full DTO batch restore, unboxed/Smi separation, dock isolation and native-save request");

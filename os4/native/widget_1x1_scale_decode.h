@@ -61,6 +61,11 @@ static inline int ld_w1x1_decode_pp_load(const uint32_t *ws, size_t n, size_t i,
 static uintptr_t ld_w1x1_find_obx_closure(uintptr_t fn_rt, size_t fn_size)
 {
     if (!fn_rt) return 0;
+    /* Resolved directly to the Obx anonymous closure (~1.3KB) via InstructionsTable. */
+    if (fn_size >= 600u && executable_range(fn_rt, fn_size)) {
+        if (*(const uint32_t *)fn_rt == 0xa9bf79fdu) return fn_rt;
+    }
+    /* Legacy fallback when the outer build wrapper (~176..372B) was synced. */
     size_t scan_bytes = fn_size + 0x80u;
     if (scan_bytes > 0x300u) scan_bytes = 0x300u;
     if (!executable_range(fn_rt, scan_bytes)) return 0;

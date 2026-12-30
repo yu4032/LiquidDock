@@ -234,10 +234,13 @@ static void ld_dart_offsets_decode(const ld_lib_info *lib,
      *    (+0x6b) & IconConfig.iconSize (+0x17). */
     if (home_opt_present && home_opt_vaddr && home_opt_vaddr[12]) {
         uintptr_t fn = 0;
+        size_t fn_sz = (home_opt_size && home_opt_size[12] >= 0x200u)
+            ? home_opt_size[12] : 0x1000u;
         if (ld_vaddr_to_runtime(lib, (uintptr_t)home_opt_vaddr[12], &fn) &&
-            executable_range(fn, 0x1000u)) {
+            executable_range(fn, fn_sz)) {
             const uint32_t *w = (const uint32_t *)fn;
-            for (size_t i = 5; i < 0x3f0u; i++) {
+            size_t n_insns = fn_sz / 4u;
+            for (size_t i = 5; i < n_insns; i++) {
                 if (w[i] != 0x1e610802u) continue; /* fmul d2, d0, d1 */
                 for (size_t k = 1; k <= 4; k++) {
                     uint32_t drt = 0, drn = 0;
@@ -729,7 +732,7 @@ struct ld_dfo_ext_sources {
     const size_t *offset_probe_size;
 };
 
-static void ld_dart_offsets_decode_ext(const ld_lib_info *lib, const struct ld_dfo_ext_sources *src)
+static inline void ld_dart_offsets_decode_ext(const ld_lib_info *lib, const struct ld_dfo_ext_sources *src)
 {
     static uint32_t done_mask;
     if (!lib || !src) return;

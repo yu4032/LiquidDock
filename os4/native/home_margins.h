@@ -293,11 +293,7 @@ static int ld_hm_decode_gridheight_oy(uintptr_t fn, size_t bytes, uintptr_t *out
 {
     if (out) *out = 0;
     if (!fn || !out) return 0;
-    if (bytes < 16u || bytes > 0x2000u) bytes = 0x200u;
-    /* .gnu_debugdata may omit/understate Dart function sizes; include the known
-     * compiler-generated tail while staying inside executable pages. */
-    size_t scan = bytes + 0x200u;
-    if (scan > 0x4000u) scan = 0x4000u;
+    size_t scan = (bytes >= 16u && bytes <= 0x2000u) ? bytes : 0x200u;
     int found = 0, ambiguous = 0;
     uintptr_t value = 0;
     for (size_t off = 0; off + 16u <= scan; off += 4u) {

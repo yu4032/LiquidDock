@@ -1203,22 +1203,31 @@ static void ld_workstation_install(const struct native_api *api, ld_lib_info *li
         }
     }
     if (g_home_options.ws_allapps_ind_vaddr) {
-        uintptr_t ind_base = 0;
-        uint64_t target_vaddr = (g_home_options.ws_allapps_ind_vaddr + g_home_options.ws_allapps_ind_size + 3u) & ~3ull;
-        if (ld_vaddr_to_runtime(lib, target_vaddr, &ind_base) && executable_range(ind_base, 0x80u)) {
-            /* Scan forward for the Dart closure prologue (stp x29, x30, [x15, #-0x10]!)
-             * instead of blindly trusting vaddr + size alignment. */
-            uintptr_t ind_fn = 0;
-            for (size_t off = 0; off <= 0x40u; off += 4u) {
-                if (*(const uint32_t *)(ind_base + off) == 0xa9bf79fdu) {
-                    ind_fn = ind_base + off;
-                    break;
+        uintptr_t ind_fn = 0;
+        if (g_home_options.ws_allapps_ind_size >= 0x140u) {
+            /* Resolved directly to the anonymous closure via Dart AOT InstructionsTable. */
+            uintptr_t exact = 0;
+            if (ld_vaddr_to_runtime(lib, g_home_options.ws_allapps_ind_vaddr, &exact) &&
+                executable_range(exact, g_home_options.ws_allapps_ind_size) &&
+                *(const uint32_t *)exact == 0xa9bf79fdu) {
+                ind_fn = exact;
+            }
+        } else {
+            /* Legacy fallback when outer _buildAllAppsIndicator wrapper (0x98B) was synced. */
+            uintptr_t ind_base = 0;
+            uint64_t target_vaddr = (g_home_options.ws_allapps_ind_vaddr + g_home_options.ws_allapps_ind_size + 3u) & ~3ull;
+            if (ld_vaddr_to_runtime(lib, target_vaddr, &ind_base) && executable_range(ind_base, 0x80u)) {
+                for (size_t off = 0; off <= 0x40u; off += 4u) {
+                    if (*(const uint32_t *)(ind_base + off) == 0xa9bf79fdu) {
+                        ind_fn = ind_base + off;
+                        break;
+                    }
                 }
             }
-            if (ind_fn && executable_range(ind_fn, 64) && ld_hook_site_safe(ind_fn, "ws_allapps_ind")) {
-                if (api->hook((void *)ind_fn, (void *)repl_ws_allapps_ind, &g_orig_ws_allapps_ind) == 0) {
-                    ok_count++;
-                }
+        }
+        if (ind_fn && executable_range(ind_fn, 64) && ld_hook_site_safe(ind_fn, "ws_allapps_ind")) {
+            if (api->hook((void *)ind_fn, (void *)repl_ws_allapps_ind, &g_orig_ws_allapps_ind) == 0) {
+                ok_count++;
             }
         }
     }

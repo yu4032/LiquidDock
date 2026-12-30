@@ -154,6 +154,22 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     for(int i=0;i<n;i++) {
         uintptr_t dto=ld_heap_pointer(c,data,0xf+4*i);
         if(!ld_read_dto_item(c,dto,&source[count])) {
+            int64_t bad_id=0, bad_cont=0;
+            if(ld_read_dto_identity(c,dto,&bad_id,&bad_cont) &&
+               (bad_cont==-100 || bad_cont==-104)) {
+                int64_t bad_sx=ld_dto_number(c,dto,0x17), bad_sy=ld_dto_number(c,dto,0x1b),
+                        bad_pg=ld_dto_number(c,dto,0x1f);
+                /* Isolate a single corrupt widget/icon with invalid span or page
+                 * instead of aborting startup restore for all healthy items. */
+                if(bad_sx!=INT64_MIN && bad_sy!=INT64_MIN && bad_pg!=INT64_MIN &&
+                   (bad_sx<1 || bad_sx>LD_LAYOUT_MAX_DIM || bad_sy<1 || bad_sy>LD_LAYOUT_MAX_DIM || bad_pg<0)) {
+                    ids[i]=bad_id;
+                    ld_blog("load-items isolated corrupt DTO id=%lld cont=%lld page=%lld sx=%lld sy=%lld",
+                            (long long)bad_id,(long long)bad_cont,(long long)bad_pg,
+                            (long long)bad_sx,(long long)bad_sy);
+                    continue;
+                }
+            }
             ld_blog("load-items bail read_dto i=%d dto=%llx cid=%x id=%lld cont=%lld ext=%lld page=%lld x=%lld y=%lld sx=%lld sy=%lld",
                 i,(unsigned long long)dto,(ld_heap_u32(dto,(size_t)-1)>>12)&0xfffff,
                 (long long)ld_dto_number(c,dto,7),(long long)ld_dto_number(c,dto,0x2b),
@@ -184,7 +200,22 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     int slot=is_ws?LD_SLOT_WS_DESK:LD_SLOT_NORMAL_HOME;
     const char *layout_file=ld_layout_slot_path(slot);
     pthread_mutex_lock(&g_layout_io_lock);
-    int have=ld_layout_load(layout_file,memory);
+    int is_legacy=0;
+    int have=ld_layout_load_ex(layout_file,memory,&is_legacy);
+    if(is_legacy && have && count>0 &&
+       memory->columns==g_grid_cols && memory->rows==g_grid_rows &&
+       !ld_layout_batch_covers(memory,ids,(size_t)n)) {
+        struct ld_layout_memory *pruned=malloc(sizeof *pruned);
+        if(pruned) {
+            *pruned=*memory;
+            if(ld_layout_prune_to_ids(pruned,ids,(size_t)n)) {
+                *memory=*pruned;
+                ld_blog("layout legacy snapshot auto-repaired: pruned stale IDs slot=%d counts=%u/%u",
+                        slot,memory->count[0],memory->count[1]);
+            }
+            free(pruned);
+        }
+    }
     /* processItems may run before HOME arrives. An empty callback cannot
      * establish an empty HOME; only resume an already-confirmed empty slot. */
     int covered=ld_layout_startup_covers_locked(slot,memory,have,
@@ -217,18 +248,34 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         memcpy(memory->items[source_direction],source,count*sizeof *source);
         memory->count[source_direction]=(uint32_t)count;
     }
+    int repaired_oob = !ld_layout_valid(source,count,cols,rows) &&
+                       !ld_layout_valid(source,count,rows,cols);
     int recovered_repage = (checkpoint > 0 && slot == LD_SLOT_NORMAL_HOME &&
         ld_layout_recover_stock_repage(memory,source,count,direction,cols,rows,target));
+    unsigned char *isolated_mask = NULL;
+    size_t isolated_valid = count;
     if (recovered_repage) {
         ld_blog("layout startup authoritative stock-repage recovery: %zu items restored to %dx%d",
                 count,cols,rows);
     } else if(!ld_layout_plan(source,count,cols,rows,memory->items[direction],memory->count[direction],target)) {
-        pthread_mutex_unlock(&g_layout_io_lock);
-        ld_blog("load-items bail plan count=%zu cols=%d rows=%d dir=%d known=%d mem_cnt=%u",
-            count,cols,rows,direction,known,memory->count[direction]);
-        goto done;
+        isolated_mask = calloc(count ? count : 1, 1);
+        if(!isolated_mask ||
+           !ld_layout_plan_isolated(source,count,cols,rows,memory->items[direction],memory->count[direction],
+                                    target,isolated_mask,&isolated_valid)) {
+            free(isolated_mask);
+            pthread_mutex_unlock(&g_layout_io_lock);
+            ld_blog("load-items bail plan count=%zu cols=%d rows=%d dir=%d known=%d mem_cnt=%u",
+                count,cols,rows,direction,known,memory->count[direction]);
+            goto done;
+        }
+        ld_blog("load-items isolated %zu illegal item(s); restored %zu healthy items to %dx%d",
+                count - isolated_valid, isolated_valid, cols, rows);
+    } else if (repaired_oob) {
+        ld_blog("layout startup auto-repaired invalid old DB coordinates: %zu items -> %dx%d",
+                count,cols,rows);
     }
-    for(size_t i=0;i<count;i++) if(target[i].screen>INT32_MAX/2) {
+    for(size_t i=0;i<count;i++) if((!isolated_mask || isolated_mask[i]) && target[i].screen>INT32_MAX/2) {
+        free(isolated_mask);
         pthread_mutex_unlock(&g_layout_io_lock);
         ld_blog("load-items bail screen i=%zu scr=%lld",i,(long long)target[i].screen);
         goto done;
@@ -236,16 +283,18 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     /* Capture exact original compressed payloads (including Mint references)
      * and refuse a changed readonly object before changing any other DTO. */
     for(size_t i=0;i<count;i++) {
+        if(isolated_mask && !isolated_mask[i]) continue;
         if(!ld_read_heap(objects[i]+0x23,&old_coords[i][0],4)||
            !ld_read_heap(objects[i]+0x27,&old_coords[i][1],4)||
            !ld_read_heap(objects[i]+0x1f,&old_coords[i][2],4)||
            (ld_dart_is_ro_addr(objects[i])&&(source[i].x!=target[i].x||source[i].y!=target[i].y||
             (recovered_repage&&source[i].screen!=target[i].screen)))) {
+            free(isolated_mask);
             pthread_mutex_unlock(&g_layout_io_lock);goto done;
         }
     }
     for(size_t i=0;i<count;i++) {
-        if(ld_dart_is_ro_addr(objects[i]))continue;
+        if((isolated_mask && !isolated_mask[i]) || ld_dart_is_ro_addr(objects[i]))continue;
         int32_t x=target[i].x*2,y=target[i].y*2;
         memcpy((void *)(objects[i]+0x23),&x,4);memcpy((void *)(objects[i]+0x27),&y,4);
         if(recovered_repage && source[i].screen!=target[i].screen) {
@@ -254,25 +303,36 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         }
     }
     int verified=1;
-    for(size_t i=0;i<count;i++)if(ld_dto_number(c,objects[i],0x23)!=target[i].x||
-        ld_dto_number(c,objects[i],0x27)!=target[i].y||
-        (recovered_repage&&ld_dto_number(c,objects[i],0x1f)!=target[i].screen)){verified=0;break;}
-    memcpy(memory->items[direction],target,count*sizeof *target);memory->count[direction]=(uint32_t)count;
+    for(size_t i=0;i<count;i++) {
+        if(isolated_mask && !isolated_mask[i]) continue;
+        if(ld_dto_number(c,objects[i],0x23)!=target[i].x||
+           ld_dto_number(c,objects[i],0x27)!=target[i].y||
+           (recovered_repage&&ld_dto_number(c,objects[i],0x1f)!=target[i].screen)){verified=0;break;}
+    }
+    if(isolated_mask) {
+        size_t w=0;
+        for(size_t i=0;i<count;i++) if(isolated_mask[i]) memory->items[direction][w++]=target[i];
+        memory->count[direction]=(uint32_t)w;
+    } else {
+        memcpy(memory->items[direction],target,count*sizeof *target);memory->count[direction]=(uint32_t)count;
+    }
     memory->active_direction=direction;
     int saved=verified&&ld_layout_save(layout_file,memory);
     if(saved) {
+        if(is_legacy) ld_layout_cleanup_legacy_files(layout_file);
         ld_layout_invalidate_pending_locked(slot);
         ld_layout_clear_quarantine_locked(slot);
     }else {
         /* Restore exactly what this invocation observed, never synthesize
          * coordinates or pointer fields on a failed memory transaction. */
-        for(size_t i=0;i<count;i++)if(!ld_dart_is_ro_addr(objects[i])){
+        for(size_t i=0;i<count;i++)if((!isolated_mask || isolated_mask[i]) && !ld_dart_is_ro_addr(objects[i])){
             memcpy((void *)(objects[i]+0x23),&old_coords[i][0],4);
             memcpy((void *)(objects[i]+0x27),&old_coords[i][1],4);
             if(recovered_repage && source[i].screen!=target[i].screen)
                 memcpy((void *)(objects[i]+0x1f),&old_coords[i][2],4);
         }
     }
+    free(isolated_mask);
     pthread_mutex_unlock(&g_layout_io_lock);
     if(!saved) {ld_blog("load-items bail readback or save");goto done;}
     if(!is_ws) ld_write_4x2_widget_state(source,count);
