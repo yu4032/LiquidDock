@@ -13,8 +13,8 @@ android {
         minSdk = 33
         targetSdk = 37
         testInstrumentationRunner = "com.hellovoid.liquiddock.SettingsSearchInstrumentation"
-        versionCode = 54
-        versionName = "3.1.9"
+        versionCode = 55
+        versionName = "3.2.0"
         ndk {
             abiFilters += "arm64-v8a"
         }
