@@ -122,11 +122,31 @@ static inline int ld_layout_preserve_recovery_checkpoint(const char *path,
             fwrite(old,sizeof *old,1,fp)==1 && !fflush(fp) && !fsync(fd);
         if (fclose(fp)) ok=0;
         if (ok) {
-            if (!linkat(dir,tmp,dir,final,0)) result=fsync(dir)?-1:1;
-            else if (errno==EEXIST && ld_layout_checkpoint_valid_at(dir,final)) result=0;
+            int moved = 0;
+            if (!linkat(dir,tmp,dir,final,0)) {
+                result=fsync(dir)?-1:1;
+            } else if (errno==EEXIST && ld_layout_checkpoint_valid_at(dir,final)) {
+                result=0;
+            } else if (errno==EACCES || errno==EPERM) {
+                /* Android SELinux denies { link } on app_data_file; re-verify
+                 * final is still absent (never clobbering a symlink or prior
+                 * checkpoint) and publish atomically via renameat(). */
+                struct stat st2;
+                if (!fstatat(dir,final,&st2,AT_SYMLINK_NOFOLLOW)) {
+                    result=S_ISREG(st2.st_mode) && ld_layout_checkpoint_valid_at(dir,final)?0:-1;
+                } else if (errno==ENOENT && !renameat(dir,tmp,dir,final)) {
+                    moved=1;
+                    result=fsync(dir)?-1:1;
+                }
+            }
+            if (!moved) unlinkat(dir,tmp,0);
+        } else {
+            unlinkat(dir,tmp,0);
         }
-    } else close(fd);
-    unlinkat(dir,tmp,0);
+    } else {
+        close(fd);
+        unlinkat(dir,tmp,0);
+    }
 finish:
     close(dir);
     return result;
