@@ -112,7 +112,7 @@ Dart observers preserve all integer/vector registers, flags, Dart x15 and native
 SP. They only write verified numeric fields and never call Dart from C or retain
 heap pointers beyond the callback. Rust uses an ordinary AAPCS64 wrapper.
 
-The versioned `liquiddock-layout-v3.bin` sidecar uses checksums, validation and
+The `liquiddock-layout.bin` sidecar uses checksums, validation and
 atomic fsync/rename. Impossible same-page placement does not publish a partial
 layout. The planner first preserves remembered positions, then retries packing
 when a new footprint needs space. It does not invent pages during rotation.

@@ -15,7 +15,7 @@ void ld_blog(const char *fmt,...) { (void)fmt; }
 #include "../native/layout_load.h"
 #include "../native/layout_save.h"
 #include "../native/layout_recovery_checkpoint.h"
-static uint64_t heap[40][64];
+static uint64_t (*heap)[64];
 static uintptr_t obj(int i,unsigned cid){heap[i][0]=cid<<12;return (uintptr_t)&heap[i][0]+1;}
 static void u32(uintptr_t p,int o,uint32_t n){memcpy((void *)(p+o),&n,4);}
 static void smi(uintptr_t p,int o,int n){u32(p,o,(uint32_t)n*2);}
@@ -37,7 +37,8 @@ int main(void){
  snprintf(ws_apps_path,sizeof ws_apps_path,"%s/apps.bin",dir);
  snprintf(ws_desk_path,sizeof ws_desk_path,"%s/desk.bin",dir);
  snprintf(guard,sizeof guard,"%s%s",home_path,LD_RECOVERY_CHECKPOINT_SUFFIX);
- LD_REGISTER_FIXTURE(heap,sizeof heap);
+ heap=calloc(40,sizeof *heap); assert(heap);
+ LD_REGISTER_FIXTURE(heap,40*sizeof *heap);
  list=obj(0,0x5c);array=obj(1,0x59);
  u32(list,0xf,(uint32_t)array);ctx.x[28]=list>>32;ctx.x[2]=list;
  base.columns=8;base.rows=4;base.active_direction=0;base.count[0]=32;
@@ -62,10 +63,17 @@ int main(void){
  printf("stock 6x4 -> custom 8x4: all_ids=%d prepared=%d exact_restored=%d/32 still_on_second_page=%d durable_second_page=%d\n",ld_layout_batch_covers(&base,ids,32),g_load_prepared,exact,old_overflow,moved_in_snapshot);
  populate(stock,32);cold_load();int persisted=0;for(int i=0;i<32;i++)persisted+=check.items[0][i].screen==20;
  printf("next cold boot: durable_second_page=%d, checkpoint must preserve all original IDs and pages\n",persisted);
- /* SQLite remains authoritative for current screen IDs. We must not claim
-    automatic cross-page recovery by editing only x/y. */
- assert(exact==24 && persisted==8);
+ /* When stock 6x4 overflowed an 8x4 page (screen 10 -> 20) and screen 10 is
+    still live in the DB batch, authoritative recovery restores all 32 items
+    (screen + x/y) from LiquidDock's snapshot while preserving the checkpoint. */
+ assert(exact==32 && old_overflow==0 && persisted==0);
  assert(ld_layout_load(guard,&check) && !memcmp(&check,&base,sizeof base));
+ /* If a remembered screen ID no longer exists in source[], recovery must fail
+    closed and never assign an orphan screen ID. */
+ struct ld_layout_item all_moved[32];
+ for(int i=0;i<32;i++){all_moved[i]=stock[i];all_moved[i].screen=(i<24)?30:40;}
+ struct ld_layout_item rec_out[32];
+ assert(!ld_layout_recover_stock_repage(&base,all_moved,32,0,8,4,rec_out));
  /* A corrupt prior checkpoint must not be treated as successful preservation. */
  unlink(guard);
  FILE *bad=fopen(guard,"wb"); assert(bad);

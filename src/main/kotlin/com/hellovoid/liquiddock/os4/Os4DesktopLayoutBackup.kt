@@ -31,13 +31,18 @@ object Os4DesktopLayoutBackup {
     private const val MAX_ARCHIVE_BYTES = 32L * 1024L * 1024L
 
     // Capture-only diagnostic from native cross-page recovery. Never import it.
-    private const val RECOVERY_BIN_FILE = "liquiddock-layout-v3.bin.pre-stock-reflow"
+    private const val RECOVERY_BIN_FILE = "liquiddock-layout.bin.pre-stock-reflow"
     private const val RECOVERY_ENTRY = "recovery/$RECOVERY_BIN_FILE"
 
     private val ALLOWED_BIN_FILES = setOf(
-        "liquiddock-layout-v3.bin",
-        "liquiddock-ws-desk-v3.bin",
-        "liquiddock-ws-layout-v3.bin",
+        "liquiddock-layout.bin",
+        "liquiddock-ws-desk.bin",
+        "liquiddock-ws-layout.bin",
+    )
+    private val LEGACY_BIN_FILE_MAP = mapOf(
+        "liquiddock-layout-v3.bin" to "liquiddock-layout.bin",
+        "liquiddock-ws-desk-v3.bin" to "liquiddock-ws-desk.bin",
+        "liquiddock-ws-layout-v3.bin" to "liquiddock-ws-layout.bin",
     )
     private val ALLOWED_DB_REGEX = Regex("^launcher_rotatable[0-9]+x[0-9]+\\.db(-shm|-wal)?$")
 
@@ -73,8 +78,12 @@ object Os4DesktopLayoutBackup {
                 printf 'FILE %s %s\n' "${'$'}REL" "${'$'}SZ"
                 cat "${'$'}SRC"
             }
-            for f in liquiddock-layout-v3.bin liquiddock-ws-desk-v3.bin liquiddock-ws-layout-v3.bin; do
-                emit_file "files/${'$'}f" "${'$'}HOME_DE/files/${'$'}f"
+            for base in liquiddock-layout liquiddock-ws-desk liquiddock-ws-layout; do
+                if [ -f "${'$'}HOME_DE/files/${'$'}base.bin" ]; then
+                    emit_file "files/${'$'}base.bin" "${'$'}HOME_DE/files/${'$'}base.bin"
+                elif [ -f "${'$'}HOME_DE/files/${'$'}base-v3.bin" ]; then
+                    emit_file "files/${'$'}base.bin" "${'$'}HOME_DE/files/${'$'}base-v3.bin"
+                fi
             done
             for f in "${'$'}HOME_DE/databases/"launcher_rotatable*.db "${'$'}HOME_DE/databases/"launcher_rotatable*.db-shm "${'$'}HOME_DE/databases/"launcher_rotatable*.db-wal; do
                 [ -f "${'$'}f" ] || continue
@@ -258,7 +267,8 @@ object Os4DesktopLayoutBackup {
                                 }
                                 manifestJson = JSONObject(baos.toString(Charsets.UTF_8.name()))
                             } else if (isAllowedRestoreEntryName(name)) {
-                                val target = File(stageDir, name)
+                                val normalized = normalizeRestoreEntryName(name)
+                                val target = File(stageDir, normalized)
                                 target.parentFile?.mkdirs()
                                 target.outputStream().use { fos ->
                                     var n: Int
@@ -311,7 +321,7 @@ object Os4DesktopLayoutBackup {
                 appendLine("    chcon --reference=\"\$HOME_DE/files\" \"\$2\" 2>/dev/null || true")
                 appendLine("}")
                 if (hasBins) {
-                    appendLine("for f in liquiddock-layout-v3.bin liquiddock-ws-desk-v3.bin liquiddock-ws-layout-v3.bin; do")
+                    appendLine("for f in liquiddock-layout.bin liquiddock-ws-desk.bin liquiddock-ws-layout.bin; do")
                     appendLine("    [ -f \"\$STAGE/files/\$f\" ] && install_file \"\$STAGE/files/\$f\" \"\$HOME_DE/files/\$f\"")
                     appendLine("done")
                 }
@@ -443,11 +453,22 @@ object Os4DesktopLayoutBackup {
     internal fun isAllowedRestoreEntryName(name: String): Boolean {
         if (name.contains("..") || name.startsWith("/")) return false
         return when {
-            name.startsWith("files/") -> name.removePrefix("files/") in ALLOWED_BIN_FILES
+            name.startsWith("files/") -> {
+                val base = name.removePrefix("files/")
+                base in ALLOWED_BIN_FILES || base in LEGACY_BIN_FILE_MAP
+            }
             name.startsWith("databases/laptop/") -> ALLOWED_DB_REGEX.matches(name.removePrefix("databases/laptop/"))
             name.startsWith("databases/") -> ALLOWED_DB_REGEX.matches(name.removePrefix("databases/"))
             else -> false
         }
+    }
+
+    internal fun normalizeRestoreEntryName(name: String): String {
+        if (name.startsWith("files/")) {
+            val base = name.removePrefix("files/")
+            LEGACY_BIN_FILE_MAP[base]?.let { return "files/$it" }
+        }
+        return name
     }
 
     @Throws(IOException::class)

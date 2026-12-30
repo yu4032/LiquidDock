@@ -14,7 +14,9 @@
 #include <unistd.h>
 
 static atomic_int g_os4_sync_requested = 0;
+static atomic_int g_os4_sync_want_full = 0;
 static atomic_uintptr_t g_ld_jvm_ptr = 0;
+static void (*g_os4_sync_after_memlock_cb)(void) = NULL;
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 {
@@ -201,22 +203,37 @@ static void *ld_os4_sync_thread(void *arg)
         ? (*env)->GetMethodID(env, cr_cls, "call",
               "(Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;)Landroid/os/Bundle;")
         : NULL;
-    jstring method_str = (*env)->NewStringUTF(env, "sync");
-    if (cr && uri && call_mid && method_str) {
-        ld_blog("OS4 auto-sync: calling content://com.hellovoid.liquiddock.os4sync");
-        jobject res = (*env)->CallObjectMethod(env, cr, call_mid, uri, method_str, NULL, NULL);
+    jstring memlock_str = (*env)->NewStringUTF(env, "memlock");
+    jstring sync_str = (*env)->NewStringUTF(env, "sync");
+    if (cr && uri && call_mid && memlock_str) {
+        ld_blog("OS4 auto-sync: calling content://com.hellovoid.liquiddock.os4sync (memlock)");
+        jobject mres = (*env)->CallObjectMethod(env, cr, call_mid, uri, memlock_str, NULL, NULL);
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionClear(env);
-            ld_blog("OS4 auto-sync: ContentResolver.call threw exception");
+            ld_blog("OS4 auto-sync: ContentResolver.call(memlock) threw exception");
         } else {
-            ld_blog("OS4 auto-sync: ContentResolver.call completed res=%p", res);
-            if (res) (*env)->DeleteLocalRef(env, res);
+            ld_blog("OS4 auto-sync: ContentResolver.call(memlock) completed res=%p", mres);
+            if (mres) (*env)->DeleteLocalRef(env, mres);
+            void (*cb)(void) = __atomic_load_n(&g_os4_sync_after_memlock_cb, __ATOMIC_ACQUIRE);
+            if (cb) cb();
+        }
+        if (atomic_load(&g_os4_sync_want_full) && sync_str) {
+            ld_blog("OS4 auto-sync: calling content://com.hellovoid.liquiddock.os4sync (sync)");
+            jobject sres = (*env)->CallObjectMethod(env, cr, call_mid, uri, sync_str, NULL, NULL);
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+                ld_blog("OS4 auto-sync: ContentResolver.call(sync) threw exception");
+            } else {
+                ld_blog("OS4 auto-sync: ContentResolver.call(sync) completed res=%p", sres);
+                if (sres) (*env)->DeleteLocalRef(env, sres);
+            }
         }
     } else {
         ld_blog("OS4 auto-sync: JNI lookup failed cr=%p uri=%p call=%p", cr, uri, call_mid);
     }
 
-    if (method_str) (*env)->DeleteLocalRef(env, method_str);
+    if (memlock_str) (*env)->DeleteLocalRef(env, memlock_str);
+    if (sync_str) (*env)->DeleteLocalRef(env, sync_str);
     if (cr_cls) (*env)->DeleteLocalRef(env, cr_cls);
     if (uri) (*env)->DeleteLocalRef(env, uri);
     if (uri_str) (*env)->DeleteLocalRef(env, uri_str);
@@ -231,8 +248,9 @@ done:
     return NULL;
 }
 
-static inline void ld_request_os4_sync_async(void)
+static inline void ld_request_os4_sync_ex(int full_sync)
 {
+    if (full_sync) atomic_store(&g_os4_sync_want_full, 1);
     int expected = 0;
     if (!atomic_compare_exchange_strong(&g_os4_sync_requested, &expected, 1)) return;
     pthread_t tid;
@@ -240,9 +258,20 @@ static inline void ld_request_os4_sync_async(void)
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&tid, &attr, ld_os4_sync_thread, NULL) == 0) {
-        ld_blog("OS4 auto-sync: background trigger scheduled");
+        ld_blog("OS4 auto-sync: background trigger scheduled (full=%d)", full_sync);
     } else {
+        atomic_store(&g_os4_sync_requested, 0);
         ld_blog("OS4 auto-sync: pthread_create failed");
     }
     pthread_attr_destroy(&attr);
+}
+
+static inline void ld_request_os4_sync_async(void)
+{
+    ld_request_os4_sync_ex(1);
+}
+
+static inline void ld_request_os4_memlock_async(void)
+{
+    ld_request_os4_sync_ex(0);
 }

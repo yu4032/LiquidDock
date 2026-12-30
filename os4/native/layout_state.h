@@ -6,13 +6,13 @@
 #include "layout_recovery_checkpoint.h"
 
 #ifndef LD_LAYOUT_FILE
-#define LD_LAYOUT_FILE "/data/user_de/0/com.miui.home/files/liquiddock-layout-v3.bin"
+#define LD_LAYOUT_FILE "/data/user_de/0/com.miui.home/files/liquiddock-layout.bin"
 #endif
 #ifndef LD_WS_LAYOUT_FILE
-#define LD_WS_LAYOUT_FILE "/data/user_de/0/com.miui.home/files/liquiddock-ws-layout-v3.bin"
+#define LD_WS_LAYOUT_FILE "/data/user_de/0/com.miui.home/files/liquiddock-ws-layout.bin"
 #endif
 #ifndef LD_WS_DESK_LAYOUT_FILE
-#define LD_WS_DESK_LAYOUT_FILE "/data/user_de/0/com.miui.home/files/liquiddock-ws-desk-v3.bin"
+#define LD_WS_DESK_LAYOUT_FILE "/data/user_de/0/com.miui.home/files/liquiddock-ws-desk.bin"
 #endif
 
 enum {

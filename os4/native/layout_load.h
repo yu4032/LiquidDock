@@ -5,7 +5,7 @@
 #include "layout_state.h"
 static void *g_orig_load_items __attribute__((used));
 static void *g_orig_filter_return __attribute__((used));
-static int g_load_columns,g_load_rows,g_load_direction;
+static int g_load_columns,g_load_rows,g_load_direction=-1;
 static int g_load_prepared;
 /* Published as one word: a new FRB load must not combine old rows with
  * new columns or use the preceding orientation's runtime geometry. */
@@ -148,7 +148,7 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     uintptr_t *objects=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *objects);
     struct ld_layout_memory *memory=calloc(1,sizeof *memory);
     int64_t *ids=calloc(n?n:1,sizeof *ids);
-    uint32_t (*old_coords)[2]=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *old_coords);
+    uint32_t (*old_coords)[3]=calloc(LD_LAYOUT_MAX_ITEMS,sizeof *old_coords);
     size_t count=0;
     if(!source || !target || !objects || !memory || !ids || !old_coords) goto done;
     for(int i=0;i<n;i++) {
@@ -198,8 +198,9 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         goto done;
     }
     int known=have && memory->columns==g_grid_cols && memory->rows==g_grid_rows;
+    int checkpoint=0;
     if (known) {
-        int checkpoint=ld_layout_checkpoint_stock_repage_locked(slot,layout_file,memory,
+        checkpoint=ld_layout_checkpoint_stock_repage_locked(slot,layout_file,memory,
                 source,count,direction,g_grid_cols,g_grid_rows);
         if (checkpoint) ld_blog("layout startup stock repage candidate: checkpoint=%d slot=%d",checkpoint,slot);
         if (checkpoint<0) { pthread_mutex_unlock(&g_layout_io_lock); goto done; }
@@ -216,7 +217,12 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         memcpy(memory->items[source_direction],source,count*sizeof *source);
         memory->count[source_direction]=(uint32_t)count;
     }
-    if(!ld_layout_plan(source,count,cols,rows,memory->items[direction],memory->count[direction],target)) {
+    int recovered_repage = (checkpoint > 0 && slot == LD_SLOT_NORMAL_HOME &&
+        ld_layout_recover_stock_repage(memory,source,count,direction,cols,rows,target));
+    if (recovered_repage) {
+        ld_blog("layout startup authoritative stock-repage recovery: %zu items restored to %dx%d",
+                count,cols,rows);
+    } else if(!ld_layout_plan(source,count,cols,rows,memory->items[direction],memory->count[direction],target)) {
         pthread_mutex_unlock(&g_layout_io_lock);
         ld_blog("load-items bail plan count=%zu cols=%d rows=%d dir=%d known=%d mem_cnt=%u",
             count,cols,rows,direction,known,memory->count[direction]);
@@ -232,7 +238,9 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     for(size_t i=0;i<count;i++) {
         if(!ld_read_heap(objects[i]+0x23,&old_coords[i][0],4)||
            !ld_read_heap(objects[i]+0x27,&old_coords[i][1],4)||
-           (ld_dart_is_ro_addr(objects[i])&&(source[i].x!=target[i].x||source[i].y!=target[i].y))) {
+           !ld_read_heap(objects[i]+0x1f,&old_coords[i][2],4)||
+           (ld_dart_is_ro_addr(objects[i])&&(source[i].x!=target[i].x||source[i].y!=target[i].y||
+            (recovered_repage&&source[i].screen!=target[i].screen)))) {
             pthread_mutex_unlock(&g_layout_io_lock);goto done;
         }
     }
@@ -240,10 +248,15 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         if(ld_dart_is_ro_addr(objects[i]))continue;
         int32_t x=target[i].x*2,y=target[i].y*2;
         memcpy((void *)(objects[i]+0x23),&x,4);memcpy((void *)(objects[i]+0x27),&y,4);
+        if(recovered_repage && source[i].screen!=target[i].screen) {
+            int32_t scr=(int32_t)target[i].screen*2;
+            memcpy((void *)(objects[i]+0x1f),&scr,4);
+        }
     }
     int verified=1;
     for(size_t i=0;i<count;i++)if(ld_dto_number(c,objects[i],0x23)!=target[i].x||
-        ld_dto_number(c,objects[i],0x27)!=target[i].y){verified=0;break;}
+        ld_dto_number(c,objects[i],0x27)!=target[i].y||
+        (recovered_repage&&ld_dto_number(c,objects[i],0x1f)!=target[i].screen)){verified=0;break;}
     memcpy(memory->items[direction],target,count*sizeof *target);memory->count[direction]=(uint32_t)count;
     memory->active_direction=direction;
     int saved=verified&&ld_layout_save(layout_file,memory);
@@ -256,6 +269,8 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         for(size_t i=0;i<count;i++)if(!ld_dart_is_ro_addr(objects[i])){
             memcpy((void *)(objects[i]+0x23),&old_coords[i][0],4);
             memcpy((void *)(objects[i]+0x27),&old_coords[i][1],4);
+            if(recovered_repage && source[i].screen!=target[i].screen)
+                memcpy((void *)(objects[i]+0x1f),&old_coords[i][2],4);
         }
     }
     pthread_mutex_unlock(&g_layout_io_lock);
