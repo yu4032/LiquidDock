@@ -467,14 +467,24 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
         lib, g_home_options.icon_glass_targets_present,
         g_home_options.icon_glass_vaddr[1], g_home_options.icon_glass_size[1],
         0x178e9acu, ld_pat_wrap, 20, "icon glass wrap");
-    uintptr_t common_rt = ld_resolve_sym_scan_or_aot(
+    uintptr_t common_rt = ld_resolve_sym_or_aot(
         lib, g_home_options.icon_glass_targets_present,
-        g_home_options.icon_glass_vaddr[3], g_home_options.icon_glass_size[3], 0x300u,
+        g_home_options.icon_glass_vaddr[3], g_home_options.icon_glass_size[3],
         0x14e3074u, ld_pat_common, 16, "icon glass common");
-    uintptr_t body_rt = ld_resolve_sym_scan_or_aot(
+    if (!common_rt && g_home_options.icon_glass_targets_present) {
+        common_rt = ld_resolve_sym_scan_or_aot(
+            lib, 1, g_home_options.icon_glass_vaddr[3], g_home_options.icon_glass_size[3], 0x300u,
+            0x14e3074u, ld_pat_common, 16, "icon glass common");
+    }
+    uintptr_t body_rt = ld_resolve_sym_or_aot(
         lib, g_home_options.icon_glass_targets_present,
-        g_home_options.icon_glass_vaddr[2], g_home_options.icon_glass_size[2], 0x100u,
+        g_home_options.icon_glass_vaddr[2], g_home_options.icon_glass_size[2],
         0x1789758u, ld_pat_body, 24, "icon glass body");
+    if (!body_rt && g_home_options.icon_glass_targets_present) {
+        body_rt = ld_resolve_sym_scan_or_aot(
+            lib, 1, g_home_options.icon_glass_vaddr[2], g_home_options.icon_glass_size[2], 0x100u,
+            0x1789758u, ld_pat_body, 24, "icon glass body");
+    }
     if (!body_rt && bdi_rt) {
         for (size_t off = 0x180u; off <= 0x380u; off += 4u) {
             uintptr_t cand = bdi_rt + off;
@@ -591,12 +601,19 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
             }
         }
         if (!g_orig_icon_glass_dock_scale) {
-            uintptr_t dock_scale_rt = ld_resolve_sym_scan_or_aot(
+            uintptr_t dock_scale_rt = ld_resolve_sym_or_aot(
                 lib, g_home_options.icon_glass_targets_present,
-                g_home_options.icon_glass_vaddr[4], g_home_options.icon_glass_size[4], 0x200u,
+                g_home_options.icon_glass_vaddr[4], g_home_options.icon_glass_size[4],
                 LD_ICON_GLASS_DOCK_SCALE_START,
                 ld_pat_dock_scaled_size, sizeof(ld_pat_dock_scaled_size) / sizeof(ld_pat_dock_scaled_size[0]),
                 "icon glass dock scale");
+            if (!dock_scale_rt && g_home_options.icon_glass_targets_present) {
+                dock_scale_rt = ld_resolve_sym_scan_or_aot(
+                    lib, 1, g_home_options.icon_glass_vaddr[4], g_home_options.icon_glass_size[4], 0x200u,
+                    LD_ICON_GLASS_DOCK_SCALE_START,
+                    ld_pat_dock_scaled_size, sizeof(ld_pat_dock_scaled_size) / sizeof(ld_pat_dock_scaled_size[0]),
+                    "icon glass dock scale");
+            }
             if(dock_scale_rt && ld_pin_code_pages_soft(dock_scale_rt + 0x08u, 16)) {
                 void *backup = NULL;
                 if(api->hook((void *)(dock_scale_rt + 0x08u), (void *)repl_icon_glass_dock_scale, &backup) == 0 && backup) {
@@ -626,7 +643,11 @@ static void ld_install_icon_materials(const struct native_api *api,const ld_lib_
             uintptr_t ws_rt = 0;
             if (calc_rt &&
                 ld_vaddr_to_runtime(lib, (uintptr_t)g_home_options.ws_dock_scale_vaddr, &ws_rt)) {
-                size_t scan_bytes = g_home_options.ws_dock_scale_size + 0x180u;
+                /* ws_dock_scale_target is resolved directly to the closure (~1080B) via
+                 * InstructionsTable; only extend past ws_dock_scale_size on legacy fallback. */
+                size_t scan_bytes = (g_home_options.ws_dock_scale_size >= 512u)
+                    ? g_home_options.ws_dock_scale_size
+                    : (g_home_options.ws_dock_scale_size + 0x180u);
                 if (executable_range(ws_rt, scan_bytes)) {
                     const uint32_t *w = (const uint32_t *)ws_rt;
                     size_t nwords = scan_bytes / sizeof(uint32_t);

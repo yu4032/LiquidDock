@@ -83,6 +83,25 @@ internal object Os4GlassSymbols {
         "FolderIconWidget._folderTitleTextStyle",
         "MediaQueryData.copyWith",
     )
+    private val hotseatPadBuildClosureCallees = listOf(
+        "HotSeatsConstants2._dockGridConfig",
+        "HotseatLayoutCalculator.calculate",
+        "_HotseatWidgetPadState._defaultIconSize",
+    )
+    private val wsDockScaleClosureCallees = listOf(
+        "HotSeatsConstants2._dockGridConfig",
+        "HotSeatsConstants2._isLaptopMode",
+        "HotSeatsConstants2.calcScaledIconSize",
+    )
+    private val anchoredClosureCalleeNames = listOf(
+        "Theme.of",
+        "ShortCutCommonWidgetMixin.buildBackground",
+        "HotSeatsConstants2.calcScaledIconSize",
+        "AppLocalizations.of",
+        "MiuiWidgetGetxController.buildAppWidgetView",
+        "MiuiWidgetContainer._wrapPadHostViewWithFullSizeScale",
+        "MamlWidgetGetxController.computeRoundedCornersRadius",
+    )
     private val folderPadBypassEndAnchors = mapOf(
         "FolderIconWidget._buildPreviewContainer" to
             "FolderIconGetxController.updateMeasuredDockFittedScale",
@@ -390,6 +409,9 @@ internal object Os4GlassSymbols {
         folderPadTitleClosureCallees.forEach(::registerSpec)
         folderPadAnimClosureCallees.forEach(::registerSpec)
         folderTitleVisClosureCallees.forEach(::registerSpec)
+        hotseatPadBuildClosureCallees.forEach(::registerSpec)
+        wsDockScaleClosureCallees.forEach(::registerSpec)
+        anchoredClosureCalleeNames.forEach(::registerSpec)
         folderPadBypassEndAnchors.values.forEach(::registerSpec)
         previewOwnerSymbolNames.forEach(::registerSpec)
         widgetResizeSymbolNames.forEach(::registerSpec)
@@ -560,7 +582,7 @@ internal object Os4GlassSymbols {
         val glass = fromIndexedGlass(idx).orEmpty()
         val (layoutTargets, homeMarginTarget, rvTargets) = fromIndexedExtras(idx)
         val folderTarget = fromIndexedSingle(idx, FOLDER_CORNER_DRAG_TARGET)
-        val closures = resolveFolderClosures(outer, idx)
+        val closures = resolveClosures(outer, idx)
         val folderPadTargets = fromIndexedPadBypass(idx, closures)
         val folderSizeTargets = run {
             val pairs = folderSizeSymbolNames.mapIndexedNotNull { i, name ->
@@ -588,13 +610,31 @@ internal object Os4GlassSymbols {
         val getStreamAddTarget = fromIndexedSingle(idx, GETSTREAM_ADD_TARGET)
         val glassScopeTargets = fromIndexedSymbolSpecs(idx, glassScopeSymbolSpecs)
         val widgetGlassTargets = fromIndexedSymbolList(idx, widgetGlassSymbolNames)
-        val iconGlassTargets = fromIndexedSymbolList(idx, iconGlassSymbolNames)
-        val dividerTargets = fromIndexedSymbolList(idx, dividerSymbolNames)
-        val homeOptTargets = fromIndexedSymbolList(idx, homeOptSymbolNames)
+        val iconGlassTargets = fromIndexedSymbolListWithOverrides(
+            idx,
+            iconGlassSymbolNames,
+            mapOf(
+                2 to closures?.iconBody,
+                3 to closures?.iconCommon,
+                4 to closures?.iconDockScale,
+            ),
+        )
+        val dividerTargets = fromIndexedSymbolListWithOverrides(
+            idx,
+            dividerSymbolNames,
+            mapOf(0 to closures?.dividerInner),
+        )
+        val homeOptTargets = fromIndexedSymbolListWithOverrides(
+            idx,
+            homeOptSymbolNames,
+            mapOf(12 to closures?.hotseatPadBuild),
+        )
         val layoutExtraTargets = fromIndexedSymbolList(idx, layoutExtraSymbolNames)
         val widgetResizeClearTarget = fromIndexedSingle(idx, WIDGET_RESIZE_CLEAR_TARGET)
         val workstationTargets = fromIndexedSymbolList(idx, workstationSymbolNames)
-        val workstationAllAppsIndTarget = fromIndexedSymbolSpecs(idx, workstationAllAppsIndSpecs)
+        val workstationAllAppsIndTarget = closures?.wsAllAppsInd
+            ?.let { "0x${it.first.toString(16)}:${it.second}" }
+            ?: fromIndexedSymbolSpecs(idx, workstationAllAppsIndSpecs)
         val workstationHotseatBottomTarget = fromIndexedSingle(idx, "HotSeatsConstants2.hotSeatsMarginBottom")
         val workstationCalOffsetTarget = fromIndexedSingle(idx, "HotseatLayerGetxController.calHotseatOffsetY")
         val workstationAllAppsStateTarget = fromIndexedSingle(idx, "AllAppsTransitionController.isShowAllApps=")
@@ -660,7 +700,13 @@ internal object Os4GlassSymbols {
                 val parts = ArrayList<String>(widgetScaleSymbolNames.size + 1)
                 var ok = true
                 for (i in widgetScaleSymbolNames.indices) {
-                    val hit = idx.findSpec(widgetScaleSymbolNames[i])
+                    val override = when (i) {
+                        1 -> closures?.phoneObx
+                        2 -> closures?.padObx
+                        3 -> closures?.mamlObx
+                        else -> null
+                    }
+                    val hit = override ?: idx.findSpec(widgetScaleSymbolNames[i])
                     if (hit != null) {
                         parts += "0x${hit.first.toString(16)}:${hit.second}"
                     } else if (i == 7) {
@@ -691,7 +737,8 @@ internal object Os4GlassSymbols {
             fromIndexedSingle(idx, BEGIN_FRAME_TARGET),
             fromIndexedSingle(idx, DRAW_FRAME_TARGET),
             fromIndexedSingle(idx, GETX_FIND_TARGET),
-            fromIndexedSingle(idx, WS_DOCK_SCALE_TARGET),
+            closures?.wsDockScale?.let { "0x${it.first.toString(16)}:${it.second}" }
+                ?: fromIndexedSingle(idx, WS_DOCK_SCALE_TARGET),
             fromIndexedSymbolList(idx, offsetProbeSymbolNames),
             fromIndexedSymbolList(idx, previewOwnerSymbolNames),
         )
@@ -700,7 +747,9 @@ internal object Os4GlassSymbols {
     private class MiniElfIndex(
         val exactHits: Map<String, Set<Pair<Long, Long>>>,
         val wildcardEntries: List<Triple<String, Long, Long>>,
+        val namedVaddrs: LongArray,
     ) {
+        fun isNamed(vaddr: Long): Boolean = namedVaddrs.binarySearch(vaddr) >= 0
         fun findSingle(
             requested: String,
             minSize: Long = 16L,
@@ -767,6 +816,8 @@ internal object Os4GlassSymbols {
         val buf = elf.rawBuffer()
         val exactHits = HashMap<String, MutableSet<Pair<Long, Long>>>(schema.exactNames.size * 2)
         val wildcardEntries = ArrayList<Triple<String, Long, Long>>()
+        var namedBuf = LongArray(65536)
+        var namedCount = 0
         val minWPrefixLen = schema.wildcardPrefixes.minOfOrNull { it.length } ?: Int.MAX_VALUE
 
         for (table in sections) {
@@ -793,6 +844,10 @@ internal object Os4GlassSymbols {
                     shndx == 0 || vaddr < 0x4000L || vaddr % 4L != 0L ||
                     size !in 8L..65536L) continue
                 if (strOff >= strings.size) continue
+                if (namedCount == namedBuf.size) {
+                    namedBuf = namedBuf.copyOf(namedBuf.size * 2)
+                }
+                namedBuf[namedCount++] = vaddr
 
                 val s = strBase + strOff.toInt()
                 var p = s
@@ -827,7 +882,9 @@ internal object Os4GlassSymbols {
                 }
             }
         }
-        return MiniElfIndex(exactHits, wildcardEntries)
+        val namedVaddrs = namedBuf.copyOf(namedCount)
+        namedVaddrs.sort()
+        return MiniElfIndex(exactHits, wildcardEntries, namedVaddrs)
     }
 
     private fun asciiStartsWith(data: ByteArray, start: Int, prefix: String): Boolean {
@@ -853,16 +910,39 @@ internal object Os4GlassSymbols {
         } else ""
     }
 
-    private data class ResolvedFolderClosures(
+    private fun fromIndexedSymbolListWithOverrides(
+        idx: MiniElfIndex,
+        names: List<String>,
+        overrides: Map<Int, Pair<Long, Long>?>,
+    ): String {
+        val pairs = names.mapIndexedNotNull { i, spec ->
+            overrides[i] ?: idx.findSpec(spec, maxSize = 65536L)
+        }
+        return if (pairs.size == names.size && pairs.map { it.first }.distinct().size == names.size) {
+            pairs.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }
+        } else ""
+    }
+
+    private data class ResolvedClosures(
         val padTitle: Pair<Long, Long>?,
         val padAnim: Pair<Long, Long>?,
         val titleVis: Pair<Long, Long>?,
+        val hotseatPadBuild: Pair<Long, Long>?,
+        val wsDockScale: Pair<Long, Long>?,
+        val dividerInner: Pair<Long, Long>?,
+        val iconBody: Pair<Long, Long>?,
+        val iconCommon: Pair<Long, Long>?,
+        val iconDockScale: Pair<Long, Long>?,
+        val wsAllAppsInd: Pair<Long, Long>?,
+        val phoneObx: Pair<Long, Long>?,
+        val padObx: Pair<Long, Long>?,
+        val mamlObx: Pair<Long, Long>?,
     )
 
-    private fun resolveFolderClosures(
+    private fun resolveClosures(
         outer: Elf64,
         idx: MiniElfIndex,
-    ): ResolvedFolderClosures? = runCatching {
+    ): ResolvedClosures? = runCatching {
         val snapVa = outer.findDynSym("_kDartIsolateSnapshotData") ?: return null
         val instVa = outer.findDynSym("_kDartIsolateSnapshotInstructions") ?: return null
         val snapOff = outer.vaToFileOffset(snapVa) ?: return null
@@ -877,25 +957,6 @@ internal object Os4GlassSymbols {
         val tableBytes = count.toLong() * 8L
         if (entriesOff < 0L || tableBytes > outer.sizeBytes() - entriesOff) return null
 
-        val allCallees = folderPadTitleClosureCallees +
-            folderPadAnimClosureCallees +
-            folderTitleVisClosureCallees
-        val calleeVaddrs = LongArray(allCallees.size)
-        var titleReady = true
-        var animReady = true
-        var visReady = true
-        for (i in allCallees.indices) {
-            val hit = idx.findSingle(allCallees[i], minSize = 8L, maxSize = 65536L)
-            if (hit != null) {
-                calleeVaddrs[i] = hit.first
-            } else {
-                when {
-                    i < 4 -> titleReady = false
-                    i < 8 -> animReady = false
-                    else -> visReady = false
-                }
-            }
-        }
         val checkSym = idx.findSingle(folderPadTitleClosureCallees[0], minSize = 8L, maxSize = 65536L)
             ?: return null
 
@@ -914,16 +975,39 @@ internal object Os4GlassSymbols {
         val checkEntrySize = (pcs[ci + 1].toLong() and 0xffffffffL) - (pcs[ci].toLong() and 0xffffffffL)
         if (checkEntrySize != checkSym.second) return null
 
+        // Build global callee-intersection specs (5 globally unique anonymous closures).
+        val globalGroups = listOf(
+            folderPadTitleClosureCallees,
+            folderPadAnimClosureCallees,
+            folderTitleVisClosureCallees,
+            hotseatPadBuildClosureCallees,
+            wsDockScaleClosureCallees,
+        )
+        val distinctNames = globalGroups.flatten().distinct()
+        val calleeVaddrs = LongArray(distinctNames.size)
+        for (i in distinctNames.indices) {
+            calleeVaddrs[i] = idx.findSingle(distinctNames[i], minSize = 8L, maxSize = 65536L)?.first ?: 0L
+        }
+        val groupReqMasks = IntArray(globalGroups.size)
+        val groupReady = BooleanArray(globalGroups.size)
+        for (g in globalGroups.indices) {
+            var m = 0
+            var ok = true
+            for (name in globalGroups[g]) {
+                val k = distinctNames.indexOf(name)
+                if (k < 0 || calleeVaddrs[k] == 0L) {
+                    ok = false
+                    break
+                }
+                m = m or (1 shl k)
+            }
+            groupReqMasks[g] = m
+            groupReady[g] = ok
+        }
+
         val fileSize = outer.sizeBytes()
-        val titleMask = 0x00f
-        val animMask = 0x0f0
-        val visMask = 0x700
-        var titleHit: Pair<Long, Long>? = null
-        var titleCount = 0
-        var animHit: Pair<Long, Long>? = null
-        var animCount = 0
-        var visHit: Pair<Long, Long>? = null
-        var visCount = 0
+        val globalHits = arrayOfNulls<Pair<Long, Long>>(globalGroups.size)
+        val globalCounts = IntArray(globalGroups.size)
 
         for (i in 0 until count - 1) {
             val startRel = pcs[i].toLong() and 0xffffffffL
@@ -952,29 +1036,83 @@ internal object Os4GlassSymbols {
                 }
                 off += 4
             }
-            if (titleReady && (mask and titleMask) == titleMask) {
-                titleHit = baseVa to size
-                titleCount++
-            }
-            if (animReady && (mask and animMask) == animMask) {
-                animHit = baseVa to size
-                animCount++
-            }
-            if (visReady && (mask and visMask) == visMask) {
-                visHit = baseVa to size
-                visCount++
+            for (g in globalGroups.indices) {
+                val req = groupReqMasks[g]
+                if (groupReady[g] && (mask and req) == req) {
+                    globalHits[g] = baseVa to size
+                    globalCounts[g]++
+                }
             }
         }
-        ResolvedFolderClosures(
-            padTitle = if (titleCount == 1) titleHit else null,
-            padAnim = if (animCount == 1) animHit else null,
-            titleVis = if (visCount == 1) visHit else null,
+
+        // O(log N) anchored closure lookup: walks only anonymous InstructionsTable entries
+        // immediately following a named anchor until the next named symbol, matching BL callees.
+        fun findAnchoredClosure(anchorName: String, requiredCallee: String): Pair<Long, Long>? {
+            val anchor = idx.findSingle(anchorName, minSize = 8L, maxSize = 65536L) ?: return null
+            val calleeTargets = idx.findAll(requiredCallee, minSize = 8L, maxSize = 65536L)
+                .map { it.first }
+            if (calleeTargets.isEmpty()) return null
+            val ai = pcs.binarySearch((anchor.first - instVa).toInt())
+            if (ai < 0) return null
+            var match: Pair<Long, Long>? = null
+            var matchCount = 0
+            var j = ai + 1
+            while (j < count - 1) {
+                val startRel = pcs[j].toLong() and 0xffffffffL
+                val endRel = pcs[j + 1].toLong() and 0xffffffffL
+                val eva = instVa + startRel
+                if (idx.isNamed(eva)) break
+                val size = endRel - startRel
+                if (size in 32L..16384L && (size and 3L) == 0L) {
+                    val baseFile = instOff + startRel
+                    if (baseFile >= 0L && baseFile + size <= fileSize) {
+                        var hit = false
+                        var off = 0
+                        val len = size.toInt()
+                        val fStart = baseFile.toInt()
+                        while (off < len) {
+                            val word = buf.getInt(fStart + off)
+                            if ((word ushr 26) == 0b100101) {
+                                val delta = ((word shl 6) shr 6).toLong() shl 2
+                                val target = eva + off.toLong() + delta
+                                if (calleeTargets.contains(target)) {
+                                    hit = true
+                                    break
+                                }
+                            }
+                            off += 4
+                        }
+                        if (hit) {
+                            match = eva to size
+                            matchCount++
+                        }
+                    }
+                }
+                j++
+            }
+            return if (matchCount == 1) match else null
+        }
+
+        ResolvedClosures(
+            padTitle = if (globalCounts[0] == 1) globalHits[0] else null,
+            padAnim = if (globalCounts[1] == 1) globalHits[1] else null,
+            titleVis = if (globalCounts[2] == 1) globalHits[2] else null,
+            hotseatPadBuild = if (globalCounts[3] == 1) globalHits[3] else null,
+            wsDockScale = if (globalCounts[4] == 1) globalHits[4] else null,
+            dividerInner = findAnchoredClosure("DividerItemFactory.build", "Theme.of"),
+            iconBody = findAnchoredClosure("ShortcutIconWidget._addFolderBgAnim", "ShortCutCommonWidgetMixin.buildBackground"),
+            iconCommon = findAnchoredClosure("ProgressWaveWidget.snapSizeToPhysicalPixels", "ShortCutCommonWidgetMixin.buildBackground"),
+            iconDockScale = findAnchoredClosure("HotseatLayerGetxControllerPadNew.loadDataCompleteVersion", "HotSeatsConstants2.calcScaledIconSize"),
+            wsAllAppsInd = findAnchoredClosure("LauncherIndicatorState._buildAllAppsIndicator", "AppLocalizations.of"),
+            phoneObx = findAnchoredClosure("MiuiWidgetContainer._buildPhoneWidgetContainer", "MiuiWidgetGetxController.buildAppWidgetView"),
+            padObx = findAnchoredClosure("MiuiWidgetContainer._buildPadWidgetContainer", "MiuiWidgetContainer._wrapPadHostViewWithFullSizeScale"),
+            mamlObx = findAnchoredClosure("MamlWidgetContainer._mamlWidget", "MamlWidgetGetxController.computeRoundedCornersRadius"),
         )
     }.getOrNull()
 
     private fun fromIndexedPadBypass(
         idx: MiniElfIndex,
-        closures: ResolvedFolderClosures?,
+        closures: ResolvedClosures?,
     ): String {
         val entries = folderPadBypassNamedTargets.mapNotNull { name ->
             when (name) {

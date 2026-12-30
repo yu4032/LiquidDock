@@ -485,10 +485,11 @@ static void ld_dock_geometry_install_shared(const struct native_api *api, const 
     if (g_home_options.home_opt_targets_present &&
         g_home_options.home_opt_vaddr[12] && !g_orig_dock_pad_height) {
         uintptr_t pb_fn = 0;
-        /* The SizedBox(height: iconSize * 1.35) fmul lives inside _HotseatWidgetPadState.build's
-         * anonymous closure immediately following the 340-byte outer build() wrapper, so scan
-         * up to 0x1000 bytes (verified executable_range) rather than clamping to home_opt_size[12]. */
-        size_t scan_bytes = 0x1000u;
+        /* home_opt[12] is resolved directly to _HotseatWidgetPadState.build's anonymous
+         * closure via Dart AOT InstructionsTable (~1.3KB); only fall back to a 0x1000
+         * forward scan if an older conf passed the 340-byte outer build() wrapper. */
+        size_t scan_bytes = g_home_options.home_opt_size[12];
+        if (scan_bytes < 0x200u) scan_bytes = 0x1000u;
         size_t scan_insns = scan_bytes / sizeof(uint32_t);
         if (ld_vaddr_to_runtime(lib, g_home_options.home_opt_vaddr[12], &pb_fn) &&
             executable_range(pb_fn, scan_bytes)) {
