@@ -308,6 +308,14 @@ static inline int ld_grid_conf_parse_ext_targets(
         }
         c->offset_probe_present = 1;
         (*extra_seen) |= 1u << 19;
+    } else if (strcmp(key, "preview_owner_targets") == 0) {
+        if (((*extra_seen) & (1u << 20)) ||
+            !ld_grid_parse_aot_targets_max(val, c->preview_owner_vaddr,
+                                           c->preview_owner_size, 6, 65536)) {
+            return -1;
+        }
+        c->preview_owner_present = 1;
+        (*extra_seen) |= 1u << 20;
     } else {
         return 0;
     }

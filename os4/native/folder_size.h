@@ -452,8 +452,10 @@ static void ld_folder_size_install(const struct native_api *api, const ld_lib_in
             uintptr_t builder = 0;
             const uint32_t visibility_words[] = {0xf85e03a1, 0xf85e83a2, 0xf81d83a3, 0xb841f044};
             if (ld_vaddr_to_runtime(lib, conf->folder_size_vaddr[2], &builder)) {
-                size_t scan_sz = conf->folder_size_size[2] + 0xa00;
-                uintptr_t vis_site = ld_find_words_in_range(builder, scan_sz, visibility_words, 4);
+                uintptr_t vis_site = ld_find_words_in_range(builder, conf->folder_size_size[2], visibility_words, 4);
+                if (!vis_site) {
+                    vis_site = ld_find_words_in_range(builder, conf->folder_size_size[2] + 0xa00u, visibility_words, 4);
+                }
                 if (vis_site && ld_install_alignment_site(api, vis_site, visibility_words,
                         repl_folder_title_visibility, &g_orig_folder_title_visibility)) {
                     ld_blog("big folder title visibility installed: show=%d", conf->big_folder_title_enabled);

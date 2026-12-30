@@ -412,6 +412,9 @@ struct ld_grid_conf {
     int widget_dark_mode_present;
     uint64_t widget_dark_mode_vaddr[3];
     size_t widget_dark_mode_size[3];
+    int preview_owner_present;
+    uint64_t preview_owner_vaddr[6];
+    size_t preview_owner_size[6];
     char launcher_apk_path[256];
 };
 

@@ -17,6 +17,11 @@ __attribute__((used)) static void *g_orig_icon_paint_scale_body;
 __attribute__((used)) static void *g_orig_icon_paint_scale_common;
 static int g_icon_paint_scale_attested;
 static int g_icon_paint_scale_ready;
+static uintptr_t g_icon_paint_scale_body_site;
+static uintptr_t g_icon_paint_scale_common_site;
+static uint32_t g_icon_paint_scale_cid;
+static uint32_t g_icon_paint_box_cid;
+static size_t g_icon_paint_align_pp_off;
 __attribute__((used)) static void *g_orig_icon_glass_radius;
 __attribute__((used)) static void *g_orig_icon_glass_radius_b;
 __attribute__((used)) static void *g_orig_icon_glass_bdi;
@@ -948,7 +953,7 @@ __attribute__((used)) static void ld_icon_adjust_native_size(struct ld_dart_cont
     ld_icon_cache_size(owner, width, height, min_s);
 }
 
-/* Exact 8.01.03.1383 closure: the SizedBox has already been initialized
+/* Dynamically decoded builder closure: the SizedBox has already been initialized
  * and rooted, and x0 is the LiteFolmeOpacityScale widget whose target
  * scale goes into +0x27. Validate the actual alignment pool object before
  * changing q0. Never alter the SizedBox, foreground, or opacity. */
@@ -956,17 +961,18 @@ __attribute__((used)) static void ld_icon_adjust_paint_scale(struct ld_dart_cont
 {
     if (!g_hook_pin_ok || !g_icon_glass_installed || !ld_icon_any_glass_enabled() ||
         !__atomic_load_n(&g_icon_paint_scale_ready,__ATOMIC_ACQUIRE) ||
+        !g_icon_paint_scale_cid || !g_icon_paint_box_cid || !g_icon_paint_align_pp_off ||
         !isfinite(g_home_options.glass_icon_size) || g_home_options.glass_icon_size == 0.0)
         return;
-    if (ld_icon_owner_class_id(c->x[0]) != 0x25a4u) return;
+    if (ld_icon_owner_class_id(c->x[0]) != g_icon_paint_scale_cid) return;
     uintptr_t alignment=0, box=0;
     double ax=0,ay=0,w=0,h=0,base=0;
-    if (!ld_read_heap(c->x[27]+0x8450u,&alignment,sizeof alignment) ||
-        ld_icon_owner_class_id(alignment) != 0x18feu ||
+    if (!ld_read_heap(c->x[27]+g_icon_paint_align_pp_off,&alignment,sizeof alignment) ||
+        !(alignment & 1u) || alignment == (uintptr_t)c->x[22] ||
         !ld_read_heap(alignment+7,&ax,sizeof ax) ||
         !ld_read_heap(alignment+15,&ay,sizeof ay) || ax != 0.0 || ay != 0.0 ||
         !ld_read_heap(c->x[29]-0x38u,&box,sizeof box) ||
-        ld_icon_owner_class_id(box) != 0x21c9u) return;
+        ld_icon_owner_class_id(box) != g_icon_paint_box_cid) return;
     uintptr_t width=ld_heap_pointer(c,box,0xf),height=ld_heap_pointer(c,box,0x13);
     if (ld_icon_owner_class_id(width) != 0x3eu ||
         ld_icon_owner_class_id(height) != 0x3eu ||

@@ -346,6 +346,9 @@ object Os4ConfigSync {
                     if (resolvedTargets.offsetProbeTargets.isNotEmpty()) {
                         append("offset_probe_targets=").append(resolvedTargets.offsetProbeTargets).append('\n')
                     }
+                    if (resolvedTargets.previewOwnerTargets.isNotEmpty()) {
+                        append("preview_owner_targets=").append(resolvedTargets.previewOwnerTargets).append('\n')
+                    }
                 }
                 conf.replace("end=1\n",lines + "end=1\n")
             }
