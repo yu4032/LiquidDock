@@ -88,4 +88,14 @@ class Os4LayoutSnapshotStoreTest {
         assertEquals(10, Os4LayoutSnapshotStore.clampMaxCount(10))
         assertEquals(50, Os4LayoutSnapshotStore.clampMaxCount(100))
     }
+
+    @Test
+    fun isOverdueTriggersWhenEmptyOrElapsedBeyondInterval() {
+        val base = 1_700_000_000_000L
+        val hour = 3_600_000L
+        assertTrue(Os4LayoutSnapshotStore.isOverdue(base, base, 12, existingCount = 0))
+        assertTrue(Os4LayoutSnapshotStore.isOverdue(base, 0L, 12, existingCount = 2))
+        assertTrue(!Os4LayoutSnapshotStore.isOverdue(base + 11 * hour, base, 12, existingCount = 1))
+        assertTrue(Os4LayoutSnapshotStore.isOverdue(base + 12 * hour, base, 12, existingCount = 1))
+    }
 }

@@ -365,9 +365,16 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
     uint32_t maml_cid = __atomic_load_n(&g_w1x1_maml_cid, __ATOMIC_RELAXED);
     int is_maml = (maml_cid != 0 && cid == maml_cid) || (cid != g_w1x1_app_widget_cid && type_id == 19);
     if (cid == g_w1x1_app_widget_cid) {
+        if (!g_w1x1_resize_mgr_off_ok ||
+            !g_w1x1_rt[LD_W1X1_ADD_RESIZE_FRAME] || !g_w1x1_rt[LD_W1X1_COMMIT_WIDGET_RESIZE]) {
+            ld_blog("widget 1x1->2x2: resize manager unavailable (off_ok=%d off=%#zx)",
+                    g_w1x1_resize_mgr_off_ok, g_ld_off.ws_ctrl_resize_mgr);
+            return;
+        }
         uintptr_t mgr = ld_heap_pointer(c, ws_ctrl, g_ld_off.ws_ctrl_resize_mgr);
-        if (!mgr || !g_w1x1_rt[LD_W1X1_ADD_RESIZE_FRAME] || !g_w1x1_rt[LD_W1X1_COMMIT_WIDGET_RESIZE]) {
-            ld_blog("widget 1x1->2x2: resize manager unavailable");
+        if (!mgr || (mgr & 7u) != 1u || mgr == c->x[22] || ld_dart_is_ro_addr(mgr)) {
+            ld_blog("widget 1x1->2x2: invalid resize manager ptr=%#lx (off=%#zx)",
+                    (unsigned long)mgr, g_ld_off.ws_ctrl_resize_mgr);
             return;
         }
 
@@ -381,7 +388,7 @@ static void ld_w1x1_execute_toggle(struct ld_dart_context *c, uintptr_t ws_ctrl,
         uint64_t a_add[8] = { 0, mgr, widget, c->x[22] + 0x20, 0, 0, 0, 0 };
         uint64_t ret = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_ADD_RESIZE_FRAME], a_add, 0);
         if (ret != c->x[22] + 0x30) {
-            uint64_t a_commit[8] = { 0, mgr, 0, 0, 0, 0, 0, 0 };
+            uint64_t a_commit[8] = { 0, mgr, c->x[22] + 0x20, 0, 0, 0, 0, 0 };
             ret = ld_dart_call_raw(c, g_w1x1_rt[LD_W1X1_COMMIT_WIDGET_RESIZE], a_commit, 0);
         }
         int applied = g_w1x1_pending.frame != 0;
@@ -559,6 +566,58 @@ static void ld_w1x1_menu_install(const struct native_api *api, const ld_lib_info
         }
     }
 
+    /* Dynamically decode WorkspaceGetxController.widgetResizeFrameManager offset
+     * (drifts across launcher builds, e.g. 0x1d7 on 8.01.03.1036 -> 0x1eb on .1383).
+     * Fail closed if unresolved so enlarging an AppWidget never passes a wrong object. */
+    g_w1x1_resize_mgr_off_ok = 0;
+    {
+        uintptr_t add_rt = (uintptr_t)g_w1x1_rt[LD_W1X1_ADD_RESIZE_FRAME];
+        size_t pre_bytes = 0x400u;
+        while (pre_bytes >= 0x40u) {
+            if (add_rt >= pre_bytes && executable_range(add_rt - pre_bytes, pre_bytes)) {
+                size_t mgr_off = 0;
+                if (ld_dfo_decode_ws_ctrl_resize_mgr((const uint32_t *)(add_rt - pre_bytes),
+                                                     pre_bytes / sizeof(uint32_t), &mgr_off)) {
+                    g_ld_off.ws_ctrl_resize_mgr = mgr_off;
+                    g_w1x1_resize_mgr_off_ok = 1;
+                }
+                break;
+            }
+            pre_bytes >>= 1;
+        }
+    }
+    /* Dynamically refine ResizeFrameController.widgetRx and cellX/Y/spanX/Y offsets. */
+    {
+        uintptr_t rfc_rt = (uintptr_t)g_w1x1_rt[LD_W1X1_RESIZE_WIDGET_IF_NEEDED];
+        size_t rfc_sz = (size_t)g_home_options.widget_resize_size[LD_W1X1_RESIZE_WIDGET_IF_NEEDED];
+        size_t rx_off = 0;
+        if (rfc_sz >= 32u &&
+            ld_dfo_decode_rfc_widget_rx((const uint32_t *)rfc_rt, rfc_sz / sizeof(uint32_t), &rx_off)) {
+            g_ld_off.rfc_widget_rx = rx_off;
+        }
+        uintptr_t com_rt = (uintptr_t)g_w1x1_rt[LD_W1X1_COMMIT_WIDGET_RESIZE];
+        size_t com_sz = (size_t)g_home_options.widget_resize_size[LD_W1X1_COMMIT_WIDGET_RESIZE];
+        const uint32_t *cw = (const uint32_t *)com_rt;
+        size_t cn = com_sz / sizeof(uint32_t);
+        for (size_t i = 0; i < cn; i++) {
+            if ((cw[i] & 0xfc000000u) != 0x94000000u) continue;
+            int32_t imm26 = (int32_t)(cw[i] & 0x03ffffffu);
+            if (imm26 & (1 << 25)) imm26 |= ~0x03ffffff;
+            int64_t delta = (int64_t)imm26 << 2;
+            if (delta <= -0x2000 || delta >= 0x2000) continue;
+            uintptr_t callee = (uintptr_t)((int64_t)(com_rt + i * sizeof(uint32_t)) + delta);
+            size_t cell_offs[4] = {0};
+            if (executable_range(callee, 0x800u) &&
+                ld_dfo_decode_rfc_cell_offsets((const uint32_t *)callee, 0x800u / sizeof(uint32_t), cell_offs)) {
+                g_ld_off.rfc_cell_x = cell_offs[0];
+                g_ld_off.rfc_cell_y = cell_offs[1];
+                g_ld_off.rfc_span_x = cell_offs[2];
+                g_ld_off.rfc_span_y = cell_offs[3];
+                break;
+            }
+        }
+    }
+
     int ok = 0;
     struct { size_t idx; void *repl; void **orig; } hooks[8] = {
         { LD_W1X1_IS_VALID, (void *)repl_w1x1_is_valid, &g_orig_w1x1_is_valid },
@@ -583,7 +642,9 @@ static void ld_w1x1_menu_install(const struct native_api *api, const ld_lib_info
     }
 
     g_w1x1_menu_installed = (ok == 8);
-    ld_blog("OS4 widget 1x1<->2x2 menu installed=%d/8", ok);
+    ld_blog("OS4 widget 1x1<->2x2 menu installed=%d/8 mgr=%#zx(ok=%d) rfc=(rx=%#zx cell=%#zx)",
+            ok, g_ld_off.ws_ctrl_resize_mgr, g_w1x1_resize_mgr_off_ok,
+            g_ld_off.rfc_widget_rx, g_ld_off.rfc_cell_x);
 }
 
 #endif

@@ -37,6 +37,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.preference.PreferenceManager
 import com.hellovoid.liquiddock.config.ConfigSchema
 import com.hellovoid.liquiddock.config.PresetManager
@@ -55,10 +59,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity) {
     val prefs = remember(activity) { PreferenceManager.getDefaultSharedPreferences(activity) }
+    val snapshotPrefs = remember(activity) { Os4LayoutSnapshotStore.snapshotPrefs(activity) }
     var confirmDefaultReset by rememberSaveable { mutableStateOf(false) }
-    var autoSnapshotEnabled by remember { mutableStateOf(Os4LayoutSnapshotStore.isAutoEnabled(prefs)) }
-    var intervalHours by remember { mutableIntStateOf(Os4LayoutSnapshotStore.intervalHours(prefs)) }
-    var maxCount by remember { mutableIntStateOf(Os4LayoutSnapshotStore.maxCount(prefs)) }
+    var autoSnapshotEnabled by remember { mutableStateOf(Os4LayoutSnapshotStore.isAutoEnabled(snapshotPrefs)) }
+    var intervalHours by remember { mutableIntStateOf(Os4LayoutSnapshotStore.intervalHours(snapshotPrefs)) }
+    var maxCount by remember { mutableIntStateOf(Os4LayoutSnapshotStore.maxCount(snapshotPrefs)) }
     var snapshots by remember { mutableStateOf<List<Os4LayoutSnapshotStore.SnapshotInfo>>(emptyList()) }
     var capturing by remember { mutableStateOf(false) }
     var showIntervalDialog by remember { mutableStateOf(false) }
@@ -67,6 +72,12 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
     var maxCountInput by remember { mutableStateOf(maxCount.toString()) }
     var selectedSnapshot by remember { mutableStateOf<Os4LayoutSnapshotStore.SnapshotInfo?>(null) }
 
+    fun syncSnapshotStateFromPrefs() {
+        autoSnapshotEnabled = Os4LayoutSnapshotStore.isAutoEnabled(snapshotPrefs)
+        intervalHours = Os4LayoutSnapshotStore.intervalHours(snapshotPrefs)
+        maxCount = Os4LayoutSnapshotStore.maxCount(snapshotPrefs)
+    }
+
     fun refreshSnapshots() {
         Thread {
             val loaded = Os4LayoutSnapshotStore.listSnapshots(activity)
@@ -74,7 +85,39 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
         }.start()
     }
 
-    LaunchedEffect(Unit) { refreshSnapshots() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(snapshotPrefs, lifecycleOwner) {
+        val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            activity.runOnUiThread {
+                syncSnapshotStateFromPrefs()
+                refreshSnapshots()
+            }
+        }
+        val lifeObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                syncSnapshotStateFromPrefs()
+                refreshSnapshots()
+            }
+        }
+        snapshotPrefs.registerOnSharedPreferenceChangeListener(prefListener)
+        lifecycleOwner.lifecycle.addObserver(lifeObserver)
+        onDispose {
+            snapshotPrefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+            lifecycleOwner.lifecycle.removeObserver(lifeObserver)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        syncSnapshotStateFromPrefs()
+        Thread {
+            Os4LayoutSnapshotStore.captureIfOverdue(activity)
+            val loaded = Os4LayoutSnapshotStore.listSnapshots(activity)
+            activity.runOnUiThread {
+                syncSnapshotStateFromPrefs()
+                snapshots = loaded
+            }
+        }.start()
+    }
 
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
 
@@ -111,7 +154,14 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                     checked = autoSnapshotEnabled,
                     onCheckedChange = { checked ->
                         autoSnapshotEnabled = checked
-                        Os4LayoutSnapshotStore.setAutoEnabled(activity, prefs, checked)
+                        Os4LayoutSnapshotStore.setAutoEnabled(activity, snapshotPrefs, checked)
+                        if (checked) {
+                            Thread {
+                                Os4LayoutSnapshotStore.captureIfOverdue(activity)
+                                val updated = Os4LayoutSnapshotStore.listSnapshots(activity)
+                                activity.runOnUiThread { snapshots = updated }
+                            }.start()
+                        }
                     },
                     title = "自动定时快照",
                     summary = "定期备份桌面与工作台布局，并在模块更新前自动快照；内容未变化时自动跳过",
@@ -243,7 +293,7 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                         val next = parsed?.takeIf { it in Os4LayoutSnapshotStore.MIN_INTERVAL_HOURS..Os4LayoutSnapshotStore.MAX_INTERVAL_HOURS }
                         if (next != null) {
                             intervalHours = next
-                            Os4LayoutSnapshotStore.setIntervalHours(activity, prefs, next)
+                            Os4LayoutSnapshotStore.setIntervalHours(activity, snapshotPrefs, next)
                             showIntervalDialog = false
                         }
                     },
@@ -315,7 +365,7 @@ internal fun DataPage(padding: PaddingValues, activity: ComposeSettingsActivity)
                         if (next != null) {
                             maxCount = next
                             Thread {
-                                Os4LayoutSnapshotStore.setMaxCount(activity, prefs, next)
+                                Os4LayoutSnapshotStore.setMaxCount(activity, snapshotPrefs, next)
                                 val updated = Os4LayoutSnapshotStore.listSnapshots(activity)
                                 activity.runOnUiThread {
                                     snapshots = updated

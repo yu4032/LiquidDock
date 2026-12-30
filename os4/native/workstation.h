@@ -866,10 +866,20 @@ __attribute__((used)) static void ld_ws_post_dock_build_content(struct ld_ws_ctx
 
 __attribute__((used)) static void ld_ws_on_bg_strategy(struct ld_dart_context *c)
 {
-    if (!__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) return;
-    if (!g_home_options.ws.dock_custom || !g_home_options.ws.taskbar_mode) return;
-    double zero = 0.0;
-    memcpy(c->q[0], &zero, sizeof zero);
+    if (__atomic_load_n(&g_ws_is_laptop_mode, __ATOMIC_RELAXED)) {
+        if (!g_home_options.ws.dock_custom || !g_home_options.ws.taskbar_mode) return;
+        double zero = 0.0;
+        memcpy(c->q[0], &zero, sizeof zero);
+        return;
+    }
+    const struct ld_dock_conf *o = &g_home_options.dock;
+    if (!g_hook_pin_ok || !o->enabled || o->corner == 0.0 || !isfinite(o->corner)) return;
+    double cr = 0.0;
+    memcpy(&cr, c->q[0], sizeof cr);
+    if (!isfinite(cr)) return;
+    double nr = cr + o->corner;
+    if (nr < 1.0) nr = 1.0;
+    memcpy(c->q[0], &nr, sizeof nr);
 }
 
 __attribute__((used)) static void ld_ws_post_build_dock_layout(struct ld_ws_ctx *c)

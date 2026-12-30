@@ -300,6 +300,14 @@ static inline int ld_grid_conf_parse_ext_targets(
         }
         c->widget_dark_mode_present = 1;
         (*extra_seen) |= 1u << 18;
+    } else if (strcmp(key, "offset_probe_targets") == 0) {
+        if (((*extra_seen) & (1u << 19)) ||
+            !ld_grid_parse_aot_targets_max(val, c->offset_probe_vaddr,
+                                           c->offset_probe_size, 3, 65536)) {
+            return -1;
+        }
+        c->offset_probe_present = 1;
+        (*extra_seen) |= 1u << 19;
     } else {
         return 0;
     }

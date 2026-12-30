@@ -35,6 +35,7 @@ class LauncherPackageReceiver : BroadcastReceiver() {
                 || isModuleReplaced
         if (shouldSync) {
             val appContext = context.applicationContext
+            (appContext as? LiquidDockApp)?.ensureUnlockedInit()
             val pending = goAsync()
             executor.execute {
                 try {
@@ -43,6 +44,8 @@ class LauncherPackageReceiver : BroadcastReceiver() {
                             appContext,
                             forceCheckVersion = false,
                         )
+                    } else {
+                        Os4LayoutSnapshotStore.captureIfOverdue(appContext)
                     }
                     Os4LayoutSnapshotJobService.syncSchedule(appContext)
                     Os4RootConfWriter.ensureLauncherMemlock()

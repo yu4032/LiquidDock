@@ -60,6 +60,7 @@ static volatile uint32_t g_w1x1_size_adapt_cid;
 static volatile uint32_t g_w1x1_stock_title_comp;
 static uint32_t g_w1x1_app_widget_cid = 0x877;
 static volatile uint32_t g_w1x1_maml_cid;
+static int g_w1x1_resize_mgr_off_ok;
 
 /* Only valid on the calling Dart thread, for the synchronous resize calls. */
 static __thread struct {

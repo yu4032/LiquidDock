@@ -225,6 +225,11 @@ internal object Os4GlassSymbols {
         "MiuiWidgetGetxController.initWidgetSize",
         "GridController.getMiuiWidgetSizeSpec",
     )
+    private val offsetProbeSymbolNames = listOf(
+        "ItemInfoModel.copy",
+        "FolderLayout1x1.calItemSize",
+        "FolderClingBlurController.inLaptopAllApps",
+    )
     private val folderLayoutSyncSymbolNames = listOf(
         "FolderLayoutStrategy.calItemSize",
         "FolderIconGetxController.putIfAbsent",
@@ -373,6 +378,7 @@ internal object Os4GlassSymbols {
         workstationAllAppsIndSpecs.forEach { (n, _) -> registerSpec(n) }
         workstationPageFieldSymbolNames.forEach(::registerSpec)
         widgetGeometrySymbolNames.forEach(::registerSpec)
+        offsetProbeSymbolNames.forEach(::registerSpec)
         folderLayoutSyncSymbolNames.forEach(::registerSpec)
         folderOpenFixSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
         folderPreviewDimSymbolSpecs.forEach { (n, _) -> registerSpec(n) }
@@ -453,6 +459,7 @@ internal object Os4GlassSymbols {
         val drawFrameTarget: String = "",
         val getxFindTarget: String = "",
         val wsDockScaleTarget: String = "",
+        val offsetProbeTargets: String = "",
     )
     private data class CacheKey(
         val source: String,
@@ -640,6 +647,7 @@ internal object Os4GlassSymbols {
             fromIndexedSingle(idx, DRAW_FRAME_TARGET),
             fromIndexedSingle(idx, GETX_FIND_TARGET),
             fromIndexedSingle(idx, WS_DOCK_SCALE_TARGET),
+            fromIndexedSymbolList(idx, offsetProbeSymbolNames),
         )
     }
 

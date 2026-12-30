@@ -45,8 +45,9 @@ class Os4LayoutSnapshotJobService : JobService() {
         @JvmStatic
         fun syncSchedule(context: Context) {
             val appContext = context.applicationContext ?: context
+            if (!Os4LayoutSnapshotStore.isUserUnlocked(appContext)) return
             val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
-            val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+            val prefs = Os4LayoutSnapshotStore.snapshotPrefs(appContext)
             if (!Os4LayoutSnapshotStore.isAutoEnabled(prefs)) {
                 scheduler.cancel(JOB_ID)
                 return

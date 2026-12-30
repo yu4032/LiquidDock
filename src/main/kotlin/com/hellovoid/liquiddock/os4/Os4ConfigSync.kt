@@ -343,6 +343,9 @@ object Os4ConfigSync {
                     if (resolvedTargets.widgetDarkModeTargets.isNotEmpty()) {
                         append("widget_dark_mode_targets=").append(resolvedTargets.widgetDarkModeTargets).append('\n')
                     }
+                    if (resolvedTargets.offsetProbeTargets.isNotEmpty()) {
+                        append("offset_probe_targets=").append(resolvedTargets.offsetProbeTargets).append('\n')
+                    }
                 }
                 conf.replace("end=1\n",lines + "end=1\n")
             }

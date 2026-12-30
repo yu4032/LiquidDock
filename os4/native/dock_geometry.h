@@ -419,7 +419,7 @@ __attribute__((used)) static void ld_on_dock_bg_sync(struct ld_dart_context *c)
             __atomic_store_n(&g_dock_last_norm_bg_h_bits[ld_dock_orient_slot()],
                              nh_bits, __ATOMIC_RELAXED);
         }
-        if (o->corner != 0.0 && (!size_done || params != s_last_norm_params) &&
+        if (!g_orig_ws_bg_strategy && o->corner != 0.0 && (!size_done || params != s_last_norm_params) &&
             !ld_ws_is_const_ro(params)) {
             memcpy((void *)(params + 0xb), &nr, sizeof nr);
             s_last_norm_params = params;
