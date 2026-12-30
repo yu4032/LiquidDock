@@ -2830,7 +2830,7 @@ static void ld_prismal_glass_install_ex(const struct native_api *api, int gui_en
     if(ws_motion_verified&&__atomic_load_n(&g_prismal_glass_active,__ATOMIC_ACQUIRE))
         __atomic_store_n(&g_ws_glass_motion_engine,base,__ATOMIC_RELEASE);
 #endif
-    ld_blog("prismal v2.7.9 hooks: pipe=%d baseBlur=%d reflBlur=%d tint=%d render=%d mask=%d ubo=%d sc=%d compose=%d savelayer=%d spv=%zu",
+    ld_blog("prismal hooks: pipe=%d baseBlur=%d reflBlur=%d tint=%d render=%d mask=%d ubo=%d sc=%d compose=%d savelayer=%d spv=%zu",
             prc, b1, b2, t1, r1, m1, u1, s1, c1, sl1, sizeof g_prismal_os4_spv);
 }
 

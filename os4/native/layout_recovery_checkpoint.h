@@ -29,6 +29,37 @@ static inline int ld_layout_suspect_stock_repage(const struct ld_layout_memory *
     return outer && moved;
 }
 
+/* When stock 6x4/4x6 reflowed a known custom-grid layout across pages,
+ * restore authoritative (screen, x, y) from LiquidDock's snapshot if and
+ * only if every remembered screen ID still exists in the live DB batch. */
+static inline int ld_layout_recover_stock_repage(const struct ld_layout_memory *old,
+        const struct ld_layout_item *source, size_t n, int d,
+        int cols, int rows, struct ld_layout_item *target) {
+    if (!old || !source || !target || !n || n > LD_LAYOUT_MAX_ITEMS || (d != 0 && d != 1))
+        return 0;
+    int expected_cols = d ? old->rows : old->columns;
+    int expected_rows = d ? old->columns : old->rows;
+    if (cols != expected_cols || rows != expected_rows ||
+        old->active_direction != d || old->count[d] != n ||
+        !ld_layout_memory_valid(old))
+        return 0;
+    const struct ld_layout_item *prior = old->items[d];
+    for (size_t i = 0; i < n; ++i) {
+        int64_t want_scr = prior[i].screen;
+        size_t s = 0;
+        while (s < n && source[s].screen != want_scr) ++s;
+        if (s == n) return 0;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        size_t j = 0;
+        while (j < n && prior[j].id != source[i].id) ++j;
+        if (j == n || prior[j].sx != source[i].sx || prior[j].sy != source[i].sy)
+            return 0;
+        target[i] = prior[j];
+    }
+    return ld_layout_valid(target, n, cols, rows);
+}
+
 /* Verify the existing checkpoint in the pinned directory, rather than merely
  * accepting a regular file. A stale/truncated file must not authorize replacing
  * the current known layout. */

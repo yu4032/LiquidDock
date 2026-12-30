@@ -321,14 +321,17 @@ int main(void) {
         stock_items[i]=make_item(1000+i,-100,x>=6?20:10,x>=6?(y*2+x-6)%6:x,x>=6?(y*2+x-6)/6:y);
     }
     assert(ld_layout_save(LD_LAYOUT_FILE,&full));
-    g_layout_hooks_ready=0; g_ws_mode_hint_pending=1; g_ws_mode_hint_value=0;
+    /* Cold boot (ws_hint == -1, no workstation toggle) must also preserve the
+     * recovery checkpoint when stock 6x4 start_load arrives before hooks ready. */
+    g_layout_hooks_ready=0; g_ws_mode_hint_pending=0;
     int32_t stock_grid[4]={6,4,4,6};
     repl_frb_primary_adapter(g_frb_ids.start_load,0,(uint8_t *)stock_grid,16,16);
     assert(stock_grid[0]==6 && stock_grid[1]==4);
     assert(ld_layout_load(LD_LAYOUT_FILE LD_RECOVERY_CHECKPOINT_SUFFIX,&observed) &&
            !memcmp(&observed,&full,sizeof full));
     /* A new healthy process may see the stock-repaged rows without a prior
-     * in-process fallback marker; still preserve the snapshot before saving. */
+     * in-process fallback marker; preserve the checkpoint AND recover the
+     * authoritative (screen, x, y) because screen 10 is still live. */
     unlink(LD_LAYOUT_FILE LD_RECOVERY_CHECKPOINT_SUFFIX);
     g_layout_hooks_ready=1; g_ws_mode_hint_pending=1; g_ws_mode_hint_value=0;
     int32_t healthy_grid[4]={8,4,4,8};
@@ -338,7 +341,10 @@ int main(void) {
     assert(g_load_prepared);
     assert(ld_layout_load(LD_LAYOUT_FILE LD_RECOVERY_CHECKPOINT_SUFFIX,&observed) &&
            !memcmp(&observed,&full,sizeof full));
-    for(int i=0;i<32;i++) assert(stock_items[i].scr==(i%8>=6?20:10));
+    for(int i=0;i<32;i++) {
+        assert(stock_items[i].scr==10 && stock_items[i].x==(i%8) && stock_items[i].y==(i/8));
+    }
+    assert(ld_layout_load(LD_LAYOUT_FILE,&observed) && !memcmp(&observed,&full,sizeof full));
 
     /* 5. Extended children are not root cells, even when container=-100.
      * Full parent grid leaves no room for the child in the same page. */

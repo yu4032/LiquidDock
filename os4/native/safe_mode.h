@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <sys/inotify.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -136,7 +137,8 @@ static void *ld_sm_watchdog(void *arg)
                             if ((ev->wd == wd_ce || ev->wd == wd_de) &&
                                 ev->len > 0 &&
                                 ev->name[ev->len - 1] == '\0' &&
-                                strcmp(ev->name, "liquiddock-native.conf") == 0) {
+                                (strcmp(ev->name, "liquiddock-native.conf") == 0 ||
+                                 strcmp(ev->name, "liquiddock-native-early.conf") == 0)) {
                                 conf_hit = 1;
                             }
                         }
@@ -181,6 +183,20 @@ static void *ld_sm_watchdog(void *arg)
                 healed = ld_reheal_reverted_hook_sites(reheal_hint ? "madvise" : "watchdog",
                                                        &healed, &hfailed);
                 if (healed > 0u || hfailed > 0u) {
+                    void (*scb)(void) = __atomic_load_n(&g_ld_conf_status_cb, __ATOMIC_ACQUIRE);
+                    if (scb) scb();
+                }
+            }
+        }
+        if (__atomic_load_n(&g_pin_enomem_count, __ATOMIC_ACQUIRE) > 0u) {
+            struct rlimit rl = {0, 0};
+            if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur > 65536u) {
+                unsigned repinned = ld_repin_unpinned_hook_sites();
+                if (repinned > 0u) {
+                    ld_blog("OS4 watchdog: repinned %u site(s) after memlock raise (locked=%u enomem=%u)",
+                            repinned,
+                            __atomic_load_n(&g_pin_locked_count, __ATOMIC_RELAXED),
+                            __atomic_load_n(&g_pin_enomem_count, __ATOMIC_RELAXED));
                     void (*scb)(void) = __atomic_load_n(&g_ld_conf_status_cb, __ATOMIC_ACQUIRE);
                     if (scb) scb();
                 }

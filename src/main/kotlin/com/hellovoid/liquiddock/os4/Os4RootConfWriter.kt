@@ -46,6 +46,28 @@ internal object Os4RootConfWriter {
         }
     }
 
+    fun restartLauncherForBootRecovery(): Boolean {
+        return try {
+            val command = """
+                set -eu
+                P="${'$'}(pidof -s com.miui.home || true)"
+                case "${'$'}P" in ""|*[!0-9]*) ;; *)
+                    $RAISE_MEMLOCK_SNIPPET
+                ;; esac
+                am force-stop com.miui.home
+                echo RESULT_OK
+            """.trimIndent()
+            val process = ProcessBuilder("su", "-c", command)
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().readText().trim()
+            process.waitFor() == 0 && output.lineSequence().any { it.trim() == "RESULT_OK" }
+        } catch (error: Throwable) {
+            Log.w(TAG, "Boot recovery launcher restart failed", error)
+            false
+        }
+    }
+
     fun write(@Suppress("UNUSED_PARAMETER") context: Context, conf: String): Boolean {
         return try {
             // No preference value is shell-interpolated; config arrives on stdin.
@@ -95,6 +117,7 @@ internal object Os4RootConfWriter {
                 am force-stop com.miui.home
                 sleep 0.5
                 rm -f \
+                    /data/user_de/0/com.miui.home/files/liquiddock-ws-layout.bin \
                     /data/user_de/0/com.miui.home/files/liquiddock-ws-layout-v3.bin \
                     /data/user_de/0/com.miui.home/databases/laptop/launcher_rotatable*.db \
                     /data/user_de/0/com.miui.home/databases/laptop/launcher_rotatable*.db-shm \

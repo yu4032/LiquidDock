@@ -227,11 +227,17 @@ static inline int ld_layout_memory_valid(const struct ld_layout_memory *m) {
 static inline int ld_layout_load(const char *path,struct ld_layout_memory *out) {
     FILE *f=fopen(path,"rb");
     if(!f) {
-        char old[512]; size_t len=strlen(path);
-        if(len>=sizeof old) return 0;
-        memcpy(old,path,len+1); char *v=strstr(old,"-v3.bin");
-        if(!v) return 0;
-        v[2]='2'; f=fopen(old,"rb"); if(!f) return 0;
+        size_t len=strlen(path);
+        if(len>=4 && len+4<512 && !strcmp(path+len-4,".bin")) {
+            char legacy[512];
+            static const char *const suffixes[]={"-v3.bin","-v2.bin"};
+            for(size_t i=0;i<2 && !f;i++) {
+                memcpy(legacy,path,len-4);
+                strcpy(legacy+len-4,suffixes[i]);
+                f=fopen(legacy,"rb");
+            }
+        }
+        if(!f) return 0;
     }
     unsigned char magic[8]; uint32_t checksum=0;
     struct ld_layout_memory *m=malloc(sizeof *m); int ok=0;

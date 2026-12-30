@@ -437,8 +437,9 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
                                          g_grid_rows, ids, nids) || count == 0)
         goto done;
     int known = have && memory->columns == g_grid_cols && memory->rows == g_grid_rows;
+    int checkpoint = 0;
     if (known) {
-        int checkpoint=ld_layout_checkpoint_stock_repage_locked(slot,layout_file,memory,
+        checkpoint=ld_layout_checkpoint_stock_repage_locked(slot,layout_file,memory,
                 source,count,direction,g_grid_cols,g_grid_rows);
         if (checkpoint) ld_blog("FRB load stock repage candidate: checkpoint=%d slot=%d",checkpoint,slot);
         if (checkpoint<0) goto done;
@@ -464,6 +465,7 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
     }
 
     int ok;
+    int recovered_repage = 0;
     if (slot == LD_SLOT_WS_ALLAPPS) {
         /* Database coordinates determine reading order, not vacant slots. */
         ok = ld_layout_reflow_allapps(source, count, cols, rows, target) &&
@@ -473,6 +475,12 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
         /* Unlike AllApps, Workstation desktop permits intentional gaps. */
         memcpy(target, source, count * sizeof *target);
         ok = 1;
+    } else if (checkpoint > 0 && slot == LD_SLOT_NORMAL_HOME &&
+               ld_layout_recover_stock_repage(memory, source, count, direction, cols, rows, target)) {
+        recovered_repage = 1;
+        ok = 1;
+        ld_blog("FRB authoritative stock-repage recovery: %zu items restored to %dx%d",
+                count, cols, rows);
     } else {
         ok = ld_layout_plan(source, count, cols, rows, memory->items[direction],
                             memory->count[direction], target);
@@ -503,6 +511,9 @@ static int ld_frb_plan_container(uint8_t *base, uint64_t len, int cols, int rows
     for (size_t i = 0; i < count; i++) {
         ld_frb_write_opt_i32(ptrs[i], L->x_off, (int32_t)target[i].x);
         ld_frb_write_opt_i32(ptrs[i], L->y_off, (int32_t)target[i].y);
+        if (recovered_repage && target[i].screen != source[i].screen) {
+            ld_frb_write_opt_i32(ptrs[i], L->screen_off, (int32_t)target[i].screen);
+        }
     }
 
     if (slot == LD_SLOT_NORMAL_HOME) ld_write_4x2_widget_state(source, count);
@@ -722,6 +733,12 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
         int sc=0,sr=0,sd=-1,untrusted_stock_dir=-1;
         int hint=ld_configured_grid_direction(g_runtime_columns,g_runtime_rows,g_runtime_direction);
         if(hint<0) hint=g_load_direction;
+#ifdef LD_SCREEN_ROTATION_H
+        if(hint<0) {
+            int land = ld_screen_landscape();
+            if(land==0 || land==1) hint = 1 - land;
+        }
+#endif
         if(g_layout_hooks_ready && g_grid_cols>0 && g_grid_rows>0) {
             sd=ld_configured_grid_direction(args[0],args[1],hint);
             /* Match PadRowColHandler's stock landscape/portrait mapping.
@@ -764,7 +781,7 @@ static void repl_frb_primary_adapter(int32_t func_id, int64_t port, uint8_t *ptr
         if (__atomic_exchange_n(&g_ws_mode_hint_pending, 0, __ATOMIC_ACQ_REL))
             ws_hint = __atomic_load_n(&g_ws_mode_hint_value, __ATOMIC_ACQUIRE) ? 1 : 0;
         __atomic_store_n(&g_frb_start_ws_hint, ws_hint, __ATOMIC_RELEASE);
-        if (untrusted_stock_dir>=0 && ws_hint==0) {
+        if (untrusted_stock_dir>=0 && ws_hint!=1) {
             pthread_mutex_lock(&g_layout_io_lock);
             int checkpoint=ld_layout_checkpoint_before_stock_load_locked(untrusted_stock_dir,
                          g_grid_cols,g_grid_rows,args[0],args[1]);
