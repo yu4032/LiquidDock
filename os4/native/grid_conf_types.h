@@ -410,8 +410,8 @@ struct ld_grid_conf {
     uint64_t folder_swipe_page_vaddr[23];
     size_t folder_swipe_page_size[23];
     int widget_dark_mode_present;
-    uint64_t widget_dark_mode_vaddr[3];
-    size_t widget_dark_mode_size[3];
+    uint64_t widget_dark_mode_vaddr[5];
+    size_t widget_dark_mode_size[5];
     int preview_owner_present;
     uint64_t preview_owner_vaddr[6];
     size_t preview_owner_size[6];

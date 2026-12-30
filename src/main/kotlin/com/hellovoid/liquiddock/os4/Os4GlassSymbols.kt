@@ -101,6 +101,8 @@ internal object Os4GlassSymbols {
         "MiuiWidgetGetxController.buildAppWidgetView",
         "MiuiWidgetContainer._wrapPadHostViewWithFullSizeScale",
         "MamlWidgetGetxController.computeRoundedCornersRadius",
+        "AppWidgetHostViewController.updateBlurState",
+        "MiuiWidgetContainer._buildGlassLightWrapper",
     )
     private val folderPadBypassEndAnchors = mapOf(
         "FolderIconWidget._buildPreviewContainer" to
@@ -733,7 +735,20 @@ internal object Os4GlassSymbols {
             },
             fromIndexedSingle(idx, "DockViewManager.executeTransaction"),
             fromIndexedSymbolSpecs(idx, folderSwipePageSymbolSpecs),
-            fromIndexedSymbolSpecs(idx, widgetDarkModeSymbolSpecs),
+            run {
+                val base = widgetDarkModeSymbolSpecs.mapIndexedNotNull { i, (name, minSize) ->
+                    if (i == 2 && closures?.carouselMat != null) closures.carouselMat
+                    else idx.findSpec(name, minSize = minSize, maxSize = 65536L)
+                }
+                if (base.size == widgetDarkModeSymbolSpecs.size &&
+                    base.map { it.first }.distinct().size == widgetDarkModeSymbolSpecs.size
+                ) {
+                    val all = if (closures?.padMat != null && closures.phoneMat != null) {
+                        base + listOf(closures.padMat, closures.phoneMat)
+                    } else base
+                    all.joinToString(",") { "0x" + it.first.toString(16) + ":" + it.second }
+                } else ""
+            },
             fromIndexedSingle(idx, BEGIN_FRAME_TARGET),
             fromIndexedSingle(idx, DRAW_FRAME_TARGET),
             fromIndexedSingle(idx, GETX_FIND_TARGET),
@@ -937,6 +952,9 @@ internal object Os4GlassSymbols {
         val phoneObx: Pair<Long, Long>?,
         val padObx: Pair<Long, Long>?,
         val mamlObx: Pair<Long, Long>?,
+        val carouselMat: Pair<Long, Long>?,
+        val padMat: Pair<Long, Long>?,
+        val phoneMat: Pair<Long, Long>?,
     )
 
     private fun resolveClosures(
@@ -1008,6 +1026,10 @@ internal object Os4GlassSymbols {
         val fileSize = outer.sizeBytes()
         val globalHits = arrayOfNulls<Pair<Long, Long>>(globalGroups.size)
         val globalCounts = IntArray(globalGroups.size)
+        val wdmUpdateBlur = idx.findSingle("AppWidgetHostViewController.updateBlurState", minSize = 8L, maxSize = 65536L)?.first ?: 0L
+        val wdmGlassLight = idx.findSingle("MiuiWidgetContainer._buildGlassLightWrapper", minSize = 8L, maxSize = 65536L)?.first ?: 0L
+        val wdmReady = wdmUpdateBlur != 0L && wdmGlassLight != 0L
+        val wdmHits = ArrayList<Pair<Long, Long>>(4)
 
         for (i in 0 until count - 1) {
             val startRel = pcs[i].toLong() and 0xffffffffL
@@ -1018,6 +1040,7 @@ internal object Os4GlassSymbols {
             if (baseFile < 0L || baseFile + size > fileSize) continue
             val baseVa = instVa + startRel
             var mask = 0
+            var wdmMask = 0
             var off = 0
             val len = size.toInt()
             val fStart = baseFile.toInt()
@@ -1026,6 +1049,10 @@ internal object Os4GlassSymbols {
                 if ((word ushr 26) == 0b100101) { // ARM64 BL imm26
                     val delta = ((word shl 6) shr 6).toLong() shl 2
                     val target = baseVa + off.toLong() + delta
+                    if (wdmReady) {
+                        if (target == wdmUpdateBlur) wdmMask = wdmMask or 1
+                        else if (target == wdmGlassLight) wdmMask = wdmMask or 2
+                    }
                     for (k in calleeVaddrs.indices) {
                         val cv = calleeVaddrs[k]
                         if (cv != 0L && cv == target) {
@@ -1036,11 +1063,32 @@ internal object Os4GlassSymbols {
                 }
                 off += 4
             }
+            if (wdmMask == 3 && wdmHits.size < 4) {
+                wdmHits.add(baseVa to size)
+            }
             for (g in globalGroups.indices) {
                 val req = groupReqMasks[g]
                 if (groupReady[g] && (mask and req) == req) {
                     globalHits[g] = baseVa to size
                     globalCounts[g]++
+                }
+            }
+        }
+
+        // Pair the 2 MiuiWidgetContainer glass closures (Pad vs Phone) by proximity to their outer builders.
+        var padMatHit: Pair<Long, Long>? = null
+        var phoneMatHit: Pair<Long, Long>? = null
+        if (wdmHits.size == 2) {
+            val padBuildVa = idx.findSingle("MiuiWidgetContainer._buildPadWidgetContainer", minSize = 8L, maxSize = 65536L)?.first
+            val phoneBuildVa = idx.findSingle("MiuiWidgetContainer._buildPhoneWidgetContainer", minSize = 8L, maxSize = 65536L)?.first
+            if (padBuildVa != null && phoneBuildVa != null) {
+                val a = wdmHits[0]
+                val b = wdmHits[1]
+                val aCloserPad = kotlin.math.abs(a.first - padBuildVa) < kotlin.math.abs(b.first - padBuildVa)
+                val aCloserPhone = kotlin.math.abs(a.first - phoneBuildVa) < kotlin.math.abs(b.first - phoneBuildVa)
+                if (aCloserPad != aCloserPhone) {
+                    padMatHit = if (aCloserPad) a else b
+                    phoneMatHit = if (aCloserPhone) a else b
                 }
             }
         }
@@ -1107,6 +1155,9 @@ internal object Os4GlassSymbols {
             phoneObx = findAnchoredClosure("MiuiWidgetContainer._buildPhoneWidgetContainer", "MiuiWidgetGetxController.buildAppWidgetView"),
             padObx = findAnchoredClosure("MiuiWidgetContainer._buildPadWidgetContainer", "MiuiWidgetContainer._wrapPadHostViewWithFullSizeScale"),
             mamlObx = findAnchoredClosure("MamlWidgetContainer._mamlWidget", "MamlWidgetGetxController.computeRoundedCornersRadius"),
+            carouselMat = findAnchoredClosure("_CarouselWidgetState._wrapServiceDeliveryAppWidgetMaterial", "AppWidgetHostViewController.updateBlurState"),
+            padMat = padMatHit,
+            phoneMat = phoneMatHit,
         )
     }.getOrNull()
 

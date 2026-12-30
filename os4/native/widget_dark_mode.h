@@ -536,12 +536,17 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
             }
         }
         if (pp_off) {
-            if (opt->widget_glass_targets_present && opt->widget_glass_vaddr[1]) {
+            uintptr_t pad_mat_fn = opt->widget_dark_mode_vaddr[3]
+                ? (lib_base + (uintptr_t)opt->widget_dark_mode_vaddr[3])
+                : ((opt->widget_glass_targets_present && opt->widget_glass_vaddr[1])
+                   ? (lib_base + (uintptr_t)opt->widget_glass_vaddr[1]) : 0);
+            size_t pad_mat_sz = (opt->widget_dark_mode_vaddr[3] && opt->widget_dark_mode_size[3])
+                ? opt->widget_dark_mode_size[3] : 0x2000u;
+            if (pad_mat_fn) {
                 mat_expected++;
                 if (!g_orig_wdm_mat_pad) {
                     uint8_t rn = 0;
-                    uintptr_t pad_site = ld_wdm_find_dark_cmp_site(
-                        lib_base + (uintptr_t)opt->widget_glass_vaddr[1], 0x2000u, pp_off, &rn);
+                    uintptr_t pad_site = ld_wdm_find_dark_cmp_site(pad_mat_fn, pad_mat_sz, pp_off, &rn);
                     if (pad_site) {
                         g_wdm_mat_pad_rn = rn;
                         if (api->hook((void *)pad_site, (void *)repl_wdm_mat_pad,
@@ -552,12 +557,17 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
                     }
                 }
             }
-            if (opt->widget_glass_targets_present && opt->widget_glass_vaddr[2]) {
+            uintptr_t phone_mat_fn = opt->widget_dark_mode_vaddr[4]
+                ? (lib_base + (uintptr_t)opt->widget_dark_mode_vaddr[4])
+                : ((opt->widget_glass_targets_present && opt->widget_glass_vaddr[2])
+                   ? (lib_base + (uintptr_t)opt->widget_glass_vaddr[2]) : 0);
+            size_t phone_mat_sz = (opt->widget_dark_mode_vaddr[4] && opt->widget_dark_mode_size[4])
+                ? opt->widget_dark_mode_size[4] : 0x2800u;
+            if (phone_mat_fn) {
                 mat_expected++;
                 if (!g_orig_wdm_mat_phone) {
                     uint8_t rn = 0;
-                    uintptr_t phone_site = ld_wdm_find_dark_cmp_site(
-                        lib_base + (uintptr_t)opt->widget_glass_vaddr[2], 0x2800u, pp_off, &rn);
+                    uintptr_t phone_site = ld_wdm_find_dark_cmp_site(phone_mat_fn, phone_mat_sz, pp_off, &rn);
                     if (phone_site) {
                         g_wdm_mat_phone_rn = rn;
                         if (api->hook((void *)phone_site, (void *)repl_wdm_mat_phone,
@@ -572,7 +582,9 @@ static void ld_wdm_install(const struct native_api *api, const ld_lib_info *lib,
                 mat_expected++;
                 if (!g_orig_wdm_mat_carousel) {
                     uint8_t rn = 0;
-                    size_t car_sz = opt->widget_dark_mode_size[2] > 0x400u
+                    /* Slot [2] is resolved directly to the anonymous material closure (~460B)
+                     * via InstructionsTable; only fall back to 0x400u on legacy outer wrapper. */
+                    size_t car_sz = opt->widget_dark_mode_size[2] >= 256u
                         ? opt->widget_dark_mode_size[2] : 0x400u;
                     uintptr_t car_site = ld_wdm_find_dark_cmp_site(car_fn, car_sz, pp_off, &rn);
                     if (car_site) {
