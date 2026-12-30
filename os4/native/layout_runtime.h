@@ -115,11 +115,10 @@ static int ld_layout_rotation_subset(struct ld_layout_memory *memory,
            old[i].sx!=want[j].sx || old[i].sy!=want[j].sy) return 0;
         size_t k=0; while(k<count && source[k].id!=old[i].id) k++;
         if(k == count) {
-            /* Restrict missing-ID tolerance to a multi-cell rectangle which
-             * cannot stay at its remembered position across rotation. Test
-             * either direction so a still-detached widget can rotate back. */
-            if((old[i].sx==1 && old[i].sy==1) ||
-               (ld_layout_bounds(&old[i],cols,rows) && ld_layout_bounds(&want[j],oldcols,oldrows))) return 0;
+            /* Reserve any missing root (1x1 or multi-cell) during a verified
+             * rotation so vendor _processScreenList never evicts surviving
+             * icons, while still refusing to treat an entire missing page as
+             * valid evidence. */
             size_t p=0; while(p<count && source[p].screen!=old[i].screen) p++;
             if(p==count) return 0; /* An entire missing page is not evidence. */
             continue;
@@ -333,7 +332,23 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
         __atomic_store_n(&g_initial_restore, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_initial_restore_mask, 0, __ATOMIC_RELEASE);
     }
-    if(!is_ws_allapps && !ld_layout_valid(source,count,(initial||square)?cols:oldcols,(initial||square)?rows:oldrows)) goto done;
+    int other=1-direction;
+    int other_cols=other?g_grid_rows:g_grid_cols;
+    int other_rows=other?g_grid_cols:g_grid_rows;
+    if(!is_ws_allapps) {
+        int check_c=(initial||square)?cols:oldcols;
+        int check_r=(initial||square)?rows:oldrows;
+        if(!ld_layout_valid(source,count,check_c,check_r)) {
+            if(!initial && !square && (oldcols!=other_cols || oldrows!=other_rows) &&
+               ld_layout_valid(source,count,other_cols,other_rows)) {
+                ld_blog("layout rotation recovered stale old grid %dx%d -> %dx%d",
+                        oldcols,oldrows,other_cols,other_rows);
+                oldcols=other_cols; oldrows=other_rows;
+            } else {
+                goto done;
+            }
+        }
+    }
     int is_laptop = ld_is_workstation_layout_active();
     int slot = is_ws_allapps ? LD_SLOT_WS_ALLAPPS
              : (is_laptop ? LD_SLOT_WS_DESK : LD_SLOT_NORMAL_HOME);
@@ -413,9 +428,6 @@ __attribute__((used)) static void ld_observe_process(struct ld_dart_context *c)
         if(checkpoint<0) { pthread_mutex_unlock(&g_layout_io_lock); free(memory); goto done; }
     } else memset(memory,0,sizeof *memory);
     memory->columns=g_grid_cols; memory->rows=g_grid_rows;
-    int other=1-direction;
-    int other_cols=other?g_grid_rows:g_grid_cols;
-    int other_rows=other?g_grid_cols:g_grid_rows;
     /* A stock-to-custom resize is not an orientation switch. Square-grid
      * transactions intentionally synthesize old dimensions. */
     if(!initial && (square || (oldcols==other_cols && oldrows==other_rows))

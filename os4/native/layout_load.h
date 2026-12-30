@@ -184,7 +184,22 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     int slot=is_ws?LD_SLOT_WS_DESK:LD_SLOT_NORMAL_HOME;
     const char *layout_file=ld_layout_slot_path(slot);
     pthread_mutex_lock(&g_layout_io_lock);
-    int have=ld_layout_load(layout_file,memory);
+    int is_legacy=0;
+    int have=ld_layout_load_ex(layout_file,memory,&is_legacy);
+    if(is_legacy && have && count>0 &&
+       memory->columns==g_grid_cols && memory->rows==g_grid_rows &&
+       !ld_layout_batch_covers(memory,ids,(size_t)n)) {
+        struct ld_layout_memory *pruned=malloc(sizeof *pruned);
+        if(pruned) {
+            *pruned=*memory;
+            if(ld_layout_prune_to_ids(pruned,ids,(size_t)n)) {
+                *memory=*pruned;
+                ld_blog("layout legacy snapshot auto-repaired: pruned stale IDs slot=%d counts=%u/%u",
+                        slot,memory->count[0],memory->count[1]);
+            }
+            free(pruned);
+        }
+    }
     /* processItems may run before HOME arrives. An empty callback cannot
      * establish an empty HOME; only resume an already-confirmed empty slot. */
     int covered=ld_layout_startup_covers_locked(slot,memory,have,
@@ -217,6 +232,8 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         memcpy(memory->items[source_direction],source,count*sizeof *source);
         memory->count[source_direction]=(uint32_t)count;
     }
+    int repaired_oob = !ld_layout_valid(source,count,cols,rows) &&
+                       !ld_layout_valid(source,count,rows,cols);
     int recovered_repage = (checkpoint > 0 && slot == LD_SLOT_NORMAL_HOME &&
         ld_layout_recover_stock_repage(memory,source,count,direction,cols,rows,target));
     if (recovered_repage) {
@@ -227,6 +244,9 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
         ld_blog("load-items bail plan count=%zu cols=%d rows=%d dir=%d known=%d mem_cnt=%u",
             count,cols,rows,direction,known,memory->count[direction]);
         goto done;
+    } else if (repaired_oob) {
+        ld_blog("layout startup auto-repaired invalid old DB coordinates: %zu items -> %dx%d",
+                count,cols,rows);
     }
     for(size_t i=0;i<count;i++) if(target[i].screen>INT32_MAX/2) {
         pthread_mutex_unlock(&g_layout_io_lock);
@@ -261,6 +281,7 @@ __attribute__((used)) static void ld_load_items(struct ld_dart_context *c) {
     memory->active_direction=direction;
     int saved=verified&&ld_layout_save(layout_file,memory);
     if(saved) {
+        if(is_legacy) ld_layout_cleanup_legacy_files(layout_file);
         ld_layout_invalidate_pending_locked(slot);
         ld_layout_clear_quarantine_locked(slot);
     }else {

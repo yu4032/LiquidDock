@@ -85,6 +85,31 @@ int main(void){
  unlink(guard); populate(stock,32); cold_load();
  assert(g_load_prepared && !ld_layout_startup_rejected_locked(LD_SLOT_NORMAL_HOME));
  assert(ld_layout_load(guard,&check) && !memcmp(&check,&base,sizeof base));
+ /* Legacy -v3.bin (LDLAY02) with deleted stale IDs must auto-prune on startup,
+    upgrade to canonical LDLAY03, and remove the obsolete -v3.bin file. */
+ {
+  char legacy_path[300];
+  snprintf(legacy_path, sizeof legacy_path, "%s/home-v3.bin", dir);
+  unlink(home_path); unlink(guard);
+  struct legacy_v2 { int32_t columns,rows; uint32_t count[2]; struct ld_layout_item items[2][LD_LAYOUT_MAX_ITEMS]; };
+  struct legacy_v2 *old = calloc(1, sizeof *old); assert(old);
+  old->columns = 8; old->rows = 4; old->count[0] = 32; old->count[1] = 32;
+  for (int i = 0; i < 32; i++) {
+   old->items[0][i] = base.items[0][i];
+   old->items[1][i] = (struct ld_layout_item){101+i, 10, i%4, i/4, 1, 1};
+  }
+  FILE *lf = fopen(legacy_path, "wb"); assert(lf);
+  uint32_t lh = ld_layout_checksum(old, sizeof *old);
+  assert(fwrite("LDLAY02", 1, 8, lf) == 8 && fwrite(&lh, 4, 1, lf) == 1 && fwrite(old, sizeof *old, 1, lf) == 1);
+  fclose(lf); free(old);
+  /* Live DB has 30 of the 32 items (2 uninstalled); startup must auto-prune & upgrade. */
+  populate(base.items[0], 30);
+  g_load_prepared = g_initial_restore = g_initial_restore_mask = 0;
+  ld_load_items(&ctx);
+  assert(g_load_prepared);
+  assert(ld_layout_load(home_path, &check) && check.count[0] == 30 && check.count[1] == 30);
+  assert(access(legacy_path, F_OK) != 0); /* legacy -v3.bin cleaned up */
+ }
  unlink(guard); unlink(home_path); assert(rmdir(dir)==0);
  puts("PASS suspected stock re-page preserves the original full checkpoint across cold starts");
  return 0;
