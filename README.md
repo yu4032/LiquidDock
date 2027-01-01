@@ -13,6 +13,7 @@
 面向 **HyperOS 4** 平板的 LSPosed 液态玻璃与桌面布局定制模块，为系统桌面、Dock、小组件、工作台及系统界面带来更自由的视觉与交互体验。
 
 - **HyperOS 4**：请下载最新 [Release（`v3.0+`）](https://github.com/yu4032/LiquidDock/releases)。
+- **HyperOS 3**：请下载 **[Release v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)**（已停止维护，详细说明请见归档分支 [README](https://github.com/yu4032/LiquidDock/blob/archive/2.7.9/README.md)）。
 
 <p align="center">
   <a href="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414"><img width="3008" height="1880" alt="LiquidDock4 主屏效果预览" src="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414" /></a>
@@ -102,7 +103,7 @@
 
 | 项目 | 支持范围 |
 | --- | --- |
-| HyperOS 版本 | **HyperOS 4**（`v3.0+`） |
+| HyperOS 版本 | • **HyperOS 4**：使用最新 `v3.0+`<br>• **HyperOS 3**：请使用归档版本 [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)（[归档说明](https://github.com/yu4032/LiquidDock/blob/archive/2.7.9/README.md)） |
 | Android 版本 | Android 16 – Android 17 |
 | 运行环境 | LSPosed + Root |
 

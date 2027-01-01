@@ -13,6 +13,7 @@
 An LSPosed module for **HyperOS 4** tablets that brings Liquid Glass & Soft Glass materials together with flexible layout customization across the home screen, Dock, widgets, Workstation mode, and system surfaces.
 
 - **HyperOS 4**: Download the latest [Release (`v3.0+`)](https://github.com/yu4032/LiquidDock/releases).
+- **HyperOS 3**: Download **[Release v2.7.9](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9)** (end-of-life; see the archived [README](https://github.com/yu4032/LiquidDock/blob/archive/2.7.9/README_EN.md) for details).
 
 <p align="center">
   <a href="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414"><img width="3008" height="1880" alt="Home-screen overview" src="https://github.com/user-attachments/assets/475380c6-9f2e-4bff-bf99-aa811aa4a414" /></a>
@@ -102,7 +103,7 @@ An LSPosed module for **HyperOS 4** tablets that brings Liquid Glass & Soft Glas
 
 | Item | Supported Range |
 | --- | --- |
-| HyperOS | **HyperOS 4** (`v3.0+`) |
+| HyperOS | • **HyperOS 4**: latest `v3.0+`<br>• **HyperOS 3**: archived [`v2.7.9`](https://github.com/yu4032/LiquidDock/releases/tag/v2.7.9) ([archived README](https://github.com/yu4032/LiquidDock/blob/archive/2.7.9/README_EN.md)) |
 | Android | Android 16 – Android 17 |
 | Environment | LSPosed + Root |
 
