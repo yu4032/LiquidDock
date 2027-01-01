@@ -124,8 +124,12 @@ internal object Os4GlassSymbols {
         "PendingUninstallManager.hasPending",
         "HotSeatsRecentsProvider._allAppsPendingUninstall",
     )
-    private const val DOCK_INAPP_GESTURE_TARGET =
-        "GlobalHotseatWindowManager.isDockGestureEnabled"
+    private val dockInAppGestureSymbolNames = listOf(
+        "GlobalHotseatWindowManager.isDockGestureEnabled",
+        "AppState.handleEvent",
+        "AppState._handleScroll",
+        "AppState._handleRelease",
+    )
     private val widgetResizeSymbolNames = listOf(
         "ValidSizeAdaptShortcutMenu.isValid",
         "ValidSizeAdaptShortcutMenu.supportSizeAdapt",
@@ -425,7 +429,7 @@ internal object Os4GlassSymbols {
         folderPadBypassEndAnchors.values.forEach(::registerSpec)
         previewOwnerSymbolNames.forEach(::registerSpec)
         dockRecentsSymbolNames.forEach(::registerSpec)
-        exact.add(DOCK_INAPP_GESTURE_TARGET)
+        dockInAppGestureSymbolNames.forEach(::registerSpec)
         widgetResizeSymbolNames.forEach(::registerSpec)
         exact.add("LauncherAppWidgetInfoModel.copy")
         widgetScaleSymbolNames.forEach(::registerSpec)
@@ -783,7 +787,7 @@ internal object Os4GlassSymbols {
                     list.joinToString(",") { "0x${it.first.toString(16)}:${it.second}" }
                 }
             },
-            fromIndexedSingle(idx, DOCK_INAPP_GESTURE_TARGET),
+            fromIndexedSymbolList(idx, dockInAppGestureSymbolNames),
         )
     }
 
