@@ -327,12 +327,15 @@ static inline int ld_grid_conf_parse_ext_targets(
         c->dock_recents_targets_present = 1;
         (*extra_seen) |= 1u << 21;
     } else if (strcmp(key, "dock_inapp_gesture_target") == 0) {
+        size_t n = 1;
+        for (const char *p = val; *p; p++) if (*p == ',') n++;
+        if (n > 4) return -1;
         if (((*extra_seen) & (1u << 22)) ||
-            !ld_grid_parse_aot_targets(val, &c->dock_inapp_gesture_vaddr,
-                                       &c->dock_inapp_gesture_size, 1)) {
+            !ld_grid_parse_aot_targets_max(val, c->dock_inapp_gesture_vaddr,
+                                           c->dock_inapp_gesture_size, n, 65536)) {
             return -1;
         }
-        c->dock_inapp_gesture_present = 1;
+        c->dock_inapp_gesture_present = (int)n;
         (*extra_seen) |= 1u << 22;
     } else {
         return 0;

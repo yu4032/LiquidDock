@@ -422,8 +422,8 @@ struct ld_grid_conf {
     size_t dock_recents_size[4];
     int dock_disable_in_app_gesture;
     int dock_inapp_gesture_present;
-    uint64_t dock_inapp_gesture_vaddr;
-    size_t dock_inapp_gesture_size;
+    uint64_t dock_inapp_gesture_vaddr[4];
+    size_t dock_inapp_gesture_size[4];
     char launcher_apk_path[256];
 };
 
