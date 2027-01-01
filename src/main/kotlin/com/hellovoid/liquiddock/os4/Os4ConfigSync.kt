@@ -349,6 +349,12 @@ object Os4ConfigSync {
                     if (resolvedTargets.previewOwnerTargets.isNotEmpty()) {
                         append("preview_owner_targets=").append(resolvedTargets.previewOwnerTargets).append('\n')
                     }
+                    if (resolvedTargets.dockRecentsTargets.isNotEmpty()) {
+                        append("dock_recents_targets=").append(resolvedTargets.dockRecentsTargets).append('\n')
+                    }
+                    if (resolvedTargets.dockInAppGestureTarget.isNotEmpty()) {
+                        append("dock_inapp_gesture_target=").append(resolvedTargets.dockInAppGestureTarget).append('\n')
+                    }
                 }
                 conf.replace("end=1\n",lines + "end=1\n")
             }

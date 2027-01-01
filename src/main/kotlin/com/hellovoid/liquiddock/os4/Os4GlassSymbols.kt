@@ -118,6 +118,14 @@ internal object Os4GlassSymbols {
         "_GlassImageFilter._toNativeImageFilter",
         "_GlassImageFilter.nativeFilter",
     )
+    private val dockRecentsSymbolNames = listOf(
+        "HotSeatsConstants2.recommendMaxCount",
+        "HotSeatsRecentsProvider._buildRecommendCellItems",
+        "PendingUninstallManager.hasPending",
+        "HotSeatsRecentsProvider._allAppsPendingUninstall",
+    )
+    private const val DOCK_INAPP_GESTURE_TARGET =
+        "GlobalHotseatWindowManager.isDockGestureEnabled"
     private val widgetResizeSymbolNames = listOf(
         "ValidSizeAdaptShortcutMenu.isValid",
         "ValidSizeAdaptShortcutMenu.supportSizeAdapt",
@@ -416,6 +424,8 @@ internal object Os4GlassSymbols {
         anchoredClosureCalleeNames.forEach(::registerSpec)
         folderPadBypassEndAnchors.values.forEach(::registerSpec)
         previewOwnerSymbolNames.forEach(::registerSpec)
+        dockRecentsSymbolNames.forEach(::registerSpec)
+        exact.add(DOCK_INAPP_GESTURE_TARGET)
         widgetResizeSymbolNames.forEach(::registerSpec)
         exact.add("LauncherAppWidgetInfoModel.copy")
         widgetScaleSymbolNames.forEach(::registerSpec)
@@ -521,6 +531,8 @@ internal object Os4GlassSymbols {
         val wsDockScaleTarget: String = "",
         val offsetProbeTargets: String = "",
         val previewOwnerTargets: String = "",
+        val dockRecentsTargets: String = "",
+        val dockInAppGestureTarget: String = "",
     )
     private data class CacheKey(
         val source: String,
@@ -756,6 +768,22 @@ internal object Os4GlassSymbols {
                 ?: fromIndexedSingle(idx, WS_DOCK_SCALE_TARGET),
             fromIndexedSymbolList(idx, offsetProbeSymbolNames),
             fromIndexedSymbolList(idx, previewOwnerSymbolNames),
+            run {
+                val maxCnt = idx.findSpec(dockRecentsSymbolNames[0], maxSize = 65536L)
+                val buildRec = idx.findSpec(dockRecentsSymbolNames[1], maxSize = 65536L)
+                if (maxCnt == null) "" else {
+                    val hasPend = idx.findSpec(dockRecentsSymbolNames[2], maxSize = 65536L)
+                    val allPend = idx.findSpec(dockRecentsSymbolNames[3], maxSize = 65536L)
+                    val list = listOf(
+                        maxCnt,
+                        buildRec ?: (0L to 0L),
+                        hasPend ?: (0L to 0L),
+                        allPend ?: (0L to 0L),
+                    )
+                    list.joinToString(",") { "0x${it.first.toString(16)}:${it.second}" }
+                }
+            },
+            fromIndexedSingle(idx, DOCK_INAPP_GESTURE_TARGET),
         )
     }
 

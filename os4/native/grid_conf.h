@@ -212,6 +212,23 @@ static inline int ld_grid_conf_parse(const char *buf, size_t len, struct ld_grid
                         bad=1; break;
                     }
                     mirror_seen |= 1u;
+                } else if (strcmp(key, "dock_hide_recent_tasks") == 0) {
+                    if ((mirror_seen & 4u) || !ld_grid_parse_bool01(val, &c.dock_hide_recent_tasks)) {
+                        bad=1; break;
+                    }
+                    mirror_seen |= 4u;
+                } else if (strcmp(key, "dock_recent_blacklist") == 0) {
+                    if (mirror_seen & 8u) { bad=1; break; }
+                    size_t bl_len = strlen(val);
+                    if (bl_len >= sizeof c.dock_recent_blacklist) bl_len = sizeof c.dock_recent_blacklist - 1u;
+                    memcpy(c.dock_recent_blacklist, val, bl_len);
+                    c.dock_recent_blacklist[bl_len] = '\0';
+                    mirror_seen |= 8u;
+                } else if (strcmp(key, "dock_disable_in_app_gesture") == 0) {
+                    if ((mirror_seen & 16u) || !ld_grid_parse_bool01(val, &c.dock_disable_in_app_gesture)) {
+                        bad=1; break;
+                    }
+                    mirror_seen |= 16u;
                 } else if (strcmp(key, "mirror_dock_visible_target") == 0) {
                     if ((mirror_seen & 2u) ||
                         !ld_grid_parse_aot_targets(val, &c.mirror_dock_visible_vaddr,

@@ -96,6 +96,9 @@ public final class PresetManager {
         source.put("indicator_portrait_y", 0);
         source.put("dock_customization", Boolean.FALSE);
         source.put("dock_hide_mirror_shortcut", Boolean.FALSE);
+        source.put("dock_hide_recent_tasks", Boolean.FALSE);
+        source.put("dock_recent_blacklist", "");
+        source.put("dock_disable_in_app_gesture", Boolean.FALSE);
         source.put("width_offset", 0);
         source.put("height_offset", 0);
         source.put("dock_spacing", 0);

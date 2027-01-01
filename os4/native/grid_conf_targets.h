@@ -318,6 +318,22 @@ static inline int ld_grid_conf_parse_ext_targets(
         }
         c->preview_owner_present = 1;
         (*extra_seen) |= 1u << 20;
+    } else if (strcmp(key, "dock_recents_targets") == 0) {
+        if (((*extra_seen) & (1u << 21)) ||
+            !ld_grid_parse_aot_targets_ex(val, c->dock_recents_vaddr,
+                                          c->dock_recents_size, 4, 65536, 1)) {
+            return -1;
+        }
+        c->dock_recents_targets_present = 1;
+        (*extra_seen) |= 1u << 21;
+    } else if (strcmp(key, "dock_inapp_gesture_target") == 0) {
+        if (((*extra_seen) & (1u << 22)) ||
+            !ld_grid_parse_aot_targets(val, &c->dock_inapp_gesture_vaddr,
+                                       &c->dock_inapp_gesture_size, 1)) {
+            return -1;
+        }
+        c->dock_inapp_gesture_present = 1;
+        (*extra_seen) |= 1u << 22;
     } else {
         return 0;
     }
