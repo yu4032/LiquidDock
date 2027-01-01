@@ -105,7 +105,7 @@ internal fun PageHeader(@Suppress("UNUSED_PARAMETER") title: String, summary: St
             bottom = 6.dp,
         ),
         fontSize = 13.sp,
-        color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
     )
 }
 

@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -43,10 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.Slider
-import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // Dock, Divider, Workstation and Recents settings leaf pages only.
@@ -274,17 +272,13 @@ internal fun WorkstationPage(
                         enabled = multiWindowEnabled && !multiWindowBusy,
                         endActions = { Text("$displayCount 个", fontSize = 13.sp) },
                     )
-                    Slider(
-                        value = stageDraft ?: stageCount.toFloat(),
-                        onValueChange = { stageDraft = it },
-                        valueRange = SystemMultiWindowProps.MIN_STAGES.toFloat()..SystemMultiWindowProps.MAX_STAGES.toFloat(),
-                        steps = SystemMultiWindowProps.MAX_STAGES - SystemMultiWindowProps.MIN_STAGES - 1,
-                        enabled = multiWindowEnabled && !multiWindowBusy,
-                        onValueChangeFinished = {
-                            val next = (stageDraft?.roundToInt() ?: stageCount)
-                                .coerceIn(SystemMultiWindowProps.MIN_STAGES, SystemMultiWindowProps.MAX_STAGES)
+                    ModernGlassSlider(
+                        value = stageCount.toFloat(),
+                        onValueChange = { raw ->
                             stageDraft = null
-                            if (next == stageCount || multiWindowBusy) return@Slider
+                            val next = raw.roundToInt()
+                                .coerceIn(SystemMultiWindowProps.MIN_STAGES, SystemMultiWindowProps.MAX_STAGES)
+                            if (next == stageCount || multiWindowBusy) return@ModernGlassSlider
                             val prev = stageCount
                             stageCount = next
                             multiWindowBusy = true
@@ -301,9 +295,15 @@ internal fun WorkstationPage(
                                 multiWindowBusy = false
                             }
                         },
+                        valueRange = SystemMultiWindowProps.MIN_STAGES.toFloat()..SystemMultiWindowProps.MAX_STAGES.toFloat(),
+                        visibilityThreshold = 0.01f,
+                        steps = SystemMultiWindowProps.MAX_STAGES - SystemMultiWindowProps.MIN_STAGES - 1,
+                        snapIncrement = 1f,
+                        onValuePreview = { stageDraft = it },
+                        enabled = multiWindowEnabled && !multiWindowBusy,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 24.dp, end = 24.dp, bottom = 14.dp),
+                            .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
                     )
                 }
             }
@@ -439,25 +439,21 @@ internal fun DockRecentBlacklistPage(
             )
         }
         item(key = "search") {
-            TextField(
-                value = query,
-                onValueChange = { query = it },
-                label = "搜索应用名称或包名",
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
+            val searchFocus = remember { FocusRequester() }
+            BakedPrismalSearchField(
+                query = query,
+                onQueryChange = { query = it },
+                focus = searchFocus,
+                placeholder = "搜索应用名称或包名",
             )
         }
         item(key = "controls") {
             SettingsCard {
-                BasicComponent(
+                SwitchPreference(
+                    checked = showSystem,
+                    onCheckedChange = { showSystem = it },
                     title = "显示系统应用",
                     summary = "默认仅显示第三方与已更新系统应用",
-                    onClick = { showSystem = !showSystem },
-                    endActions = {
-                        Switch(checked = showSystem, onCheckedChange = { showSystem = it })
-                    },
                 )
                 if (blacklisted.isNotEmpty()) {
                     BasicComponent(
@@ -495,11 +491,12 @@ internal fun DockRecentBlacklistPage(
                     }
                 }
                 SettingsCard {
-                    BasicComponent(
+                    SwitchPreference(
+                        checked = checked,
+                        onCheckedChange = { toggle() },
                         title = app.label,
                         summary = app.packageName,
                         enabled = masterEnabled,
-                        onClick = toggle,
                         startAction = {
                             if (app.icon != null) {
                                 Image(
@@ -511,13 +508,6 @@ internal fun DockRecentBlacklistPage(
                                 )
                                 Spacer(Modifier.width(10.dp))
                             }
-                        },
-                        endActions = {
-                            Switch(
-                                checked = checked,
-                                onCheckedChange = { toggle() },
-                                enabled = masterEnabled,
-                            )
                         },
                     )
                 }
