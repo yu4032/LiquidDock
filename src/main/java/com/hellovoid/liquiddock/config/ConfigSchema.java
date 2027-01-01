@@ -149,6 +149,15 @@ public final class ConfigSchema {
         public static final ConfigKey<Boolean> HIDE_MIRROR_SHORTCUT = bool(
                 "dock_hide_mirror_shortcut", false, false, false,
                 ConfigKey.ExportMode.ALWAYS);
+        public static final ConfigKey<Boolean> HIDE_RECENT_TASKS = bool(
+                "dock_hide_recent_tasks", false, false, false,
+                ConfigKey.ExportMode.ALWAYS);
+        public static final ConfigKey<String> RECENT_TASK_BLACKLIST = string(
+                "dock_recent_blacklist", "", "", "",
+                ConfigKey.ExportMode.ALWAYS);
+        public static final ConfigKey<Boolean> DISABLE_IN_APP_GESTURE = bool(
+                "dock_disable_in_app_gesture", false, false, false,
+                ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> WIDTH_OFFSET = dp(
                 "width_offset", 0, 0, 0, -80, 80, ConfigKey.ExportMode.ALWAYS);
         public static final ConfigKey<Integer> HEIGHT_OFFSET = dp(
@@ -827,6 +836,8 @@ public final class ConfigSchema {
                 Grid.LANDSCAPE_ROW_GAP, Grid.PORTRAIT_ROW_GAP,
                 Grid.LANDSCAPE_INDICATOR_Y, Grid.PORTRAIT_INDICATOR_Y);
         add(keys, Dock.ENABLED, Dock.HIDE_MIRROR_SHORTCUT,
+                Dock.HIDE_RECENT_TASKS, Dock.RECENT_TASK_BLACKLIST,
+                Dock.DISABLE_IN_APP_GESTURE,
                 Dock.WIDTH_OFFSET, Dock.HEIGHT_OFFSET, Dock.SPACING,
                 Dock.BOTTOM_OFFSET, Dock.BLUR_CORNER_OFFSET);
         add(keys, Divider.ENABLED, Divider.WIDTH_DP, Divider.HEIGHT_SCALE, Divider.Y_OFFSET_DP,

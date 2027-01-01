@@ -431,6 +431,7 @@ private fun LiquidDockSettings(
                             ?.let { SettingsFocusRequest(Page.GridBasics, it, searchFocusSequence) })
 
                     Page.Dock -> DockPage(padding, prefs, masterEnabled, ::navigateTo)
+                    Page.DockRecentBlacklist -> DockRecentBlacklistPage(padding, prefs, masterEnabled)
                     Page.Divider -> DividerPage(padding, prefs, masterEnabled, searchFocusKey?.takeIf { searchFocusPage == Page.Divider.name }
                             ?.let { SettingsFocusRequest(Page.Divider, it, searchFocusSequence) })
                     Page.Workstation -> WorkstationPage(padding, prefs, masterEnabled, ::navigateTo)

@@ -415,6 +415,15 @@ struct ld_grid_conf {
     int preview_owner_present;
     uint64_t preview_owner_vaddr[6];
     size_t preview_owner_size[6];
+    int dock_hide_recent_tasks;
+    char dock_recent_blacklist[4096];
+    int dock_recents_targets_present;
+    uint64_t dock_recents_vaddr[4];
+    size_t dock_recents_size[4];
+    int dock_disable_in_app_gesture;
+    int dock_inapp_gesture_present;
+    uint64_t dock_inapp_gesture_vaddr;
+    size_t dock_inapp_gesture_size;
     char launcher_apk_path[256];
 };
 

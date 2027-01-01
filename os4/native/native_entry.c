@@ -180,6 +180,8 @@ LD_PAD_COUNTS_WRAPPER(repl_pad_rowcol_counts, g_count_cols, g_count_rows,
 #include "home_indicator.h"
 #include "home_widgets.h"
 #include "dock_geometry.h"
+#include "dock_recents_filter.h"
+#include "dock_inapp_gesture.h"
 #include "glass_gates.h"
 #include "widget_dark_mode.h"
 #include "glass_trace.h"
@@ -954,6 +956,8 @@ static void install_grid_hook_unlocked(const struct native_api *api)
     }
     ld_rotation_provider_install(api, &lib);
     ld_install_mirror_shortcut(api, &lib);
+    ld_install_dock_recents_filter(api, &lib);
+    ld_install_dock_inapp_gesture(api, &lib);
     /* Retry independent rendering/feature modules on every entry regardless of g_installed. */
     ld_preview_lattice_install(api,&lib);
     ld_preview_owner_install(api,&lib);
@@ -1384,6 +1388,9 @@ static void install_grid_hook(const struct native_api *api) {
             || g_home_options.prismal.widget_corner > 0.0
             || g_home_options.widget_prevent_stretch_enabled
             || g_home_options.hide_mirror_shortcut
+            || g_home_options.dock_hide_recent_tasks
+            || g_home_options.dock_recent_blacklist[0] != '\0'
+            || g_home_options.dock_disable_in_app_gesture
             || g_home_options.widget_overrides || g_home_options.recents_blur_percent != 100
             || g_home_options.allapps_blur_percent != 100
             || g_home_options.ws_allapps_blur_percent != 100

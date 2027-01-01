@@ -165,6 +165,9 @@ data class Os4MainScreenOptions(
     val glassLargeFolderNativeOutline: Boolean = true,
     val widgetOverrides: Boolean = false,
     val hideMirrorShortcut: Boolean = false,
+    val hideRecentTasks: Boolean = false,
+    val recentTaskBlacklist: String = "",
+    val disableInAppDockGesture: Boolean = false,
     val hookSafetyEnabled: Boolean = false,
     val debugLogging: Boolean = false,
     val glassIconSize: Double = 0.0,
@@ -366,6 +369,9 @@ data class Os4MainScreenOptions(
             add(WidgetComponentStore.SELECTION_KEY)
             add(WidgetComponentStore.WHITE_SELECTION_KEY)
             add(ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT.name())
+            add(ConfigSchema.Dock.HIDE_RECENT_TASKS.name())
+            add(ConfigSchema.Dock.RECENT_TASK_BLACKLIST.name())
+            add(ConfigSchema.Dock.DISABLE_IN_APP_GESTURE.name())
             add(ConfigSchema.Dock.ENABLED.name())
             dockKeys.forEach { add(it.name()); add("${it.name()}_tenths") }
             add(ConfigSchema.Divider.ENABLED.name())
@@ -510,6 +516,15 @@ data class Os4MainScreenOptions(
                 val widgetOverrides = selectedOs4MamlWidget(values[WidgetComponentStore.SELECTION_KEY]) ||
                     selectedOs4MamlWidget(values[WidgetComponentStore.WHITE_SELECTION_KEY])
                 val hideMirrorShortcut = boolean(ConfigSchema.Dock.HIDE_MIRROR_SHORTCUT)
+                val hideRecentTasks = boolean(ConfigSchema.Dock.HIDE_RECENT_TASKS)
+                val disableInAppDockGesture = boolean(ConfigSchema.Dock.DISABLE_IN_APP_GESTURE)
+                val recentTaskBlacklist = string(ConfigSchema.Dock.RECENT_TASK_BLACKLIST)
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it.length < 128 && it.all { ch -> ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '.' || ch == '_' || ch == '-' } }
+                    .distinct()
+                    .take(256)
+                    .joinToString(",")
                 val applySoftOverrides = softGlassEnabled && !glassEnabled
                 val nativeGlassOverrides = if (applySoftOverrides) {
                     Os4NativeGlassOptions.parse(string(ConfigSchema.Glass.OS4_NATIVE_OVERRIDES))
@@ -544,7 +559,8 @@ data class Os4MainScreenOptions(
                 val wsAllAppsBlurPercent = integer(ConfigSchema.Workstation.WS_ALL_APPS_BLUR_PERCENT)
                 val workstationEnabled = boolean(ConfigSchema.Workstation.DOCK_CUSTOMIZATION)
                 if (!grid && !icons && !bigFolder && !folderGrid && !dockEnabled && !dividerEnabled && !anyGlass &&
-                    !shortcutPopupDarkMode && !widgetOverrides && !hideMirrorShortcut && !preventWidgetStretch && recentsBlurPercent == 100 &&
+                    !shortcutPopupDarkMode && !widgetOverrides && !hideMirrorShortcut && !hideRecentTasks &&
+                    recentTaskBlacklist.isEmpty() && !preventWidgetStretch && recentsBlurPercent == 100 &&
                     folderBlurPercent == 100 && shortcutBlurPercent == 100 &&
                     allAppsBlurPercent == 100 && wsAllAppsBlurPercent == 100 && !workstationEnabled) ""
                 else {
@@ -664,6 +680,9 @@ data class Os4MainScreenOptions(
                             glassLargeFolderNativeOutline = glassLargeFolderNativeOutline,
                             widgetOverrides = widgetOverrides,
                             hideMirrorShortcut = hideMirrorShortcut,
+                            hideRecentTasks = hideRecentTasks,
+                            recentTaskBlacklist = recentTaskBlacklist,
+                            disableInAppDockGesture = disableInAppDockGesture,
                             hookSafetyEnabled = boolean(ConfigSchema.Grid.NATIVE_HOOK_SAFETY),
                             debugLogging = boolean(ConfigSchema.Debug.LOGGING),
                             glassIconSize = if (glassIcons) dp(ConfigSchema.Glass.ICON_SIZE_OFFSET) else 0.0,

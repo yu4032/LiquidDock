@@ -220,6 +220,11 @@ object Os4NativeConfPublisher {
             }
             if (options.widgetOverrides) append("widget_overrides=1\n")
             if (options.hideMirrorShortcut) append("hide_mirror_shortcut=1\n")
+            if (options.hideRecentTasks) append("dock_hide_recent_tasks=1\n")
+            if (options.recentTaskBlacklist.isNotEmpty()) {
+                append("dock_recent_blacklist=").append(options.recentTaskBlacklist).append('\n')
+            }
+            if (options.disableInAppDockGesture) append("dock_disable_in_app_gesture=1\n")
             append("icon_size_percent=").append(options.iconSizePercent).append('\n')
             if (options.dockIconSizePercent != 100) {
                 append("dock_icon_size_percent=").append(options.dockIconSizePercent).append('\n')

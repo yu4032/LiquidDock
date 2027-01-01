@@ -57,6 +57,7 @@
     <string name="page_grid_landscape">横屏布局</string>
     <string name="page_grid_portrait">竖屏布局</string>
     <string name="page_dock_geometry">Dock 几何</string>
+    <string name="page_dock_recent_blacklist">最近任务图标黑名单</string>
     <string name="page_glass_components">液态玻璃组件</string>
     <string name="page_glass_icons">图标与控件</string>
     <string name="page_dock_glass">Dock 栏玻璃参数</string>

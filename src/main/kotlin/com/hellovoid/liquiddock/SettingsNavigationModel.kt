@@ -18,6 +18,7 @@ internal enum class Page(val titleRes: Int) {
 
     Dock(R.string.page_dock),
     DockGeometry(R.string.page_dock_geometry),
+    DockRecentBlacklist(R.string.page_dock_recent_blacklist),
     Divider(R.string.page_divider),
     Workstation(R.string.page_workstation),
     WorkstationDock(R.string.page_workstation_dock),
