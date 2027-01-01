@@ -407,8 +407,8 @@ internal fun ModernFeatureCard(
                 Text(
                     text = summary,
                     modifier = Modifier.padding(top = 5.dp),
-                    fontSize = 12.sp,
-                    color = onSurface.copy(alpha = 0.62f),
+                    fontSize = 14.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -568,6 +568,7 @@ internal fun SwitchPreference(
     summary: String? = null,
     enabled: Boolean = true,
     insideMargin: PaddingValues = ModernPreferenceMargin,
+    startAction: (@Composable () -> Unit)? = null,
 ) {
     val backdrop = LocalTouchPrismalBackdrop.current
     // Upstream Prismal remembers its gesture callbacks. Bridge them to the
@@ -584,6 +585,7 @@ internal fun SwitchPreference(
         summary = summary,
         enabled = enabled,
         insideMargin = insideMargin,
+        startAction = startAction,
         endActions = {
             if (backdrop != null) {
                 GuiOnTouchPrismalToggle(
@@ -659,7 +661,7 @@ internal fun NumericSettingInputDialog(
             Text(
                 text = "允许范围：$minText – $maxText",
                 fontSize = 13.sp,
-                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.64f),
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
             top.yukonga.miuix.kmp.basic.TextField(
                 value = entered,

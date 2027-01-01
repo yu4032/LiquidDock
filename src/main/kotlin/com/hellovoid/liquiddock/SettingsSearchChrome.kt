@@ -43,6 +43,7 @@ internal fun BakedPrismalSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     focus: FocusRequester,
+    placeholder: String = "搜索设置页面",
 ) {
     val palette = LocalGuiPresetChromePalette.current
     val context = LocalContext.current
@@ -88,7 +89,7 @@ internal fun BakedPrismalSearchField(
                     Box {
                         if (query.isEmpty()) {
                             Text(
-                                text = "搜索设置页面",
+                                text = placeholder,
                                 fontSize = 17.sp,
                                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = .48f),
                             )
